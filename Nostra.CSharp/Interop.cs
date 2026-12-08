@@ -518,25 +518,25 @@ public static class Filter
     /// Creates a filter for notes (kind 1).
     /// </summary>
     public static SubscriptionFilter Notes(this SubscriptionFilter filter)
-        => FilterModule.notes(filter);
+        => FilterModule.notes.Invoke(filter);
 
     /// <summary>
     /// Creates a filter for metadata events.
     /// </summary>
     public static SubscriptionFilter Metadata(this SubscriptionFilter filter)
-        => FilterModule.metadata(filter);
+        => FilterModule.metadata.Invoke(filter);
 
     /// <summary>
     /// Creates a filter for contact list events.
     /// </summary>
     public static SubscriptionFilter Contacts(this SubscriptionFilter filter)
-        => FilterModule.contacts(filter);
+        => FilterModule.contacts.Invoke(filter);
 
     /// <summary>
     /// Creates a filter for encrypted messages.
     /// </summary>
     public static SubscriptionFilter EncryptedMessages(this SubscriptionFilter filter)
-        => FilterModule.encryptedMessages(filter);
+        => FilterModule.encryptedMessages.Invoke(filter);
 
     /// <summary>
     /// Filters events created since the specified time.
