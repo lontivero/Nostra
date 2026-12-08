@@ -18,6 +18,8 @@
       <PackageReference Include="FSharp.Core" />
       <PackageReference Include="FsToolkit.ErrorHandling" />
       <PackageReference Include="Fumble" />
+      <!-- Override vulnerable transitive dependency -->
+      <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" />
       <PackageReference Include="Suave" />
     </ItemGroup>
 

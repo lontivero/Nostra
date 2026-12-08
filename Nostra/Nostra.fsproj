@@ -25,6 +25,7 @@
       <PackageReference Include="LibChaCha20" />
       <PackageReference Include="NBitcoin.Secp256k1 "/>
       <PackageReference Include="Thoth.Json.Net" />
+      <PackageReference Remove="SQLitePCLRaw.lib.e_sqlite3" />
     </ItemGroup>
 
     <ItemGroup>
