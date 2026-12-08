@@ -295,8 +295,9 @@ module Client =
     [<CompiledName "StartListening">]
     let startListening callback relay = relay.startListening callback |> Async.StartAsTask
 
-    let connectToRelay uri =
+    let connectToRelayWithProxy uri (proxy: System.Net.IWebProxy option) =
         let ws = new ClientWebSocket()
+        proxy |> Option.iter (fun p -> ws.Options.Proxy <- p)
         let ctx = Communication.buildContext ws Console.Out
         let pushToRelay = Monad.injectedWith ctx (Communication.sender ())
         let receiveLoop onReceiving = Monad.injectedWith ctx (Communication.startReceiving onReceiving)
@@ -322,9 +323,15 @@ module Client =
             }
         }
 
+    let connectToRelay uri = connectToRelayWithProxy uri None
 
     [<CompiledName("ConnectToRelayAsync")>]
     let connectToRelayAsync uri =
         connectToRelay uri
+        |> Async.StartAsTask
+
+    [<CompiledName("ConnectToRelayWithProxyAsync")>]
+    let connectToRelayWithProxyAsync uri proxy =
+        connectToRelayWithProxy uri (Some proxy)
         |> Async.StartAsTask
 
