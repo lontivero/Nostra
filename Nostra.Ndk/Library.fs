@@ -145,7 +145,6 @@ module RelayPool =
             let ws = new ClientWebSocket()
             let ctx = buildContext ws logger
             let pushToRelay = Monad.injectedWith ctx (sender ())
-            let receiveLoop callback = Monad.injectedWith ctx (startReceiving callback)
 
             let cts = CancellationTokenSource.CreateLinkedTokenSource(Async.DefaultCancellationToken, cancellationToken)
             do! ws.ConnectAsync(uri, cts.Token) |> Async.AwaitTask
@@ -154,10 +153,12 @@ module RelayPool =
                 publish = fun event -> pushToRelay (ClientMessage.CMEvent event)
                 subscribe = fun sid filters -> pushToRelay (ClientMessage.CMSubscribe (sid, filters))
                 unsubscribe = fun sid -> pushToRelay (ClientMessage.CMUnsubscribe sid)
-                startListening = receiveLoop
-                disconnect = fun ct -> async {
+                startListening = fun callback ct ->
+                    Async.StartAsTask(Monad.injectedWith ctx (startReceiving callback), cancellationToken = ct)
+                    |> Async.AwaitTask
+                disconnect = fun () -> async {
                     if ws.State = WebSocketState.Open then
-                        do! ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Disconnect", ct) |> Async.AwaitTask
+                        do! ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Disconnect", CancellationToken.None) |> Async.AwaitTask
                 }
             }
         }
@@ -857,7 +858,7 @@ module EffectExecutor =
 
             | DisconnectFromRelayEffect (poolId, uri, client) ->
                 try
-                    do! client.disconnect cancellationToken
+                    do! client.disconnect ()
                 with _ -> ()
                 dispatch (RelayDisconnected (poolId, uri))
 
@@ -874,7 +875,7 @@ module EffectExecutor =
                     | Error err ->
                         Console.Error.WriteLine($"[{uri.Host}] Error: {err}")
 
-                client.startListening messageHandler |> Async.Start
+                client.startListening messageHandler cancellationToken |> Async.Start
 
             | PublishToRelayEffect (client, event) ->
                 client.publish event

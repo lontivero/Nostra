@@ -93,8 +93,8 @@ type ``RelayPool tests``() =
             publish = fun _ -> ()
             subscribe = fun _ _ -> ()
             unsubscribe = fun _ -> ()
-            startListening = fun _ -> async { () }
-            disconnect = fun _ -> async { () }
+            startListening = fun _ _ -> async { () }
+            disconnect = fun () -> async { () }
         }
 
         let pool =
@@ -173,8 +173,8 @@ type ``Update tests``() =
             publish = fun _ -> ()
             subscribe = fun _ _ -> ()
             unsubscribe = fun _ -> ()
-            startListening = fun _ -> async { () }
-            disconnect = fun _ -> async { () }
+            startListening = fun _ _ -> async { () }
+            disconnect = fun () -> async { () }
         }
 
         let state =
@@ -203,8 +203,8 @@ module TestHelpers =
         publish = fun _ -> ()
         subscribe = fun _ _ -> ()
         unsubscribe = fun _ -> ()
-        startListening = fun _ -> async { () }
-        disconnect = fun _ -> async { () }
+        startListening = fun _ _ -> async { () }
+        disconnect = fun () -> async { () }
     }
 
     let createConnectedState (relays: Uri list) =
