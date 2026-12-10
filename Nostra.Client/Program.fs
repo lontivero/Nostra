@@ -267,9 +267,10 @@ let executeCommand (globalOpts: CliArgsParser.GlobalOptions) userFilePath cmd =
 
         let display = display contactMap addContact
         let connectSubscribeAndListen uri = async {
+            let! ct = Async.CancellationToken
             let! relay = connectToRelay uri
             relay.subscribe "all" [(Filter.all |> fun f -> { f with Kinds = [Kind.GitRepositoryAnnouncement; Kind.GitPatch; Kind.GitIssue]})]
-            do! relay.startListening display
+            do! relay.startListening display ct
         }
 
         user.relays

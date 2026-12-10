@@ -142,6 +142,7 @@ module NostrService =
     /// Connect to a relay and create a client.
     /// Returns the client immediately and starts listening in the background.
     let connectToRelay (relayUrl: string) onEvent onProfile onContacts onRelayList onRelayStatusChange onMetadataEose onMessage onClientReady = async {
+        let! ct = Async.CancellationToken
         try
             onRelayStatusChange(relayUrl, RelayConnecting)
             let uri = Uri(relayUrl)
@@ -166,7 +167,7 @@ module NostrService =
             onClientReady client
 
             // This blocks until the connection is closed
-            do! relay.startListening (handleRelayMessage client)
+            do! relay.startListening (handleRelayMessage client) ct
         with ex ->
             onRelayStatusChange(relayUrl, RelayDisconnected)
             onMessage $"Connection to {relayUrl} failed: {ex.Message}"
