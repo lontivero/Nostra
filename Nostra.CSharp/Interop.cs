@@ -230,10 +230,11 @@ public static class RelayClientExtensions
     /// Starts listening for messages from the relay with raw Result handling.
     /// </summary>
     public static Task StartListeningRawAsync(this RelayClient relay,
-        Action<FSharpResult<RelayMessage, string>> callback)
+        Action<FSharpResult<RelayMessage, string>> callback,
+        CancellationToken cancellationToken)
     {
         var fsharpFunc = FuncConvert.FromAction(callback);
-        return StartListening(fsharpFunc, relay);
+        return StartListening(fsharpFunc, cancellationToken, relay);
     }
 
     /// <summary>
@@ -242,7 +243,8 @@ public static class RelayClientExtensions
     /// </summary>
     public static Task StartListeningAsync(this RelayClient relay,
         Action<RelayMessageResult> onMessage,
-        Action<string>? onError = null)
+        Action<string>? onError = null,
+        CancellationToken cancellationToken = default)
     {
         return relay.StartListeningRawAsync(result =>
         {
@@ -254,16 +256,15 @@ public static class RelayClientExtensions
             {
                 onError(error);
             }
-        });
+        }, cancellationToken);
     }
 
     /// <summary>
     /// Disconnects from the relay.
     /// </summary>
-    public static Task DisconnectAsync(this RelayClient relay, CancellationToken cancellationToken = default)
+    public static void Disconnect(this RelayClient relay)
     {
-        var asyncOp = relay.disconnect.Invoke(cancellationToken);
-        return FSharpAsync.StartAsTask(asyncOp, null, null);
+        relay.disconnect.Invoke(null);
     }
 }
 

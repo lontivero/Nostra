@@ -284,8 +284,8 @@ module Client =
         publish: Event -> unit
         subscribe: SubscriptionId -> SubscriptionFilter list -> unit
         unsubscribe: SubscriptionId -> unit
-        startListening: (Result<RelayMessage,string> -> unit) -> Async<unit>
-        disconnect: CancellationToken -> Async<unit>
+        startListening: (Result<RelayMessage,string> -> unit) -> CancellationToken -> Async<unit>
+        disconnect: unit -> Async<unit>
     }
 
     [<CompiledName "Publish">]
@@ -293,14 +293,16 @@ module Client =
     [<CompiledName "Subscribe">]
     let subscribe subscriptionId filterList relay = relay.subscribe subscriptionId filterList
     [<CompiledName "StartListening">]
-    let startListening callback relay = relay.startListening callback |> Async.StartAsTask
+    let startListening callback ct relay = relay.startListening callback ct |> Async.StartAsTask
 
     let connectToRelayWithProxy uri (proxy: System.Net.IWebProxy option) =
         let ws = new ClientWebSocket()
         proxy |> Option.iter (fun p -> ws.Options.Proxy <- p)
         let ctx = Communication.buildContext ws Console.Out
         let pushToRelay = Monad.injectedWith ctx (Communication.sender ())
-        let receiveLoop onReceiving = Monad.injectedWith ctx (Communication.startReceiving onReceiving)
+        let receiveLoop onReceiving ct =
+            Async.StartAsTask(Monad.injectedWith ctx (Communication.startReceiving onReceiving), cancellationToken = ct)
+            |> Async.AwaitTask
         async {
             use connectCancellationToken = new CancellationTokenSource(TimeSpan.FromSeconds(3.0))
             let cts = CancellationTokenSource.CreateLinkedTokenSource(Async.DefaultCancellationToken, connectCancellationToken.Token)
@@ -309,9 +311,10 @@ module Client =
             let subscribe sid filters = pushToRelay (ClientMessage.CMSubscribe (sid, filters))
             let publish event = pushToRelay (ClientMessage.CMEvent event)
             let unsubscribe sid = pushToRelay (ClientMessage.CMUnsubscribe sid)
-            let disconnect = fun ct -> async {
-                if ws.State = WebSocketState.Open then
-                   return! ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Disconnect", ct) |> Async.AwaitTask
+            let disconnect = fun () -> async {
+                if ws.State = WebSocketState.Open || ws.State = WebSocketState.CloseReceived then
+                    do! ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Disconnect", CancellationToken.None) |> Async.AwaitTask
+                ws.Abort()
             }
 
             return {
