@@ -414,6 +414,8 @@ module Effect =
         | NotifyCountListeners of PoolId * Uri * SubscriptionId * int * Map<ListenerId, (PoolId -> Uri -> SubscriptionId -> int -> unit)>
         /// Pure effect: all relays have sent EOSE for this subscription
         | AllEoseReceived of PoolId * SubscriptionId
+        /// Pure effect: relay closed a subscription
+        | SubscriptionClosed of PoolId * Uri * SubscriptionId * string
         | DispatchMsg of Msg.Msg
         | FetchProfileImageEffect of AuthorId * string * string  // author, picture URL, profile name
         | Batch of Effect list
@@ -517,15 +519,15 @@ module Update =
             | RMClosed (subId, message) ->
                 // Relay closed the subscription - treat as EOSE for workflow purposes
                 // (some relays send CLOSE instead of EOSE)
-                Console.Error.WriteLine($"[{uri.Host}] Subscription '{subId}' closed: {message}")
 
                 // Record as EOSE and check if all relays are done
                 let stateWithEose = recordEose uri subId state
                 let allEose = allRelaysReceivedEose poolId subId stateWithEose
 
+                let closedEffect = SubscriptionClosed (poolId, uri, subId, message)
                 let effects =
-                    if allEose then [AllEoseReceived (poolId, subId)]
-                    else []
+                    if allEose then [closedEffect; AllEoseReceived (poolId, subId)]
+                    else [closedEffect]
 
                 stateWithEose, effects
 
@@ -842,6 +844,7 @@ module EffectExecutor =
         (dispatch: Msg -> unit)
         (getConnector: PoolId -> ConnectToRelay)
         (onAllEose: PoolId -> SubscriptionId -> unit)
+        (onSubscriptionClosed: PoolId -> Uri -> SubscriptionId -> string -> unit)
         (effect: Effect)
         : Async<unit> =
 
@@ -907,6 +910,10 @@ module EffectExecutor =
                 try onAllEose poolId subId
                 with ex -> Console.Error.WriteLine($"AllEose handler error: {ex.Message}")
 
+            | SubscriptionClosed (poolId, uri, subId, message) ->
+                try onSubscriptionClosed poolId uri subId message
+                with ex -> Console.Error.WriteLine($"SubscriptionClosed handler error: {ex.Message}")
+
             | DispatchMsg msg ->
                 dispatch msg
 
@@ -921,7 +928,7 @@ module EffectExecutor =
 
             | Batch effects ->
                 for eff in effects do
-                    do! executeEffect seenEvents imageCache cancellationToken dispatch getConnector onAllEose eff
+                    do! executeEffect seenEvents imageCache cancellationToken dispatch getConnector onAllEose onSubscriptionClosed eff
         }
 
 
@@ -966,6 +973,7 @@ module Library =
         (connector: ConnectToRelay)
         (cacheDir: string)
         (onAllEose: PoolId -> SubscriptionId -> unit)
+        (onSubscriptionClosed: PoolId -> Uri -> SubscriptionId -> string -> unit)
         (cancellationToken: CancellationToken)
         : Library =
 
@@ -988,7 +996,7 @@ module Library =
                     let dispatch m = inbox.Post(ProcessMsg m)
                     for effect in effects do
                         Async.Start(
-                            executeEffect seenEvents imageCache cancellationToken dispatch getConnector onAllEose effect,
+                            executeEffect seenEvents imageCache cancellationToken dispatch getConnector onAllEose onSubscriptionClosed effect,
                             cancellationToken
                         )
 
@@ -1037,6 +1045,7 @@ module Library =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "nostra", "images")
 
     let noOpAllEoseHandler : PoolId -> SubscriptionId -> unit = fun _ _ -> ()
+    let noOpSubscriptionClosedHandler : PoolId -> Uri -> SubscriptionId -> string -> unit = fun _ _ _ _ -> ()
 
     let createDefault (cancellationToken: CancellationToken) =
-        create RelayPool.defaultConnector defaultCacheDir noOpAllEoseHandler cancellationToken
+        create RelayPool.defaultConnector defaultCacheDir noOpAllEoseHandler noOpSubscriptionClosedHandler cancellationToken
