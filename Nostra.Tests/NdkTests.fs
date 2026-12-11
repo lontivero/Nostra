@@ -285,31 +285,31 @@ type ``EventReceived parses metadata correctly``() =
         user.Relays |> List.map string |> should contain "wss://relay1.com/"
 
 
-type ``EOSE workflow triggers next phase``() =
+type ``EOSE workflow triggers AllEoseReceived effect``() =
 
     [<Fact>]
-    let ``All relays sending EOSE for user-metadata triggers FetchContactProfiles`` () =
+    let ``All relays sending EOSE generates AllEoseReceived effect`` () =
         let state =
             { createConnectedState [testUri1; testUri2] with
-                Subscriptions = Map.ofList ["user-metadata", []] }
+                Subscriptions = Map.ofList ["my-subscription", []] }
 
-        // First relay sends EOSE
-        let state1, effects1 = update (RelayMessageReceived (MainPool, testUri1, Nostra.Client.Response.RMEOSE "user-metadata")) state
-        effects1 |> List.exists (function DispatchMsg FetchContactProfiles -> true | _ -> false) |> should equal false
+        // First relay sends EOSE - should NOT generate AllEoseReceived yet
+        let state1, effects1 = update (RelayMessageReceived (MainPool, testUri1, Nostra.Client.Response.RMEOSE "my-subscription")) state
+        effects1 |> List.exists (function AllEoseReceived _ -> true | _ -> false) |> should equal false
 
         // Second relay sends EOSE - now all relays have responded
-        let _, effects2 = update (RelayMessageReceived (MainPool, testUri2, Nostra.Client.Response.RMEOSE "user-metadata")) state1
-        effects2 |> List.exists (function DispatchMsg FetchContactProfiles -> true | _ -> false) |> should equal true
+        let _, effects2 = update (RelayMessageReceived (MainPool, testUri2, Nostra.Client.Response.RMEOSE "my-subscription")) state1
+        effects2 |> List.exists (function AllEoseReceived (MainPool, "my-subscription") -> true | _ -> false) |> should equal true
 
     [<Fact>]
-    let ``All relays sending EOSE for user-events triggers FetchUnknownAuthorProfiles`` () =
+    let ``Single relay sending EOSE generates AllEoseReceived effect`` () =
         let state =
             { createConnectedState [testUri1] with
-                Subscriptions = Map.ofList ["user-events", []] }
+                Subscriptions = Map.ofList ["test-sub", []] }
 
-        let _, effects = update (RelayMessageReceived (MainPool, testUri1, Nostra.Client.Response.RMEOSE "user-events")) state
+        let _, effects = update (RelayMessageReceived (MainPool, testUri1, Nostra.Client.Response.RMEOSE "test-sub")) state
 
-        effects |> List.exists (function DispatchMsg FetchUnknownAuthorProfiles -> true | _ -> false) |> should equal true
+        effects |> List.exists (function AllEoseReceived (MainPool, "test-sub") -> true | _ -> false) |> should equal true
 
 
 type ``Multi-relay coordination``() =
@@ -470,10 +470,10 @@ type ``Complete user session workflow``() =
         let userMeta2 = State.getOrCreateUser userId state5
         userMeta2.Contacts |> List.length |> should equal 2
 
-        // Receive EOSE - should trigger profile fetch for contacts
+        // Receive EOSE - should generate AllEoseReceived effect
         let state6, eoseEffects = update (RelayMessageReceived (MainPool, testUri1, Nostra.Client.Response.RMEOSE "user-metadata")) state5
 
-        eoseEffects |> List.exists (function DispatchMsg FetchContactProfiles -> true | _ -> false) |> should equal true
+        eoseEffects |> List.exists (function AllEoseReceived (MainPool, "user-metadata") -> true | _ -> false) |> should equal true
 
         // Verify EOSE was recorded
         State.allRelaysReceivedEose MainPool "user-metadata" state6 |> should equal true

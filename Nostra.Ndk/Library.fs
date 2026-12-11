@@ -412,6 +412,8 @@ module Effect =
         | NotifyAckListeners of PoolId * Uri * EventId * bool * string * Map<ListenerId, (PoolId -> Uri -> EventId -> bool -> string -> unit)>
         | NotifyEoseListeners of PoolId * Uri * string * Map<ListenerId, (PoolId -> Uri -> string -> unit)>
         | NotifyCountListeners of PoolId * Uri * SubscriptionId * int * Map<ListenerId, (PoolId -> Uri -> SubscriptionId -> int -> unit)>
+        /// Pure effect: all relays have sent EOSE for this subscription
+        | AllEoseReceived of PoolId * SubscriptionId
         | DispatchMsg of Msg.Msg
         | FetchProfileImageEffect of AuthorId * string * string  // author, picture URL, profile name
         | Batch of Effect list
@@ -501,14 +503,9 @@ module Update =
                 let allEose = allRelaysReceivedEose poolId subId stateWithEose
 
                 let effects =
-                    match subId, allEose with
-                    | "user-metadata", true ->
-                        [notifyEffect; DispatchMsg FetchContactProfiles]
-                    | "user-events", true ->
-                        [notifyEffect; DispatchMsg FetchUnknownAuthorProfiles]
-                    | "profiles", true ->
-                        [notifyEffect; DispatchMsg FetchRelatedEvents]
-                    | _ ->
+                    if allEose then
+                        [notifyEffect; AllEoseReceived (poolId, subId)]
+                    else
                         [notifyEffect]
 
                 stateWithEose, effects
@@ -527,15 +524,8 @@ module Update =
                 let allEose = allRelaysReceivedEose poolId subId stateWithEose
 
                 let effects =
-                    match subId, allEose with
-                    | "user-metadata", true ->
-                        [DispatchMsg FetchContactProfiles]
-                    | "user-events", true ->
-                        [DispatchMsg FetchUnknownAuthorProfiles]
-                    | "profiles", true ->
-                        [DispatchMsg FetchRelatedEvents]
-                    | _ ->
-                        []
+                    if allEose then [AllEoseReceived (poolId, subId)]
+                    else []
 
                 stateWithEose, effects
 
@@ -840,6 +830,7 @@ module EffectExecutor =
         (cancellationToken: CancellationToken)
         (dispatch: Msg -> unit)
         (getConnector: PoolId -> ConnectToRelay)
+        (onAllEose: PoolId -> SubscriptionId -> unit)
         (effect: Effect)
         : Async<unit> =
 
@@ -911,6 +902,10 @@ module EffectExecutor =
                     try listener poolId uri subId count
                     with ex -> Console.Error.WriteLine($"Listener error: {ex.Message}"))
 
+            | AllEoseReceived (poolId, subId) ->
+                try onAllEose poolId subId
+                with ex -> Console.Error.WriteLine($"AllEose handler error: {ex.Message}")
+
             | DispatchMsg msg ->
                 dispatch msg
 
@@ -925,7 +920,7 @@ module EffectExecutor =
 
             | Batch effects ->
                 for eff in effects do
-                    do! executeEffect seenEvents imageCache cancellationToken dispatch getConnector eff
+                    do! executeEffect seenEvents imageCache cancellationToken dispatch getConnector onAllEose eff
         }
 
 
@@ -969,6 +964,7 @@ module Library =
     let create
         (connector: ConnectToRelay)
         (cacheDir: string)
+        (onAllEose: PoolId -> SubscriptionId -> unit)
         (cancellationToken: CancellationToken)
         : Library =
 
@@ -991,7 +987,7 @@ module Library =
                     let dispatch m = inbox.Post(ProcessMsg m)
                     for effect in effects do
                         Async.Start(
-                            executeEffect seenEvents imageCache cancellationToken dispatch getConnector effect,
+                            executeEffect seenEvents imageCache cancellationToken dispatch getConnector onAllEose effect,
                             cancellationToken
                         )
 
@@ -1039,5 +1035,7 @@ module Library =
     let defaultCacheDir =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "nostra", "images")
 
+    let noOpAllEoseHandler : PoolId -> SubscriptionId -> unit = fun _ _ -> ()
+
     let createDefault (cancellationToken: CancellationToken) =
-        create RelayPool.defaultConnector defaultCacheDir cancellationToken
+        create RelayPool.defaultConnector defaultCacheDir noOpAllEoseHandler cancellationToken
