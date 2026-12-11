@@ -823,6 +823,17 @@ module EffectExecutor =
     open Effect
     open RelayPool
 
+    /// Execute all listeners in parallel, catching errors per-listener
+    let notifyParallel (listeners: Map<'k, 'listener>) (invoke: 'listener -> unit) =
+        listeners
+        |> Map.toSeq
+        |> Seq.map (fun (_, listener) -> async {
+            try invoke listener
+            with ex -> Console.Error.WriteLine($"Listener error: {ex.Message}")
+        })
+        |> Async.Parallel
+        |> Async.Ignore
+
     /// Execute a single effect
     let rec executeEffect
         (seenEvents: SeenEvents.SeenEvents)
@@ -878,29 +889,19 @@ module EffectExecutor =
                 client.unsubscribe subId
 
             | NotifyEventListeners (poolId, uri, subId, event, listeners) ->
-                listeners |> Map.iter (fun _ listener ->
-                    try listener poolId uri subId event
-                    with ex -> Console.Error.WriteLine($"Listener error: {ex.Message}"))
+                do! notifyParallel listeners (fun l -> l poolId uri subId event)
 
             | NotifyNoticeListeners (poolId, uri, message, listeners) ->
-                listeners |> Map.iter (fun _ listener ->
-                    try listener poolId uri message
-                    with ex -> Console.Error.WriteLine($"Listener error: {ex.Message}"))
+                do! notifyParallel listeners (fun l -> l poolId uri message)
 
             | NotifyAckListeners (poolId, uri, eventId, success, message, listeners) ->
-                listeners |> Map.iter (fun _ listener ->
-                    try listener poolId uri eventId success message
-                    with ex -> Console.Error.WriteLine($"Listener error: {ex.Message}"))
+                do! notifyParallel listeners (fun l -> l poolId uri eventId success message)
 
             | NotifyEoseListeners (poolId, uri, subId, listeners) ->
-                listeners |> Map.iter (fun _ listener ->
-                    try listener poolId uri subId
-                    with ex -> Console.Error.WriteLine($"Listener error: {ex.Message}"))
+                do! notifyParallel listeners (fun l -> l poolId uri subId)
 
             | NotifyCountListeners (poolId, uri, subId, count, listeners) ->
-                listeners |> Map.iter (fun _ listener ->
-                    try listener poolId uri subId count
-                    with ex -> Console.Error.WriteLine($"Listener error: {ex.Message}"))
+                do! notifyParallel listeners (fun l -> l poolId uri subId count)
 
             | AllEoseReceived (poolId, subId) ->
                 try onAllEose poolId subId
