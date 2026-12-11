@@ -1,0 +1,1042 @@
+namespace Nostra.Ndk
+
+open System
+open System.Collections.Concurrent
+open System.Collections.Generic
+open System.IO
+open System.Net.Http
+open System.Net.WebSockets
+open System.Threading
+open Nostra
+open Nostra.Client
+open Nostra.Client.Request
+open Nostra.Client.Communication
+open Nostra.Client.Response
+
+// ============================================================================
+// SEEN EVENTS - Thread-safe deduplication of events across relays
+// ============================================================================
+module SeenEvents =
+    type SeenEvents = private SeenEvents of ConcurrentDictionary<EventId, HashSet<Uri>>
+
+    let create () = SeenEvents (ConcurrentDictionary<EventId, HashSet<Uri>>())
+
+    let tryAdd (relayUri: Uri) (eventId: EventId) (SeenEvents seen) =
+        let isNew = not (seen.ContainsKey eventId)
+        let relays = seen.GetOrAdd(eventId, fun _ -> HashSet<Uri>())
+        lock relays (fun () -> relays.Add(relayUri) |> ignore)
+        isNew
+
+    let contains (eventId: EventId) (SeenEvents seen) =
+        seen.ContainsKey(eventId)
+
+    let getRelays (eventId: EventId) (SeenEvents seen) =
+        match seen.TryGetValue(eventId) with
+        | true, relays -> lock relays (fun () -> relays |> Seq.toList)
+        | false, _ -> []
+
+    let count (SeenEvents seen) = seen.Count
+
+
+// ============================================================================
+// IMAGE CACHE - Fetch and cache profile images to disk
+// ============================================================================
+module ImageCache =
+    type ImageFetchStatus =
+        | NotFetched
+        | Fetching
+        | Fetched
+        | Failed
+
+    type ImageCache = {
+        CacheDir: string
+        Status: ConcurrentDictionary<byte[], ImageFetchStatus>
+    }
+
+    let create (cacheDir: string) =
+        Directory.CreateDirectory(cacheDir) |> ignore
+        { CacheDir = cacheDir; Status = ConcurrentDictionary<byte[], ImageFetchStatus>(HashIdentity.Structural) }
+
+    let private getImagePath (cache: ImageCache) (authorKey: byte[]) =
+        let hex = Utils.toHex authorKey
+        Path.Combine(cache.CacheDir, $"{hex}.jpg")
+
+    let exists (authorKey: byte[]) (cache: ImageCache) =
+        let path = getImagePath cache authorKey
+        File.Exists(path)
+
+    let tryLoad (authorKey: byte[]) (cache: ImageCache) =
+        let path = getImagePath cache authorKey
+        if File.Exists(path) then
+            try Some (File.ReadAllBytes(path))
+            with _ -> None
+        else None
+
+    let save (authorKey: byte[]) (data: byte[]) (cache: ImageCache) =
+        let path = getImagePath cache authorKey
+        try
+            File.WriteAllBytes(path, data)
+            true
+        with _ -> false
+
+    let getStatus (authorKey: byte[]) (cache: ImageCache) =
+        match cache.Status.TryGetValue(authorKey) with
+        | true, status -> status
+        | false, _ -> if exists authorKey cache then Fetched else NotFetched
+
+    let setStatus (authorKey: byte[]) (status: ImageFetchStatus) (cache: ImageCache) =
+        cache.Status.[authorKey] <- status
+
+    let fetchAndCache (imageUrl: string) (authorKey: byte[]) (cache: ImageCache) = async {
+        if String.IsNullOrEmpty(imageUrl) then
+            return (false, "Empty URL")
+        else
+            try
+                setStatus authorKey Fetching cache
+                use client = new HttpClient()
+                client.Timeout <- TimeSpan.FromSeconds(15.0)
+                client.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (compatible; Nostra/1.0)")
+
+                let! response = client.GetAsync(imageUrl) |> Async.AwaitTask
+                if response.IsSuccessStatusCode then
+                    let! bytes = response.Content.ReadAsByteArrayAsync() |> Async.AwaitTask
+                    if bytes.Length > 0 && bytes.Length < 5 * 1024 * 1024 then
+                        let saved = save authorKey bytes cache
+                        setStatus authorKey (if saved then Fetched else Failed) cache
+                        if saved then return (true, "")
+                        else return (false, "Failed to save to disk")
+                    else
+                        setStatus authorKey Failed cache
+                        return (false, $"Invalid size: {bytes.Length} bytes")
+                else
+                    setStatus authorKey Failed cache
+                    return (false, $"HTTP {int response.StatusCode}")
+            with ex ->
+                setStatus authorKey Failed cache
+                return (false, ex.Message)
+    }
+
+
+// ============================================================================
+// RELAY POOL - Standalone module for managing a pool of relay connections
+// ============================================================================
+module RelayPool =
+    type ConnectToRelay = Uri -> CancellationToken -> Async<RelayClient>
+
+    type RelayStatus =
+        | Disconnected
+        | Connecting
+        | Connected
+        | Failed of string
+
+    type RelayInfo = {
+        Uri: Uri
+        Client: RelayClient option
+        Status: RelayStatus
+    }
+
+    type RelayPool = {
+        Relays: Map<string, RelayInfo>
+        ConnectToRelay: ConnectToRelay
+    }
+
+    let createWebSocketConnector (logger: TextWriter) : ConnectToRelay =
+        fun uri cancellationToken -> async {
+            let ws = new ClientWebSocket()
+            let ctx = buildContext ws logger
+            let pushToRelay = Monad.injectedWith ctx (sender ())
+
+            let cts = CancellationTokenSource.CreateLinkedTokenSource(Async.DefaultCancellationToken, cancellationToken)
+            do! ws.ConnectAsync(uri, cts.Token) |> Async.AwaitTask
+
+            return {
+                publish = fun event -> pushToRelay (ClientMessage.CMEvent event)
+                subscribe = fun sid filters -> pushToRelay (ClientMessage.CMSubscribe (sid, filters))
+                unsubscribe = fun sid -> pushToRelay (ClientMessage.CMUnsubscribe sid)
+                startListening = fun callback ct ->
+                    Async.StartAsTask(Monad.injectedWith ctx (startReceiving callback), cancellationToken = ct)
+                    |> Async.AwaitTask
+                disconnect = fun () -> async {
+                    if ws.State = WebSocketState.Open then
+                        do! ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Disconnect", CancellationToken.None) |> Async.AwaitTask
+                }
+            }
+        }
+
+    let defaultConnector = createWebSocketConnector Console.Out
+
+    let empty : RelayPool = {
+        Relays = Map.empty
+        ConnectToRelay = defaultConnector
+    }
+
+    let create (connector: ConnectToRelay) : RelayPool = {
+        Relays = Map.empty
+        ConnectToRelay = connector
+    }
+
+    let relayKey (uri: Uri) = uri.ToString()
+
+    let tryGetRelay (uri: Uri) (pool: RelayPool) =
+        Map.tryFind (relayKey uri) pool.Relays
+
+    let hasRelay (uri: Uri) (pool: RelayPool) =
+        Map.containsKey (relayKey uri) pool.Relays
+
+    let isConnected (uri: Uri) (pool: RelayPool) =
+        match tryGetRelay uri pool with
+        | Some { Status = Connected } -> true
+        | _ -> false
+
+    let addRelay (uri: Uri) (status: RelayStatus) (client: RelayClient option) (pool: RelayPool) =
+        let info = { Uri = uri; Client = client; Status = status }
+        { pool with Relays = Map.add (relayKey uri) info pool.Relays }
+
+    let updateRelayStatus (uri: Uri) (status: RelayStatus) (client: RelayClient option) (pool: RelayPool) =
+        let key = relayKey uri
+        match Map.tryFind key pool.Relays with
+        | Some info ->
+            let newInfo = { info with Status = status; Client = client }
+            { pool with Relays = Map.add key newInfo pool.Relays }
+        | None ->
+            addRelay uri status client pool
+
+    let removeRelay (uri: Uri) (pool: RelayPool) =
+        { pool with Relays = Map.remove (relayKey uri) pool.Relays }
+
+    let connectedClients (pool: RelayPool) =
+        pool.Relays
+        |> Map.values
+        |> Seq.choose (fun info ->
+            match info.Status, info.Client with
+            | Connected, Some client -> Some (info.Uri, client)
+            | _ -> None)
+        |> Seq.toList
+
+    let publish (event: Event) (pool: RelayPool) =
+        for (_, client) in connectedClients pool do
+            client.publish event
+
+    let subscribe (subId: SubscriptionId) (filters: SubscriptionFilter list) (pool: RelayPool) =
+        for (_, client) in connectedClients pool do
+            client.subscribe subId filters
+
+    let unsubscribe (subId: SubscriptionId) (pool: RelayPool) =
+        for (_, client) in connectedClients pool do
+            client.unsubscribe subId
+
+    let relayUris (pool: RelayPool) =
+        pool.Relays |> Map.values |> Seq.map _.Uri |> Seq.toList
+
+
+// ============================================================================
+// STATE - Pure immutable state types
+// ============================================================================
+module State =
+    open RelayPool
+
+    type PoolId =
+        | MainPool
+        | OutboxPool
+
+    type User = {
+        Id: AuthorId
+        Relays: Uri list
+    }
+
+    type ListenerId = ListenerId of Guid
+
+    type Listeners = {
+        OnEvent: Map<ListenerId, PoolId -> Uri -> SubscriptionId -> Event -> unit>
+        OnNotice: Map<ListenerId, PoolId -> Uri -> string -> unit>
+        OnAck: Map<ListenerId, PoolId -> Uri -> EventId -> bool -> string -> unit>
+        OnEose: Map<ListenerId, PoolId -> Uri -> string -> unit>
+        OnCount: Map<ListenerId, PoolId -> Uri -> SubscriptionId -> int -> unit>
+    }
+
+    /// Complete user metadata: profile, contacts, and relays
+    type UserMetadata = {
+        Profile: Profile option
+        Contacts: AuthorId list
+        Relays: Uri list
+    }
+
+    module UserMetadata =
+        let empty = { Profile = None; Contacts = []; Relays = [] }
+
+    type LibraryState = {
+        RelayPool: RelayPool
+        OutboxPool: RelayPool
+        CurrentUser: User option
+        Listeners: Listeners
+        Subscriptions: Map<SubscriptionId, SubscriptionFilter list>
+        Events: Event list  // Sorted by CreatedAt descending (newer first)
+        Users: Map<byte[], UserMetadata>  // User metadata keyed by author pubkey bytes
+        EoseReceived: Map<SubscriptionId, Set<string>>  // Track which relays (by URI string) sent EOSE per subscription
+    }
+
+    let emptyListeners: Listeners = {
+        OnEvent = Map.empty
+        OnNotice = Map.empty
+        OnAck = Map.empty
+        OnEose = Map.empty
+        OnCount = Map.empty
+    }
+
+    let empty (connector: ConnectToRelay) : LibraryState = {
+        RelayPool = RelayPool.create connector
+        OutboxPool = RelayPool.create connector
+        CurrentUser = None
+        Listeners = emptyListeners
+        Subscriptions = Map.empty
+        Events = []
+        Users = Map.empty
+        EoseReceived = Map.empty
+    }
+
+    /// Get or create user metadata for an author
+    let getOrCreateUser (authorId: AuthorId) (state: LibraryState) =
+        let key = AuthorId.toBytes authorId
+        state.Users |> Map.tryFind key |> Option.defaultValue UserMetadata.empty
+
+    /// Update user metadata for an author
+    let updateUser (authorId: AuthorId) (updater: UserMetadata -> UserMetadata) (state: LibraryState) =
+        let key = AuthorId.toBytes authorId
+        let current = getOrCreateUser authorId state
+        let updated = updater current
+        { state with Users = Map.add key updated state.Users }
+
+    let newListenerId () = ListenerId (Guid.NewGuid())
+
+    /// Insert event in sorted position (newer first = descending by CreatedAt)
+    let insertSorted (event: Event) (events: Event list) =
+        let rec insert acc = function
+            | [] -> List.rev (event :: acc)
+            | head :: tail when event.CreatedAt > head.CreatedAt ->
+                List.rev acc @ [event] @ (head :: tail)
+            | head :: tail ->
+                insert (head :: acc) tail
+        insert [] events
+
+    let getPool (poolId: PoolId) (state: LibraryState) =
+        match poolId with
+        | MainPool -> state.RelayPool
+        | OutboxPool -> state.OutboxPool
+
+    let updatePool (poolId: PoolId) (pool: RelayPool) (state: LibraryState) =
+        match poolId with
+        | MainPool -> { state with RelayPool = pool }
+        | OutboxPool -> { state with OutboxPool = pool }
+
+    /// Check if all connected relays in a pool have sent EOSE for a subscription
+    let allRelaysReceivedEose (poolId: PoolId) (subId: SubscriptionId) (state: LibraryState) =
+        let pool = getPool poolId state
+        let connectedUris = RelayPool.connectedClients pool |> List.map (fun (uri, _) -> uri.ToString()) |> Set.ofList
+        let eoseUris = state.EoseReceived |> Map.tryFind subId |> Option.defaultValue Set.empty
+        not (Set.isEmpty connectedUris) && Set.isSubset connectedUris eoseUris
+
+    /// Record EOSE from a relay for a subscription
+    let recordEose (uri: Uri) (subId: SubscriptionId) (state: LibraryState) =
+        let uriStr = uri.ToString()
+        let currentSet = state.EoseReceived |> Map.tryFind subId |> Option.defaultValue Set.empty
+        let newSet = Set.add uriStr currentSet
+        { state with EoseReceived = Map.add subId newSet state.EoseReceived }
+
+
+// ============================================================================
+// MESSAGES - All possible state transitions
+// ============================================================================
+module Msg =
+    open State
+
+    type Msg =
+        // Relay connection lifecycle (with pool targeting)
+        | ConnectToRelay of PoolId * Uri
+        | RelayConnecting of PoolId * Uri
+        | RelayConnected of PoolId * Uri * RelayClient
+        | RelayDisconnected of PoolId * Uri
+        | RelayFailed of PoolId * Uri * string
+        | DisconnectFromRelay of PoolId * Uri
+
+        // Relay messages received
+        | RelayMessageReceived of PoolId * Uri * RelayMessage
+        | EventReceived of PoolId * Uri * SubscriptionId * Event
+
+        // Subscriptions (operate on specific pool)
+        | Subscribe of PoolId * SubscriptionId * SubscriptionFilter list
+        | Unsubscribe of PoolId * SubscriptionId
+        | SubscribeAll of SubscriptionId * SubscriptionFilter list
+        | UnsubscribeAll of SubscriptionId
+
+        // Publishing (operate on specific pool)
+        | Publish of PoolId * Event
+        | PublishAll of Event
+
+        // Listeners
+        | AddEventListener of ListenerId * (PoolId -> Uri -> SubscriptionId -> Event -> unit)
+        | AddNoticeListener of ListenerId * (PoolId -> Uri -> string -> unit)
+        | AddAckListener of ListenerId * (PoolId -> Uri -> EventId -> bool -> string -> unit)
+        | AddEoseListener of ListenerId * (PoolId -> Uri -> string -> unit)
+        | AddCountListener of ListenerId * (PoolId -> Uri -> SubscriptionId -> int -> unit)
+        | RemoveEventListener of ListenerId
+        | RemoveNoticeListener of ListenerId
+        | RemoveAckListener of ListenerId
+        | RemoveEoseListener of ListenerId
+        | RemoveCountListener of ListenerId
+
+        // User management
+        | SetCurrentUser of User
+
+        // Data fetching workflow
+        | FetchContactProfiles              // Phase 1: After user-metadata EOSE, fetch profiles from contacts
+        | FetchUnknownAuthorProfiles        // Phase 2: After user-events EOSE, fetch profiles we don't have
+        | FetchRelatedEvents                // Phase 3: Fetch replies, references, reposts, reactions
+
+
+// ============================================================================
+// EFFECTS - Side effects to be executed
+// ============================================================================
+module Effect =
+    open State
+
+    type Effect =
+        | NoEffect
+        | ConnectToRelayEffect of PoolId * Uri
+        | DisconnectFromRelayEffect of PoolId * Uri * RelayClient
+        | StartListeningEffect of PoolId * Uri * RelayClient
+        | PublishToRelayEffect of RelayClient * Event
+        | SubscribeOnRelayEffect of RelayClient * SubscriptionId * SubscriptionFilter list
+        | UnsubscribeOnRelayEffect of RelayClient * SubscriptionId
+        | NotifyEventListeners of PoolId * Uri * SubscriptionId * Event * Map<ListenerId, (PoolId -> Uri -> SubscriptionId -> Event -> unit)>
+        | NotifyNoticeListeners of PoolId * Uri * string * Map<ListenerId, (PoolId -> Uri -> string -> unit)>
+        | NotifyAckListeners of PoolId * Uri * EventId * bool * string * Map<ListenerId, (PoolId -> Uri -> EventId -> bool -> string -> unit)>
+        | NotifyEoseListeners of PoolId * Uri * string * Map<ListenerId, (PoolId -> Uri -> string -> unit)>
+        | NotifyCountListeners of PoolId * Uri * SubscriptionId * int * Map<ListenerId, (PoolId -> Uri -> SubscriptionId -> int -> unit)>
+        /// Pure effect: all relays have sent EOSE for this subscription
+        | AllEoseReceived of PoolId * SubscriptionId
+        | DispatchMsg of Msg.Msg
+        | FetchProfileImageEffect of AuthorId * string * string  // author, picture URL, profile name
+        | Batch of Effect list
+
+
+// ============================================================================
+// UPDATE - Pure state transition function
+// ============================================================================
+module Update =
+    open State
+    open Msg
+    open Effect
+    open RelayPool
+
+    /// Pure function: (State, Msg) -> (State, Effect list)
+    let update (msg: Msg) (state: LibraryState) : LibraryState * Effect list =
+        match msg with
+        // ---- Relay Connection Lifecycle ----
+        | ConnectToRelay (poolId, uri) ->
+            let pool = getPool poolId state
+            if hasRelay uri pool then
+                state, []
+            else
+                let newPool = addRelay uri Connecting None pool
+                let newState = updatePool poolId newPool state
+                newState, [ConnectToRelayEffect (poolId, uri)]
+
+        | RelayConnecting (poolId, uri) ->
+            let pool = getPool poolId state
+            let newPool = updateRelayStatus uri Connecting None pool
+            updatePool poolId newPool state, []
+
+        | RelayConnected (poolId, uri, client) ->
+            let pool = getPool poolId state
+            let newPool = updateRelayStatus uri Connected (Some client) pool
+            let newState = updatePool poolId newPool state
+
+            let effects = [
+                yield StartListeningEffect (poolId, uri, client)
+                for KeyValue(subId, filters) in state.Subscriptions do
+                    yield SubscribeOnRelayEffect (client, subId, filters)
+            ]
+            newState, effects
+
+        | RelayDisconnected (poolId, uri) ->
+            let pool = getPool poolId state
+            let newPool = updateRelayStatus uri Disconnected None pool
+            updatePool poolId newPool state, []
+
+        | RelayFailed (poolId, uri, error) ->
+            let pool = getPool poolId state
+            let newPool = updateRelayStatus uri (Failed error) None pool
+            updatePool poolId newPool state, []
+
+        | DisconnectFromRelay (poolId, uri) ->
+            let pool = getPool poolId state
+            match tryGetRelay uri pool with
+            | Some { Client = Some client } ->
+                let newPool = removeRelay uri pool
+                let newState = updatePool poolId newPool state
+                newState, [DisconnectFromRelayEffect (poolId, uri, client)]
+            | _ ->
+                let newPool = removeRelay uri pool
+                updatePool poolId newPool state, []
+
+        // ---- Relay Messages ----
+        | RelayMessageReceived (poolId, uri, relayMsg) ->
+            match relayMsg with
+            | RMEvent (subId, event) ->
+                let effect = NotifyEventListeners (poolId, uri, subId, event, state.Listeners.OnEvent)
+                state, [effect]
+
+            | RMNotice message ->
+                let effect = NotifyNoticeListeners (poolId, uri, message, state.Listeners.OnNotice)
+                state, [effect]
+
+            | RMACK (eventId, success, message) ->
+                let effect = NotifyAckListeners (poolId, uri, eventId, success, message, state.Listeners.OnAck)
+                state, [effect]
+
+            | RMEOSE subId ->
+                // Record this EOSE and check if all relays have sent EOSE
+                let stateWithEose = recordEose uri subId state
+                let notifyEffect = NotifyEoseListeners (poolId, uri, subId, state.Listeners.OnEose)
+
+                // Check if all relays have sent EOSE for this subscription
+                let allEose = allRelaysReceivedEose poolId subId stateWithEose
+
+                let effects =
+                    if allEose then
+                        [notifyEffect; AllEoseReceived (poolId, subId)]
+                    else
+                        [notifyEffect]
+
+                stateWithEose, effects
+
+            | RMCount (subId, count) ->
+                let effect = NotifyCountListeners (poolId, uri, subId, count, state.Listeners.OnCount)
+                state, [effect]
+
+            | RMClosed (subId, message) ->
+                // Relay closed the subscription - treat as EOSE for workflow purposes
+                // (some relays send CLOSE instead of EOSE)
+                Console.Error.WriteLine($"[{uri.Host}] Subscription '{subId}' closed: {message}")
+
+                // Record as EOSE and check if all relays are done
+                let stateWithEose = recordEose uri subId state
+                let allEose = allRelaysReceivedEose poolId subId stateWithEose
+
+                let effects =
+                    if allEose then [AllEoseReceived (poolId, subId)]
+                    else []
+
+                stateWithEose, effects
+
+        | EventReceived (poolId, uri, subId, event) ->
+            // Add event to sorted list (newer first)
+            let newEvents = insertSorted event state.Events
+
+            // Update user metadata based on event kind and collect image fetch effect
+            let stateWithEvents = { state with Events = newEvents }
+            let newState, imageFetchEffect =
+                match event.Kind with
+                | Kind.Metadata ->
+                    // Parse and store profile
+                    match Thoth.Json.Net.Decode.fromString Profile.Decode.profile event.Content with
+                    | Ok profile ->
+                        let updatedState = updateUser event.PubKey (fun u -> { u with Profile = Some profile }) stateWithEvents
+                        // Trigger image fetch if profile has a picture URL
+                        let imageEffect =
+                            if not (String.IsNullOrEmpty profile.Picture) then
+                                let name = if String.IsNullOrEmpty profile.Name then "unknown" else profile.Name
+                                Some (FetchProfileImageEffect (event.PubKey, profile.Picture, name))
+                            else None
+                        updatedState, imageEffect
+                    | Error _ -> stateWithEvents, None
+
+                | Kind.Contacts ->
+                    // Store contacts list
+                    let contacts = Tag.findAuthors event.Tags
+                    updateUser event.PubKey (fun u -> { u with Contacts = contacts }) stateWithEvents, None
+
+                | Kind.RelayList ->
+                    // Store relay list
+                    let relays = Tag.findRelays event.Tags
+                    updateUser event.PubKey (fun u -> { u with Relays = relays }) stateWithEvents, None
+
+                | _ -> stateWithEvents, None
+
+            // Check if this is current user's relay list -> add relays to OUTBOX pool (without connecting)
+            let finalState =
+                let isCurrentUser = state.CurrentUser |> Option.map (fun u -> u.Id = event.PubKey) |> Option.defaultValue false
+                if event.Kind = Kind.RelayList && isCurrentUser then
+                    let newRelays = Tag.findRelays event.Tags |> List.filter (fun u -> not (hasRelay u newState.OutboxPool))
+                    let updatedPool = newRelays |> List.fold (fun pool uri -> addRelay uri Disconnected None pool) newState.OutboxPool
+                    { newState with OutboxPool = updatedPool }
+                else
+                    newState
+
+            let notifyEffect = NotifyEventListeners (poolId, uri, subId, event, state.Listeners.OnEvent)
+            let effects = notifyEffect :: (imageFetchEffect |> Option.toList)
+            finalState, effects
+
+        // ---- Subscriptions ----
+        | Subscribe (poolId, subId, filters) ->
+            let newState = { state with Subscriptions = Map.add subId filters state.Subscriptions }
+            let pool = getPool poolId state
+
+            let effects =
+                connectedClients pool
+                |> List.map (fun (_, client) -> SubscribeOnRelayEffect (client, subId, filters))
+
+            newState, effects
+
+        | Unsubscribe (poolId, subId) ->
+            let newState = { state with Subscriptions = Map.remove subId state.Subscriptions }
+            let pool = getPool poolId state
+
+            let effects =
+                connectedClients pool
+                |> List.map (fun (_, client) -> UnsubscribeOnRelayEffect (client, subId))
+
+            newState, effects
+
+        | SubscribeAll (subId, filters) ->
+            let newState = { state with Subscriptions = Map.add subId filters state.Subscriptions }
+
+            let mainEffects =
+                connectedClients state.RelayPool
+                |> List.map (fun (_, client) -> SubscribeOnRelayEffect (client, subId, filters))
+
+            let outboxEffects =
+                connectedClients state.OutboxPool
+                |> List.map (fun (_, client) -> SubscribeOnRelayEffect (client, subId, filters))
+
+            newState, mainEffects @ outboxEffects
+
+        | UnsubscribeAll subId ->
+            let newState = { state with Subscriptions = Map.remove subId state.Subscriptions }
+
+            let mainEffects =
+                connectedClients state.RelayPool
+                |> List.map (fun (_, client) -> UnsubscribeOnRelayEffect (client, subId))
+
+            let outboxEffects =
+                connectedClients state.OutboxPool
+                |> List.map (fun (_, client) -> UnsubscribeOnRelayEffect (client, subId))
+
+            newState, mainEffects @ outboxEffects
+
+        // ---- Publishing ----
+        | Publish (poolId, event) ->
+            let pool = getPool poolId state
+            let effects =
+                connectedClients pool
+                |> List.map (fun (_, client) -> PublishToRelayEffect (client, event))
+
+            state, effects
+
+        | PublishAll event ->
+            let mainEffects =
+                connectedClients state.RelayPool
+                |> List.map (fun (_, client) -> PublishToRelayEffect (client, event))
+
+            let outboxEffects =
+                connectedClients state.OutboxPool
+                |> List.map (fun (_, client) -> PublishToRelayEffect (client, event))
+
+            state, mainEffects @ outboxEffects
+
+        // ---- Listeners ----
+        | AddEventListener (id, listener) ->
+            let newListeners = { state.Listeners with OnEvent = Map.add id listener state.Listeners.OnEvent }
+            { state with Listeners = newListeners }, []
+
+        | AddNoticeListener (id, listener) ->
+            let newListeners = { state.Listeners with OnNotice = Map.add id listener state.Listeners.OnNotice }
+            { state with Listeners = newListeners }, []
+
+        | AddAckListener (id, listener) ->
+            let newListeners = { state.Listeners with OnAck = Map.add id listener state.Listeners.OnAck }
+            { state with Listeners = newListeners }, []
+
+        | AddEoseListener (id, listener) ->
+            let newListeners = { state.Listeners with OnEose = Map.add id listener state.Listeners.OnEose }
+            { state with Listeners = newListeners }, []
+
+        | AddCountListener (id, listener) ->
+            let newListeners = { state.Listeners with OnCount = Map.add id listener state.Listeners.OnCount }
+            { state with Listeners = newListeners }, []
+
+        | RemoveEventListener id ->
+            let newListeners = { state.Listeners with OnEvent = Map.remove id state.Listeners.OnEvent }
+            { state with Listeners = newListeners }, []
+
+        | RemoveNoticeListener id ->
+            let newListeners = { state.Listeners with OnNotice = Map.remove id state.Listeners.OnNotice }
+            { state with Listeners = newListeners }, []
+
+        | RemoveAckListener id ->
+            let newListeners = { state.Listeners with OnAck = Map.remove id state.Listeners.OnAck }
+            { state with Listeners = newListeners }, []
+
+        | RemoveEoseListener id ->
+            let newListeners = { state.Listeners with OnEose = Map.remove id state.Listeners.OnEose }
+            { state with Listeners = newListeners }, []
+
+        | RemoveCountListener id ->
+            let newListeners = { state.Listeners with OnCount = Map.remove id state.Listeners.OnCount }
+            { state with Listeners = newListeners }, []
+
+        // ---- User ----
+        | SetCurrentUser user ->
+            { state with CurrentUser = Some user }, []
+
+        // ---- Data Fetching Workflow ----
+
+        // Phase 1: After user-metadata EOSE, fetch profiles and relay lists for contacts we don't have
+        | FetchContactProfiles ->
+            let latestContacts =
+                state.Events
+                |> List.tryFind (fun e -> e.Kind = Kind.Contacts)
+
+            match latestContacts, state.CurrentUser with
+            | Some contactsEvent, Some user ->
+                // Extract followed AuthorIds + current user, filter out those we already have
+                let followedAuthors = Tag.findAuthors contactsEvent.Tags
+                let unknownAuthors =
+                    (user.Id :: followedAuthors)
+                    |> List.distinct
+                    |> List.filter (fun authorId ->
+                        let key = AuthorId.toBytes authorId
+                        not (Map.containsKey key state.Users))
+
+                match unknownAuthors with
+                | [] -> state, []
+                | authors ->
+                    // Fetch profile and relay list (not contacts) for each author
+                    let metadataFilter =
+                        Filter.all
+                        |> Filter.kinds [Kind.Metadata; Kind.RelayList]
+                        |> Filter.authors authors
+
+                    let effects =
+                        connectedClients state.RelayPool
+                        |> List.map (fun (_, client) -> SubscribeOnRelayEffect (client, "profiles", [metadataFilter]))
+
+                    let newState = { state with Subscriptions = Map.add "profiles" [metadataFilter] state.Subscriptions }
+                    newState, effects
+            | _ ->
+                state, []
+
+        // Phase 2: After user-events EOSE, fetch metadata for authors we don't have yet
+        | FetchUnknownAuthorProfiles ->
+            // Collect all unique authors from text notes that we don't have
+            let unknownAuthors =
+                state.Events
+                |> List.filter (fun e -> e.Kind = Kind.Text)
+                |> List.map (fun e -> e.PubKey)
+                |> List.distinct
+                |> List.filter (fun authorId ->
+                    let key = AuthorId.toBytes authorId
+                    not (Map.containsKey key state.Users))
+
+            match unknownAuthors with
+            | [] ->
+                // All profiles known, proceed to fetch related events
+                state, [DispatchMsg FetchRelatedEvents]
+            | authors ->
+                // Fetch profile and relay list (not contacts) for each author
+                let metadataFilter =
+                    Filter.all
+                    |> Filter.kinds [Kind.Metadata; Kind.RelayList]
+                    |> Filter.authors authors
+
+                let effects =
+                    connectedClients state.RelayPool
+                    |> List.map (fun (_, client) -> SubscribeOnRelayEffect (client, "profiles", [metadataFilter]))
+
+                let newState = { state with Subscriptions = Map.add "profiles" [metadataFilter] state.Subscriptions }
+                newState, effects
+
+        // Phase 3: Fetch replies, referenced events, reposts, and reactions
+        | FetchRelatedEvents ->
+            // Collect all note IDs from user's text events
+            let noteIds =
+                state.Events
+                |> List.filter (fun e -> e.Kind = Kind.Text)
+                |> List.map (fun e -> e.Id)
+
+            // Collect referenced event IDs from tags, excluding events we already have
+            let knownEventIds = state.Events |> List.map (fun e -> e.Id) |> Set.ofList
+            let referencedEventIds =
+                state.Events
+                |> List.filter (fun e -> e.Kind = Kind.Text)
+                |> List.collect (fun e -> Tag.findEvents e.Tags)
+                |> List.filter (fun eid -> not (Set.contains eid knownEventIds))
+                |> List.distinct
+
+            // Collect referenced author IDs from tags (those we don't have metadata for)
+            let referencedAuthors =
+                state.Events
+                |> List.filter (fun e -> e.Kind = Kind.Text)
+                |> List.collect (fun e -> Tag.findAuthors e.Tags)
+                |> List.distinct
+                |> List.filter (fun authorId ->
+                    let key = AuthorId.toBytes authorId
+                    not (Map.containsKey key state.Users))
+
+            match noteIds with
+            | [] -> state, []
+            | _ ->
+                // Filter for events that reference our notes (replies, reposts, reactions)
+                let repliesFilter =
+                    Some (Filter.all
+                        |> Filter.kinds [Kind.Text; Kind.Repost; Kind.Reaction]
+                        |> Filter.events noteIds)
+
+                // Filter for events we reference (parent notes) - only if we have unknown references
+                let referencedFilter =
+                    if List.isEmpty referencedEventIds then None
+                    else Some (Filter.all |> Filter.kinds [Kind.Text] |> Filter.ids referencedEventIds)
+
+                // Filter for metadata of referenced authors (profile + relay list, not contacts)
+                let profilesFilter =
+                    if List.isEmpty referencedAuthors then None
+                    else Some (Filter.all |> Filter.kinds [Kind.Metadata; Kind.RelayList] |> Filter.authors referencedAuthors)
+
+                let filters =
+                    [repliesFilter; referencedFilter; profilesFilter]
+                    |> List.choose id
+
+                let effects =
+                    connectedClients state.RelayPool
+                    |> List.map (fun (_, client) -> SubscribeOnRelayEffect (client, "related", filters))
+
+                let newState = { state with Subscriptions = Map.add "related" filters state.Subscriptions }
+                newState, effects
+
+
+// ============================================================================
+// EFFECT EXECUTOR - Impure function that runs effects
+// ============================================================================
+module EffectExecutor =
+    open State
+    open Msg
+    open Effect
+    open RelayPool
+
+    /// Execute all listeners in parallel, catching errors per-listener
+    let notifyParallel (listeners: Map<'k, 'listener>) (invoke: 'listener -> unit) =
+        listeners
+        |> Map.toSeq
+        |> Seq.map (fun (_, listener) -> async {
+            try invoke listener
+            with ex -> Console.Error.WriteLine($"Listener error: {ex.Message}")
+        })
+        |> Async.Parallel
+        |> Async.Ignore
+
+    /// Execute a single effect
+    let rec executeEffect
+        (seenEvents: SeenEvents.SeenEvents)
+        (imageCache: ImageCache.ImageCache)
+        (cancellationToken: CancellationToken)
+        (dispatch: Msg -> unit)
+        (getConnector: PoolId -> ConnectToRelay)
+        (onAllEose: PoolId -> SubscriptionId -> unit)
+        (effect: Effect)
+        : Async<unit> =
+
+        async {
+            match effect with
+            | NoEffect -> ()
+
+            | ConnectToRelayEffect (poolId, uri) ->
+                dispatch (RelayConnecting (poolId, uri))
+                try
+                    let connector = getConnector poolId
+                    let! client = connector uri cancellationToken
+                    dispatch (RelayConnected (poolId, uri, client))
+                with ex ->
+                    dispatch (RelayFailed (poolId, uri, ex.Message))
+
+            | DisconnectFromRelayEffect (poolId, uri, client) ->
+                try
+                    do! client.disconnect ()
+                with _ -> ()
+                dispatch (RelayDisconnected (poolId, uri))
+
+            | StartListeningEffect (poolId, uri, client) ->
+                let messageHandler (result: Result<RelayMessage, string>) =
+                    match result with
+                    | Ok msg ->
+                        match msg with
+                        | RMEvent (subId, event) ->
+                            if SeenEvents.tryAdd uri event.Id seenEvents then
+                                dispatch (EventReceived (poolId, uri, subId, event))
+                        | _ ->
+                            dispatch (RelayMessageReceived (poolId, uri, msg))
+                    | Error err ->
+                        Console.Error.WriteLine($"[{uri.Host}] Error: {err}")
+
+                client.startListening messageHandler cancellationToken |> Async.Start
+
+            | PublishToRelayEffect (client, event) ->
+                client.publish event
+
+            | SubscribeOnRelayEffect (client, subId, filters) ->
+                client.subscribe subId filters
+
+            | UnsubscribeOnRelayEffect (client, subId) ->
+                client.unsubscribe subId
+
+            | NotifyEventListeners (poolId, uri, subId, event, listeners) ->
+                do! notifyParallel listeners (fun l -> l poolId uri subId event)
+
+            | NotifyNoticeListeners (poolId, uri, message, listeners) ->
+                do! notifyParallel listeners (fun l -> l poolId uri message)
+
+            | NotifyAckListeners (poolId, uri, eventId, success, message, listeners) ->
+                do! notifyParallel listeners (fun l -> l poolId uri eventId success message)
+
+            | NotifyEoseListeners (poolId, uri, subId, listeners) ->
+                do! notifyParallel listeners (fun l -> l poolId uri subId)
+
+            | NotifyCountListeners (poolId, uri, subId, count, listeners) ->
+                do! notifyParallel listeners (fun l -> l poolId uri subId count)
+
+            | AllEoseReceived (poolId, subId) ->
+                try onAllEose poolId subId
+                with ex -> Console.Error.WriteLine($"AllEose handler error: {ex.Message}")
+
+            | DispatchMsg msg ->
+                dispatch msg
+
+            | FetchProfileImageEffect (authorId, pictureUrl, _profileName) ->
+                let authorKey = AuthorId.toBytes authorId
+                let status = ImageCache.getStatus authorKey imageCache
+                match status with
+                | ImageCache.NotFetched ->
+                    let! (_success, _error) = ImageCache.fetchAndCache pictureUrl authorKey imageCache
+                    ()
+                | _ -> ()
+
+            | Batch effects ->
+                for eff in effects do
+                    do! executeEffect seenEvents imageCache cancellationToken dispatch getConnector onAllEose eff
+        }
+
+
+// ============================================================================
+// LIBRARY - The main agent that ties everything together
+// ============================================================================
+module Library =
+    open State
+    open Msg
+    open Effect
+    open Update
+    open EffectExecutor
+    open RelayPool
+
+    type AgentMsg =
+        | ProcessMsg of Msg
+        | Query of AsyncReplyChannel<LibraryState>
+
+    type Library = {
+        Dispatch: Msg -> unit
+        GetState: unit -> LibraryState
+        GetRelayPool: unit -> RelayPool
+        GetOutboxPool: unit -> RelayPool
+        GetEvents: unit -> Event list
+        GetUsers: unit -> Map<byte[], UserMetadata>
+        AddEventListener: (PoolId -> Uri -> SubscriptionId -> Event -> unit) -> ListenerId
+        RemoveEventListener: ListenerId -> unit
+        AddEoseListener: (PoolId -> Uri -> string -> unit) -> ListenerId
+        RemoveEoseListener: ListenerId -> unit
+        Connect: Uri -> unit
+        ConnectOutbox: Uri -> unit
+        Subscribe: SubscriptionId -> SubscriptionFilter list -> unit
+        SubscribeOutbox: SubscriptionId -> SubscriptionFilter list -> unit
+        SubscribeAll: SubscriptionId -> SubscriptionFilter list -> unit
+        Unsubscribe: SubscriptionId -> unit
+        Publish: Event -> unit
+        PublishOutbox: Event -> unit
+        PublishAll: Event -> unit
+    }
+
+    let create
+        (connector: ConnectToRelay)
+        (cacheDir: string)
+        (onAllEose: PoolId -> SubscriptionId -> unit)
+        (cancellationToken: CancellationToken)
+        : Library =
+
+        let seenEvents = SeenEvents.create ()
+        let imageCache = ImageCache.create cacheDir
+        let getConnector _ = connector
+
+        let agent = MailboxProcessor<AgentMsg>.Start(fun inbox ->
+            let rec loop (state: LibraryState) = async {
+                let! agentMsg = inbox.Receive()
+
+                match agentMsg with
+                | Query reply ->
+                    reply.Reply(state)
+                    return! loop state
+
+                | ProcessMsg msg ->
+                    let newState, effects = update msg state
+
+                    let dispatch m = inbox.Post(ProcessMsg m)
+                    for effect in effects do
+                        Async.Start(
+                            executeEffect seenEvents imageCache cancellationToken dispatch getConnector onAllEose effect,
+                            cancellationToken
+                        )
+
+                    return! loop newState
+            }
+            loop (State.empty connector)
+        )
+
+        let dispatch msg = agent.Post(ProcessMsg msg)
+        let getState () = agent.PostAndReply(Query)
+
+        {
+            Dispatch = dispatch
+            GetState = getState
+            GetRelayPool = fun () -> getState().RelayPool
+            GetOutboxPool = fun () -> getState().OutboxPool
+            GetEvents = fun () -> getState().Events
+            GetUsers = fun () -> getState().Users
+
+            AddEventListener = fun listener ->
+                let id = newListenerId ()
+                dispatch (AddEventListener (id, listener))
+                id
+
+            RemoveEventListener = fun id -> dispatch (RemoveEventListener id)
+
+            AddEoseListener = fun listener ->
+                let id = newListenerId ()
+                dispatch (AddEoseListener (id, listener))
+                id
+
+            RemoveEoseListener = fun id -> dispatch (RemoveEoseListener id)
+
+            Connect = fun uri -> dispatch (ConnectToRelay (MainPool, uri))
+            ConnectOutbox = fun uri -> dispatch (ConnectToRelay (OutboxPool, uri))
+            Subscribe = fun subId filters -> dispatch (Subscribe (MainPool, subId, filters))
+            SubscribeOutbox = fun subId filters -> dispatch (Subscribe (OutboxPool, subId, filters))
+            SubscribeAll = fun subId filters -> dispatch (SubscribeAll (subId, filters))
+            Unsubscribe = fun subId -> dispatch (Unsubscribe (MainPool, subId))
+            Publish = fun event -> dispatch (Publish (MainPool, event))
+            PublishOutbox = fun event -> dispatch (Publish (OutboxPool, event))
+            PublishAll = fun event -> dispatch (PublishAll event)
+        }
+
+    let defaultCacheDir =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "nostra", "images")
+
+    let noOpAllEoseHandler : PoolId -> SubscriptionId -> unit = fun _ _ -> ()
+
+    let createDefault (cancellationToken: CancellationToken) =
+        create RelayPool.defaultConnector defaultCacheDir noOpAllEoseHandler cancellationToken

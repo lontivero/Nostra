@@ -1,5 +1,7 @@
 namespace Nostra
 
+open System
+
 [<CompiledName("TagT")>]
 type Tag = Tag of string * string list
 type SingleTag = string * string
@@ -17,6 +19,23 @@ module Tag =
         |> ungroup
         |> List.filter (fun (k,_) -> k = key)
         |> List.map snd
+
+    let findRelays (tags : Tag list) =
+        tags
+        |> findByKey "r"
+        |> List.choose (fun relayUrl ->
+            try Some (Uri relayUrl)
+            with _ -> None)
+
+    let findEvents (tags : Tag list) =
+        tags
+        |> findByKey "e"
+        |> List.choose (EventId.parse >> Result.toOption)
+
+    let findAuthors (tags : Tag list) =
+        tags
+        |> findByKey "p"
+        |> List.choose (AuthorId.parse >> Result.toOption)
 
     [<CompiledName "Create">]
     let create (tag : string) (values: string list) =

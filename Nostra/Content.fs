@@ -20,6 +20,9 @@ module Content =
       | EventPart of EventId * relays: string list * author: AuthorId option
 
   let parseContent (content: string) : ContentPart list =
+      if isNull content || content.Length = 0 then
+          []
+      else
       let matches = contentRegex.Matches(content)
       if matches.Count = 0 then
           [ TextPart content ]

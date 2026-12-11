@@ -13,6 +13,7 @@
         <Compile Include="PayloadEncryptionTests.fs" />
         <Compile Include="QueryBuildingTests.fs" />
         <Compile Include="ContentTests.fs" />
+        <Compile Include="NdkTests.fs" />
         <Content Include="TestData\nip44.vectors.json">
           <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
         </Content>
@@ -35,6 +36,7 @@
     </ItemGroup>
 
     <ItemGroup>
+      <ProjectReference Include="..\Nostra.Ndk\Nostra.Ndk.fsproj" />
       <ProjectReference Include="..\Nostra.Relay\Nostra.Relay.fsproj" />
       <ProjectReference Include="..\Nostra\Nostra.fsproj" />
     </ItemGroup>
