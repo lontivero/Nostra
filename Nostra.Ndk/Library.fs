@@ -952,7 +952,9 @@ module Library =
         GetEvents: unit -> Event list
         GetUsers: unit -> Map<byte[], UserMetadata>
         AddEventListener: (PoolId -> Uri -> SubscriptionId -> Event -> unit) -> ListenerId
+        RemoveEventListener: ListenerId -> unit
         AddEoseListener: (PoolId -> Uri -> string -> unit) -> ListenerId
+        RemoveEoseListener: ListenerId -> unit
         Connect: Uri -> unit
         ConnectOutbox: Uri -> unit
         Subscribe: SubscriptionId -> SubscriptionFilter list -> unit
@@ -1014,10 +1016,14 @@ module Library =
                 dispatch (AddEventListener (id, listener))
                 id
 
+            RemoveEventListener = fun id -> dispatch (RemoveEventListener id)
+
             AddEoseListener = fun listener ->
                 let id = newListenerId ()
                 dispatch (AddEoseListener (id, listener))
                 id
+
+            RemoveEoseListener = fun id -> dispatch (RemoveEoseListener id)
 
             Connect = fun uri -> dispatch (ConnectToRelay (MainPool, uri))
             ConnectOutbox = fun uri -> dispatch (ConnectToRelay (OutboxPool, uri))
