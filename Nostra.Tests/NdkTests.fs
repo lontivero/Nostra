@@ -1,6 +1,7 @@
 module NdkTests
 
 open System
+open System.IO
 open Nostra
 open Nostra.Client
 open Nostra.Client.Communication
@@ -477,3 +478,94 @@ type ``Complete user session workflow``() =
 
         // Verify EOSE was recorded
         State.allRelaysReceivedEose MainPool "user-metadata" state6 |> should equal true
+
+
+// ============================================================================
+// EVENT STORE - Persisted events survive restarts
+// ============================================================================
+
+let tempStorePath () =
+    Path.Combine(Path.GetTempPath(), $"nostra-ndk-tests-{Guid.NewGuid():N}", "events.jsonl")
+
+let signedAt (createdAt: DateTime) (secret: SecretKey) (event: Event.UnsignedEvent) =
+    { event with CreatedAt = createdAt } |> Event.sign secret
+
+type ``EventStore tests``() =
+
+    [<Fact>]
+    let ``Saved events are loaded back intact`` () =
+        let path = tempStorePath ()
+        let event = createTestEvent DateTime.UtcNow "hello\nworld"
+
+        (EventStore.createFileStore path).Save event
+        let loaded = (EventStore.createFileStore path).LoadAll ()
+
+        loaded |> List.length |> should equal 1
+        Event.serialize loaded.Head |> should equal (Event.serialize event)
+        Event.verify loaded.Head |> should equal true
+
+    [<Fact>]
+    let ``Each event is written once`` () =
+        let path = tempStorePath ()
+        let event = createTestEvent DateTime.UtcNow "once"
+
+        let store = EventStore.createFileStore path
+        store.Save event
+        store.Save event
+        // A new store instance that saves before loading must not duplicate it either
+        (EventStore.createFileStore path).Save event
+
+        File.ReadAllLines path |> Array.length |> should equal 1
+
+    [<Fact>]
+    let ``Saving appends to the file`` () =
+        let path = tempStorePath ()
+        let first = createTestEvent (DateTime.UtcNow.AddMinutes -1.0) "first"
+        let second = createTestEvent DateTime.UtcNow "second"
+
+        (EventStore.createFileStore path).Save first
+        (EventStore.createFileStore path).Save second
+        let loaded = (EventStore.createFileStore path).LoadAll ()
+
+        loaded |> List.map _.Content |> should equal [ "first"; "second" ]
+
+    [<Fact>]
+    let ``Unreadable lines are skipped`` () =
+        let path = tempStorePath ()
+        let event = createTestEvent DateTime.UtcNow "survivor"
+        (EventStore.createFileStore path).Save event
+        File.AppendAllText(path, """{"id":"cut short""" + "\n")
+
+        let loaded = (EventStore.createFileStore path).LoadAll ()
+
+        loaded |> List.map _.Content |> should equal [ "survivor" ]
+
+    [<Fact>]
+    let ``Library rebuilds user metadata from stored events`` () =
+        let path = tempStorePath ()
+        let store = EventStore.createFileStore path
+        let secret = SecretKey.createNewRandom ()
+        let author = SecretKey.getPubKey secret
+        let friend = SecretKey.createNewRandom () |> SecretKey.getPubKey
+        let now = DateTime.UtcNow
+
+        // The newer profile is saved first: the newest one must win regardless of file order
+        createProfileEvent secret "New" "" |> Event.toUnsignedEvent |> signedAt now secret |> store.Save
+        createProfileEvent secret "Old" "" |> Event.toUnsignedEvent |> signedAt (now.AddHours -1.0) secret |> store.Save
+        createContactsEvent secret [friend] |> store.Save
+        createRelayListEvent secret ["wss://relay.example.com"] |> store.Save
+
+        let library =
+            Library.create
+                dummyConnector
+                (Path.GetDirectoryName path |> nonNull)
+                (EventStore.createFileStore path)
+                Library.noOpAllEoseHandler
+                Library.noOpSubscriptionClosedHandler
+                Threading.CancellationToken.None
+        let user = library.GetUsers () |> Map.find (AuthorId.toBytes author)
+
+        library.GetEvents () |> List.length |> should equal 4
+        user.Profile.Value.Name |> should equal "New"
+        user.Contacts |> List.map AuthorId.toBytes |> should equal [AuthorId.toBytes friend]
+        user.Relays |> should equal [Uri "wss://relay.example.com"]

@@ -39,6 +39,79 @@ module SeenEvents =
 
 
 // ============================================================================
+// EVENT STORE - Persist and load events from disk
+// ============================================================================
+module EventStore =
+    type EventStore = {
+        /// Load all cached events (called once at startup)
+        LoadAll: unit -> Event list
+        /// Save a single event (called on each new event)
+        Save: Event -> unit
+    }
+
+    /// No-op store that doesn't persist anything
+    let noOp : EventStore = {
+        LoadAll = fun () -> []
+        Save = fun _ -> ()
+    }
+
+    /// File store in JSON Lines format: one event per line, in NIP-01 JSON.
+    /// Saving appends a line; an event already in the file is not written again.
+    /// Lines that cannot be read (for example one cut short by a crash) are skipped.
+    let createFileStore (path: string) : EventStore =
+        let lockObj = obj ()
+        // Ids of the events in the file, known once the file has been read
+        let storedIds = HashSet<EventId>()
+        let loaded = ref false
+
+        let decodeLine (line: string) =
+            match Thoth.Json.Net.Decode.fromString Event.Decode.event line with
+            | Ok event -> Some event
+            | Error error ->
+                Console.Error.WriteLine($"Skipping unreadable event in {path}: {error}")
+                None
+
+        let loadEvents () =
+            lock lockObj (fun () ->
+                try
+                    let seen = HashSet<EventId>()
+                    let events =
+                        if File.Exists(path) then
+                            File.ReadLines(path)
+                            |> Seq.filter (String.IsNullOrWhiteSpace >> not)
+                            |> Seq.choose decodeLine
+                            |> Seq.filter (fun event -> seen.Add event.Id)
+                            |> Seq.toList
+                        else
+                            []
+                    storedIds.UnionWith seen
+                    loaded.Value <- true
+                    events
+                with ex ->
+                    Console.Error.WriteLine($"Failed to load event cache: {ex.Message}")
+                    [])
+
+        let saveEvent (event: Event) =
+            lock lockObj (fun () ->
+                try
+                    if not loaded.Value then
+                        loadEvents () |> ignore
+                    if storedIds.Add event.Id then
+                        match Path.GetDirectoryName(path) with
+                        | null | "" -> ()
+                        | dir -> Directory.CreateDirectory(dir) |> ignore
+                        File.AppendAllText(path, Event.serialize event + "\n")
+                with ex ->
+                    storedIds.Remove event.Id |> ignore
+                    Console.Error.WriteLine($"Failed to save event to cache: {ex.Message}"))
+
+        {
+            LoadAll = loadEvents
+            Save = saveEvent
+        }
+
+
+// ============================================================================
 // IMAGE CACHE - Fetch and cache profile images to disk
 // ============================================================================
 module ImageCache =
@@ -306,6 +379,22 @@ module State =
         let updated = updater current
         { state with Users = Map.add key updated state.Users }
 
+    /// Record what a metadata, contacts or relay-list event says about its author.
+    /// Other events, and metadata events whose content does not parse, change nothing.
+    let recordUserMetadata (event: Event) (state: LibraryState) =
+        match event.Kind with
+        | Kind.Metadata ->
+            match Thoth.Json.Net.Decode.fromString Profile.Decode.profile event.Content with
+            | Ok profile -> updateUser event.PubKey (fun u -> { u with Profile = Some profile }) state
+            | Error _ -> state
+        | Kind.Contacts ->
+            let contacts = Tag.findAuthors event.Tags
+            updateUser event.PubKey (fun u -> { u with Contacts = contacts }) state
+        | Kind.RelayList ->
+            let relays = Tag.findRelays event.Tags
+            updateUser event.PubKey (fun u -> { u with Relays = relays }) state
+        | _ -> state
+
     let newListenerId () = ListenerId (Guid.NewGuid())
 
     /// Insert event in sorted position (newer first = descending by CreatedAt)
@@ -416,6 +505,8 @@ module Effect =
         | AllEoseReceived of PoolId * SubscriptionId
         /// Pure effect: relay closed a subscription
         | SubscriptionClosed of PoolId * Uri * SubscriptionId * string
+        /// Persist event to disk cache
+        | PersistEvent of Event
         | DispatchMsg of Msg.Msg
         | FetchProfileImageEffect of AuthorId * string * string  // author, picture URL, profile name
         | Batch of Effect list
@@ -535,35 +626,19 @@ module Update =
             // Add event to sorted list (newer first)
             let newEvents = insertSorted event state.Events
 
-            // Update user metadata based on event kind and collect image fetch effect
-            let stateWithEvents = { state with Events = newEvents }
-            let newState, imageFetchEffect =
+            // Update user metadata based on event kind
+            let newState = recordUserMetadata event { state with Events = newEvents }
+
+            // Fetch the profile picture of a metadata event
+            let imageFetchEffect =
                 match event.Kind with
                 | Kind.Metadata ->
-                    // Parse and store profile
-                    match Thoth.Json.Net.Decode.fromString Profile.Decode.profile event.Content with
-                    | Ok profile ->
-                        let updatedState = updateUser event.PubKey (fun u -> { u with Profile = Some profile }) stateWithEvents
-                        // Trigger image fetch if profile has a picture URL
-                        let imageEffect =
-                            if not (String.IsNullOrEmpty profile.Picture) then
-                                let name = if String.IsNullOrEmpty profile.Name then "unknown" else profile.Name
-                                Some (FetchProfileImageEffect (event.PubKey, profile.Picture, name))
-                            else None
-                        updatedState, imageEffect
-                    | Error _ -> stateWithEvents, None
-
-                | Kind.Contacts ->
-                    // Store contacts list
-                    let contacts = Tag.findAuthors event.Tags
-                    updateUser event.PubKey (fun u -> { u with Contacts = contacts }) stateWithEvents, None
-
-                | Kind.RelayList ->
-                    // Store relay list
-                    let relays = Tag.findRelays event.Tags
-                    updateUser event.PubKey (fun u -> { u with Relays = relays }) stateWithEvents, None
-
-                | _ -> stateWithEvents, None
+                    (getOrCreateUser event.PubKey newState).Profile
+                    |> Option.filter (fun profile -> not (String.IsNullOrEmpty profile.Picture))
+                    |> Option.map (fun profile ->
+                        let name = if String.IsNullOrEmpty profile.Name then "unknown" else profile.Name
+                        FetchProfileImageEffect (event.PubKey, profile.Picture, name))
+                | _ -> None
 
             // Check if this is current user's relay list -> add relays to OUTBOX pool (without connecting)
             let finalState =
@@ -576,7 +651,12 @@ module Update =
                     newState
 
             let notifyEffect = NotifyEventListeners (poolId, uri, subId, event, state.Listeners.OnEvent)
-            let effects = notifyEffect :: (imageFetchEffect |> Option.toList)
+            // Only persist events from real relays (not from cache reload)
+            let persistEffect =
+                if uri.Scheme = "wss" || uri.Scheme = "ws" then Some (PersistEvent event)
+                else None
+            let effects =
+                notifyEffect :: (imageFetchEffect |> Option.toList) @ (persistEffect |> Option.toList)
             finalState, effects
 
         // ---- Subscriptions ----
@@ -584,9 +664,20 @@ module Update =
             let newState = { state with Subscriptions = Map.add subId filters state.Subscriptions }
             let pool = getPool poolId state
 
+            // Add `since` filter based on the latest cached event to avoid re-fetching
+            let latestTimestamp =
+                state.Events
+                |> List.tryHead  // Events are sorted descending by CreatedAt
+                |> Option.map (fun e -> e.CreatedAt)
+
+            let filtersWithSince =
+                match latestTimestamp with
+                | Some ts -> filters |> List.map (Filter.since ts)
+                | None -> filters
+
             let effects =
                 connectedClients pool
-                |> List.map (fun (_, client) -> SubscribeOnRelayEffect (client, subId, filters))
+                |> List.map (fun (_, client) -> SubscribeOnRelayEffect (client, subId, filtersWithSince))
 
             newState, effects
 
@@ -840,6 +931,7 @@ module EffectExecutor =
     let rec executeEffect
         (seenEvents: SeenEvents.SeenEvents)
         (imageCache: ImageCache.ImageCache)
+        (eventStore: EventStore.EventStore)
         (cancellationToken: CancellationToken)
         (dispatch: Msg -> unit)
         (getConnector: PoolId -> ConnectToRelay)
@@ -914,6 +1006,10 @@ module EffectExecutor =
                 try onSubscriptionClosed poolId uri subId message
                 with ex -> Console.Error.WriteLine($"SubscriptionClosed handler error: {ex.Message}")
 
+            | PersistEvent event ->
+                try eventStore.Save event
+                with ex -> Console.Error.WriteLine($"PersistEvent error: {ex.Message}")
+
             | DispatchMsg msg ->
                 dispatch msg
 
@@ -928,7 +1024,7 @@ module EffectExecutor =
 
             | Batch effects ->
                 for eff in effects do
-                    do! executeEffect seenEvents imageCache cancellationToken dispatch getConnector onAllEose onSubscriptionClosed eff
+                    do! executeEffect seenEvents imageCache eventStore cancellationToken dispatch getConnector onAllEose onSubscriptionClosed eff
         }
 
 
@@ -972,6 +1068,7 @@ module Library =
     let create
         (connector: ConnectToRelay)
         (cacheDir: string)
+        (eventStore: EventStore.EventStore)
         (onAllEose: PoolId -> SubscriptionId -> unit)
         (onSubscriptionClosed: PoolId -> Uri -> SubscriptionId -> string -> unit)
         (cancellationToken: CancellationToken)
@@ -980,6 +1077,24 @@ module Library =
         let seenEvents = SeenEvents.create ()
         let imageCache = ImageCache.create cacheDir
         let getConnector _ = connector
+
+        // Load cached events at startup
+        let cachedEvents = eventStore.LoadAll()
+        let cacheUri = Uri("cache://local")
+
+        // Mark cached events as seen
+        for event in cachedEvents do
+            SeenEvents.tryAdd cacheUri event.Id seenEvents |> ignore
+
+        // Create initial state with cached events (sorted by CreatedAt descending)
+        // and the user metadata they carry. Events are applied oldest first, so the
+        // newest profile, contacts and relay list of each author win.
+        let initialEvents = cachedEvents |> List.sortByDescending (fun e -> e.CreatedAt)
+        let initialState =
+            initialEvents
+            |> List.rev
+            |> List.fold (fun state event -> recordUserMetadata event state)
+                { State.empty connector with Events = initialEvents }
 
         let agent = MailboxProcessor<AgentMsg>.Start(fun inbox ->
             let rec loop (state: LibraryState) = async {
@@ -996,13 +1111,13 @@ module Library =
                     let dispatch m = inbox.Post(ProcessMsg m)
                     for effect in effects do
                         Async.Start(
-                            executeEffect seenEvents imageCache cancellationToken dispatch getConnector onAllEose onSubscriptionClosed effect,
+                            executeEffect seenEvents imageCache eventStore cancellationToken dispatch getConnector onAllEose onSubscriptionClosed effect,
                             cancellationToken
                         )
 
                     return! loop newState
             }
-            loop (State.empty connector)
+            loop initialState
         )
 
         let dispatch msg = agent.Post(ProcessMsg msg)
@@ -1044,8 +1159,12 @@ module Library =
     let defaultCacheDir =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "nostra", "images")
 
+    let defaultEventsCachePath =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "nostra", "events.jsonl")
+
     let noOpAllEoseHandler : PoolId -> SubscriptionId -> unit = fun _ _ -> ()
     let noOpSubscriptionClosedHandler : PoolId -> Uri -> SubscriptionId -> string -> unit = fun _ _ _ _ -> ()
 
     let createDefault (cancellationToken: CancellationToken) =
-        create RelayPool.defaultConnector defaultCacheDir noOpAllEoseHandler noOpSubscriptionClosedHandler cancellationToken
+        let eventStore = EventStore.createFileStore defaultEventsCachePath
+        create RelayPool.defaultConnector defaultCacheDir eventStore noOpAllEoseHandler noOpSubscriptionClosedHandler cancellationToken
