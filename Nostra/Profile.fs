@@ -23,10 +23,15 @@ module Profile =
     module Decode =
         let profile : Decoder<Profile> =
             let commonFieldNames = ["name"; "about"; "picture"; "banner"]
+            // NIP-01 makes every field optional, and profiles leave fields out, set them to null
+            // or give them other types. Such a field reads as "" instead of rejecting the profile.
+            let commonField (get: Decode.IGetters) name =
+                get.Optional.Field name (Decode.oneOf [ Decode.string; Decode.succeed "" ])
+                |> Option.defaultValue ""
             let commonFieldsDecoder = Decode.object (fun get ->
-                { Name = get.Required.Field "name" Decode.string
-                  About = get.Required.Field "about" Decode.string
-                  Picture = get.Required.Field "picture" Decode.string
+                { Name = commonField get "name"
+                  About = commonField get "about"
+                  Picture = commonField get "picture"
                   Additional = []
                 })
             let additionalFieldsDecoder : Decoder<(string * JsonValue) list> =

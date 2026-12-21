@@ -31,15 +31,18 @@ module Profile =
         profile.DisplayName
         |> Option.orElse profile.Name
 
-    /// Create from Nostr.Profile (protocol type)
-    let fromNostrProfile (authorId: AuthorId) (p: Nostra.Profile) : Profile = {
-        AuthorId = authorId
-        Name = Some p.Name
-        DisplayName = Nostra.Profile.displayName p
-        About = Some p.About
-        Picture = Some p.Picture
-        Nip05 = Nostra.Profile.nip05 p
-    }
+    /// Create from Nostr.Profile (protocol type). Empty fields (profiles may leave any field out)
+    /// become None, so the views fall back to the npub and the placeholder avatar.
+    let fromNostrProfile (authorId: AuthorId) (p: Nostra.Profile) : Profile =
+        let nonEmpty (value: string option) = value |> Option.filter (System.String.IsNullOrWhiteSpace >> not)
+        {
+            AuthorId = authorId
+            Name = nonEmpty (Some p.Name)
+            DisplayName = nonEmpty (Nostra.Profile.displayName p)
+            About = nonEmpty (Some p.About)
+            Picture = nonEmpty (Some p.Picture)
+            Nip05 = nonEmpty (Nostra.Profile.nip05 p)
+        }
 
 /// A note (kind 1 event) from the Nostr network
 type Note = {

@@ -13,6 +13,7 @@
         <Compile Include="PayloadEncryptionTests.fs" />
         <Compile Include="QueryBuildingTests.fs" />
         <Compile Include="ContentTests.fs" />
+        <Compile Include="ProfileTests.fs" />
         <Compile Include="NdkTests.fs" />
         <Content Include="TestData\nip44.vectors.json">
           <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
