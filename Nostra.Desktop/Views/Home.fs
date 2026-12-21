@@ -34,6 +34,16 @@ module Home =
         | RequestEvents of EventId list
         | PublishNote of string
         | RequestUrlPreview of string
+        | Batch of ExternalMsg list
+
+    let rec private fromFeed (feedMsg: Feed.ExternalMsg) =
+        match feedMsg with
+        | Feed.NoOp -> NoOp
+        | Feed.RequestProfile author -> RequestProfile author
+        | Feed.RequestEvents eventIds -> RequestEvents eventIds
+        | Feed.SubscribeAuthor author -> SubscribeToAuthor author
+        | Feed.RequestUrlPreview url -> RequestUrlPreview url
+        | Feed.Batch feedMsgs -> Batch (List.map fromFeed feedMsgs)
 
     let init () = {
         Feed = Feed.init ()
@@ -45,14 +55,7 @@ module Home =
         match msg with
         | FeedMsg subMsg ->
             let newFeed, extMsg = Feed.update subMsg model.Feed
-            let externalMsg =
-                match extMsg with
-                | Feed.NoOp -> NoOp
-                | Feed.RequestProfile author -> RequestProfile author
-                | Feed.RequestEvents eventIds -> RequestEvents eventIds
-                | Feed.SubscribeAuthor author -> SubscribeToAuthor author
-                | Feed.RequestUrlPreview url -> RequestUrlPreview url
-            { model with Feed = newFeed }, externalMsg
+            { model with Feed = newFeed }, fromFeed extMsg
 
         | Follow author ->
             let bytes = NostrService.authorIdToBytes author
