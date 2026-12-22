@@ -2,7 +2,7 @@
   description = "A simple nostr library, client and relay";
 
   inputs = {
-    nixpkgs.url = "github:nixos/nixpkgs/677fbe97984e7af3175b6c121f3c39ee5c8d62c9";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     flake-utils.url = "github:numtide/flake-utils";
   };
 
