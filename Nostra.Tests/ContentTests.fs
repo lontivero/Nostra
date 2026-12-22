@@ -36,6 +36,24 @@ type ``Simple references``(output:ITestOutputHelper) =
         |> Content.extractReferences
         |> should equal  [Tag ("r", ["https://github.com/lontivero/Nostra"])]
 
+    [<Fact>]
+    let ``A link keeps its final slash`` () =
+        "Look https://example.com/\nand https://github.com/lontivero/Nostra/ too"
+        |> Content.parseContent
+        |> should equal [
+            Content.TextPart "Look "
+            Content.UrlPart "https://example.com/"
+            Content.TextPart "\nand "
+            Content.UrlPart "https://github.com/lontivero/Nostra/"
+            Content.TextPart " too" ]
+
+    [<Fact>]
+    let ``A link leaves out the punctuation after it`` () =
+        "See https://example.com/page. Or (https://example.com/a?b=c), or https://example.com/!"
+        |> Content.parseContent
+        |> List.choose (function Content.UrlPart url -> Some url | _ -> None)
+        |> should equal [ "https://example.com/page"; "https://example.com/a?b=c"; "https://example.com/" ]
+
 type ``Composed references``(output:ITestOutputHelper) =
 
     [<Fact>]

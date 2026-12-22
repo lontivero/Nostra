@@ -3,7 +3,9 @@ namespace Nostra
 open System.Text.RegularExpressions
 
 module Content =
-  let private contentRegex = Regex(@"\bnostr:(?<nip27>(?:note|npub|naddr|nevent|nprofile)1\w+)\b|#(?<hashtag>\w+)\b|\b(?<reference>https?:\/\/\S+)\b", RegexOptions.Compiled)
+  // A link ends at its last character that is not sentence punctuation, so a link that ends
+  // a sentence leaves out the sentence's period while a link ending in "/" keeps it.
+  let private contentRegex = Regex(@"\bnostr:(?<nip27>(?:note|npub|naddr|nevent|nprofile)1\w+)\b|#(?<hashtag>\w+)\b|\b(?<reference>https?:\/\/\S*[^\s.,;:!?'"")\]}>])", RegexOptions.Compiled)
   let private imageExtensions = [| ".jpg"; ".jpeg"; ".png"; ".gif"; ".webp" |]
 
   let private isImageUrl (url: string) =
