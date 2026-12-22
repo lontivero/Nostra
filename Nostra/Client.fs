@@ -74,6 +74,10 @@ module Client =
             let channelCreation channels filter = { filter with Ids = channels }
             let tags tags (filter: SubscriptionFilter) = { filter with Tags = filter.Tags @ tags}
 
+            let ids eventIds filter =
+                { filter with
+                    Ids = filter.Ids |> List.addUniques eventIds }
+
             let events evnts filter =
                 { filter with
                     Events = filter.Events |> List.addUniques evnts }
@@ -129,6 +133,7 @@ module Client =
             | RMACK of EventId * bool * string
             | RMEOSE of string
             | RMCount of SubscriptionId * int
+            | RMClosed of SubscriptionId * string
 
         // Functions for interoperability with C#
         [<CompiledName("GetEvent")>]
@@ -150,6 +155,11 @@ module Client =
         let getEOSE = function
             | RMEOSE str -> str
             | _ -> failwith "Not an end-of-stream relay message"
+
+        [<CompiledName("GetClosed")>]
+        let getClosed = function
+            | RMClosed(subscriptionId, message) -> subscriptionId, message
+            | _ -> failwith "Not a closed relay message"
 
         module Decode =
             let relayMessage: Decoder<RelayMessage> =
@@ -179,10 +189,17 @@ module Client =
                             (fun subscriptionId count -> RMCount(subscriptionId, count))
                             (Decode.index 1 Decode.string)
                             (Decode.index 2 (Decode.field "count" Decode.int))
+                    | "CLOSED" ->
+                        Decode.map2
+                            (fun subscriptionId message -> RMClosed(subscriptionId, message))
+                            (Decode.index 1 Decode.string)
+                            (Decode.index 2 Decode.string)
                     | _ -> Decode.fail "Unknown message from the relay")
 
         let deserialize (str: string) =
-            Decode.fromString Decode.relayMessage str
+            match Decode.fromString Decode.relayMessage str with
+            | Ok msg -> Ok msg
+            | Error err -> Error $"{err}\nRaw JSON: {str}"
 
     open Response
 

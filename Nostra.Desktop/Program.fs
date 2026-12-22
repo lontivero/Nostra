@@ -12,6 +12,8 @@ type NostraApp() =
         this.RequestedThemeVariant <- Styling.ThemeVariant.Dark
 
     override this.OnFrameworkInitializationCompleted() =
+        // Pictures are shown at most a few hundred pixels wide: 1024 leaves room for 2x screens
+        AsyncImageLoader.ImageLoader.AsyncImageLoader <- new ScaledImageLoader(1024)
         match this.ApplicationLifetime with
         | :? IClassicDesktopStyleApplicationLifetime as desktop ->
             desktop.MainWindow <- MainWindow()

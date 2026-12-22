@@ -36,6 +36,24 @@ type ``Simple references``(output:ITestOutputHelper) =
         |> Content.extractReferences
         |> should equal  [Tag ("r", ["https://github.com/lontivero/Nostra"])]
 
+    [<Fact>]
+    let ``A link keeps its final slash`` () =
+        "Look https://example.com/\nand https://github.com/lontivero/Nostra/ too"
+        |> Content.parseContent
+        |> should equal [
+            Content.TextPart "Look "
+            Content.UrlPart "https://example.com/"
+            Content.TextPart "\nand "
+            Content.UrlPart "https://github.com/lontivero/Nostra/"
+            Content.TextPart " too" ]
+
+    [<Fact>]
+    let ``A link leaves out the punctuation after it`` () =
+        "See https://example.com/page. Or (https://example.com/a?b=c), or https://example.com/!"
+        |> Content.parseContent
+        |> List.choose (function Content.UrlPart url -> Some url | _ -> None)
+        |> should equal [ "https://example.com/page"; "https://example.com/a?b=c"; "https://example.com/" ]
+
 type ``Composed references``(output:ITestOutputHelper) =
 
     [<Fact>]
@@ -46,3 +64,124 @@ type ``Composed references``(output:ITestOutputHelper) =
            Tag ("t", ["nostr"])
            Tag ("r", ["https://github.com/lontivero/Nostra"])
            Tag ("e", ["e6c2eb23026b273fd887bb17968d19b7fb4aded740b73a7bff282e0e1355ea5f"; "wss://nos.lol"; "wss://nostr-pub.wellorder.net"])]
+module private Notes =
+    let sign (secret: SecretKey) (note: Event.UnsignedEvent) = Event.sign secret note
+
+    let note (content: string) =
+        Event.createNote content |> sign (SecretKey.createNewRandom ())
+
+    let hexOf (author: AuthorId) = AuthorId.toHex author
+
+    let eventTags (event: Event) =
+        event.Tags |> List.filter (fun (Tag (key, _)) -> key = "e")
+
+    let authorTags (event: Event) =
+        event.Tags |> List.choose (function Tag ("p", [ pubkey ]) -> Some pubkey | _ -> None)
+
+open Notes
+
+type ``Reference tags``(output:ITestOutputHelper) =
+
+    [<Fact>]
+    let ``A mentioned profile becomes a p tag`` () =
+        "Hello nostr:npub1nccwjspr3nv7h67xx2qhdh2dzzvpyy55gte2dsu8yl7xd7n74y9qydz7mj !"
+        |> Content.referenceTags
+        |> should equal [Tag ("p", ["9e30e940238cd9ebebc6328176dd4d109812129442f2a6c38727fc66fa7ea90a"])]
+
+    [<Fact>]
+    let ``Hashtags become lowercase t tags, each once`` () =
+        "#Nostr is #nostr"
+        |> Content.referenceTags
+        |> should equal [Tag ("t", ["nostr"])]
+
+    [<Fact>]
+    let ``A quoted note becomes a q tag`` () =
+        let quoted = note "quoted"
+        $"Look: nostr:{Shareable.encodeNote quoted.Id}"
+        |> Content.referenceTags
+        |> should equal [Tag ("q", [EventId.toHex quoted.Id])]
+
+    [<Fact>]
+    let ``A quoted nevent keeps its relay and tags its author`` () =
+        let quoted = note "quoted"
+        let nevent = Shareable.encodeNevent (quoted.Id, ["wss://relay.example.com"], Some quoted.PubKey, Some Kind.Text)
+        $"Look: nostr:{nevent}"
+        |> Content.referenceTags
+        |> should equal [
+            Tag ("q", [EventId.toHex quoted.Id; "wss://relay.example.com"; hexOf quoted.PubKey])
+            Tag ("p", [hexOf quoted.PubKey]) ]
+
+    [<Fact>]
+    let ``Links and plain text add no tags`` () =
+        "see https://example.com/page and https://example.com/a.png"
+        |> Content.referenceTags
+        |> should be Empty
+
+type ``Replies (NIP-10)``(output:ITestOutputHelper) =
+
+    [<Fact>]
+    let ``A reply to a root note marks it as root and tags its author`` () =
+        let root = note "root"
+        let replier = SecretKey.createNewRandom ()
+
+        let reply = Event.createReplyEvent root "wss://relay.example.com" "hi" |> sign replier
+
+        reply.Kind |> should equal Kind.Text
+        eventTags reply |> should equal [
+            Tag ("e", [EventId.toHex root.Id; "wss://relay.example.com"; "root"; hexOf root.PubKey]) ]
+        authorTags reply |> should equal [hexOf root.PubKey]
+
+    [<Fact>]
+    let ``A reply to a reply keeps the thread's root and marks its parent as reply`` () =
+        let root = note "root"
+        let parent = Event.createReplyEvent root "wss://root.example.com" "first" |> sign (SecretKey.createNewRandom ())
+
+        let reply = Event.createReplyEvent parent "" "second" |> sign (SecretKey.createNewRandom ())
+
+        eventTags reply |> should equal [
+            Tag ("e", [EventId.toHex root.Id; "wss://root.example.com"; "root"; hexOf root.PubKey])
+            Tag ("e", [EventId.toHex parent.Id; ""; "reply"; hexOf parent.PubKey]) ]
+        authorTags reply |> should equal [hexOf parent.PubKey; hexOf root.PubKey]
+
+    [<Fact>]
+    let ``The first e tag of a parent without markers is the root`` () =
+        let root = note "root"
+        let other = note "other"
+        let parent =
+            Event.create Kind.Text [Tag.eventRefTag root.Id; Tag.eventRefTag other.Id] "old style reply"
+            |> sign (SecretKey.createNewRandom ())
+
+        let reply = Event.createReplyEvent parent "" "new style reply" |> sign (SecretKey.createNewRandom ())
+
+        eventTags reply |> should equal [
+            Tag ("e", [EventId.toHex root.Id; ""; "root"])
+            Tag ("e", [EventId.toHex parent.Id; ""; "reply"; hexOf parent.PubKey]) ]
+
+    [<Fact>]
+    let ``Mentions in a reply are added to its tags once`` () =
+        let root = note "root"
+        let content = $"hi nostr:{Shareable.encodeNpub root.PubKey} #Thread"
+
+        let reply =
+            Event.createReplyEvent root "" content
+            |> Content.withReferenceTags
+            |> sign (SecretKey.createNewRandom ())
+
+        authorTags reply |> should equal [hexOf root.PubKey]
+        reply.Tags |> should contain (Tag ("t", ["thread"]))
+
+type ``Reposts (NIP-18)``(output:ITestOutputHelper) =
+
+    [<Fact>]
+    let ``A repost names the note and its author and carries the note`` () =
+        let original = note "worth sharing"
+
+        let repost = Event.createRepost original "wss://relay.example.com" |> sign (SecretKey.createNewRandom ())
+
+        repost.Kind |> should equal Kind.Repost
+        repost.Tags |> should equal [
+            Tag ("e", [EventId.toHex original.Id; "wss://relay.example.com"])
+            Tag ("p", [hexOf original.PubKey]) ]
+        Thoth.Json.Net.Decode.fromString Event.Decode.event repost.Content
+        |> Result.map (_.Id >> EventId.toHex)
+        |> should equal (Ok (EventId.toHex original.Id) : Result<string, string>)

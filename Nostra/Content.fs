@@ -3,7 +3,9 @@ namespace Nostra
 open System.Text.RegularExpressions
 
 module Content =
-  let private contentRegex = Regex(@"\bnostr:(?<nip27>(?:note|npub|naddr|nevent|nprofile)1\w+)\b|#(?<hashtag>\w+)\b|\b(?<reference>https?:\/\/\S+)\b", RegexOptions.Compiled)
+  // A link ends at its last character that is not sentence punctuation, so a link that ends
+  // a sentence leaves out the sentence's period while a link ending in "/" keeps it.
+  let private contentRegex = Regex(@"\bnostr:(?<nip27>(?:note|npub|naddr|nevent|nprofile)1\w+)\b|#(?<hashtag>\w+)\b|\b(?<reference>https?:\/\/\S*[^\s.,;:!?'"")\]}>])", RegexOptions.Compiled)
   let private imageExtensions = [| ".jpg"; ".jpeg"; ".png"; ".gif"; ".webp" |]
 
   let private isImageUrl (url: string) =
@@ -20,6 +22,9 @@ module Content =
       | EventPart of EventId * relays: string list * author: AuthorId option
 
   let parseContent (content: string) : ContentPart list =
+      if isNull content || content.Length = 0 then
+          []
+      else
       let matches = contentRegex.Matches(content)
       if matches.Count = 0 then
           [ TextPart content ]
@@ -61,6 +66,30 @@ module Content =
                   parts.Add(TextPart text)
 
           parts |> Seq.toList
+
+  /// The tags a text note needs for what its content references: a "p" tag for each profile
+  /// it mentions (NIP-27), a "q" tag for each note it quotes (NIP-18) plus a "p" tag for the
+  /// quoted author when known, and a lowercase "t" tag for each hashtag.
+  let referenceTags (content: string) : Tag list =
+      parseContent content
+      |> List.collect (function
+          | MentionPart (author, _) -> [ Tag.authorTag author ]
+          | EventPart (eventId, relays, author) ->
+              let quoted =
+                  match relays, author with
+                  | [], None -> [ EventId.toHex eventId ]
+                  | _ ->
+                      EventId.toHex eventId
+                      :: (relays |> List.tryHead |> Option.defaultValue "")
+                      :: (author |> Option.map AuthorId.toHex |> Option.toList)
+              Tag ("q", quoted) :: (author |> Option.map Tag.authorTag |> Option.toList)
+          | HashtagPart hashtag -> [ Tag ("t", [ hashtag.ToLowerInvariant() ]) ]
+          | TextPart _ | ImagePart _ | UrlPart _ -> [])
+      |> List.distinct
+
+  /// Adds to a note the tags of what its content references (see referenceTags), each once
+  let withReferenceTags (note: Event.UnsignedEvent) =
+      { note with Tags = note.Tags @ referenceTags note.Content |> List.distinct }
 
   let contentToExtractRegex content =
       contentRegex.Matches(content)

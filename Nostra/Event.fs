@@ -112,9 +112,47 @@ module Event =
     let createContactsEvent contacts =
         create Kind.Contacts (contacts |> List.map Tag.authorTag) ""
 
+    /// A reply to a note (NIP-10). `relayHint` is a relay where the parent can be found, or "".
+    /// Marked "e" tags name the thread's root and the parent; "p" tags name the parent's author
+    /// and every author the parent tags.
     [<CompiledName("CreateReply")>]
-    let createReplyEvent (replyTo: EventId) content =
-        create Kind.Text [ Tag.replyTag replyTo "" ] content
+    let createReplyEvent (parent: Event) (relayHint: string) content =
+        let parentAuthor = AuthorId.toHex parent.PubKey
+        let eventRefs =
+            parent.Tags
+            |> List.choose (function
+                | Tag ("e", eventId :: rest) -> Some (eventId, rest)
+                | _ -> None)
+        let marker (_, rest) = rest |> List.tryItem 1 |> Option.filter ((<>) "")
+        // The parent's root: its "root" tag, or its first "e" tag when it uses the deprecated
+        // positional form (no markers). A parent without either is the root itself.
+        let root =
+            match eventRefs |> List.tryFind (fun ref -> marker ref = Some "root") with
+            | Some (eventId, rest) -> Some (Tag ("e", eventId :: rest))
+            | None when eventRefs |> List.forall (marker >> Option.isNone) ->
+                eventRefs
+                |> List.tryHead
+                |> Option.map (fun (eventId, rest) ->
+                    Tag ("e", [ eventId; List.tryHead rest |> Option.defaultValue ""; "root" ]))
+            | None -> None
+        let parentRef marker = Tag ("e", [ EventId.toHex parent.Id; relayHint; marker; parentAuthor ])
+        let eventTags =
+            match root with
+            | Some rootTag -> [ rootTag; parentRef "reply" ]
+            | None -> [ parentRef "root" ]
+        let authorTags =
+            parent.PubKey :: Tag.findAuthors parent.Tags
+            |> List.distinctBy AuthorId.toBytes
+            |> List.map Tag.authorTag
+        create Kind.Text (eventTags @ authorTags) content
+
+    /// A repost of a text note (NIP-18). `relayHint` is a relay where the note can be found.
+    [<CompiledName("CreateRepost")>]
+    let createRepost (note: Event) (relayHint: string) =
+        create
+            Kind.Repost
+            [ Tag ("e", [ EventId.toHex note.Id; relayHint ]); Tag.authorTag note.PubKey ]
+            (serialize note)
 
     [<CompiledName("CreateChannel")>]
     let createChannelMessage (replyTo: EventId) content =

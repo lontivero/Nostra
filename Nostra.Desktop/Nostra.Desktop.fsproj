@@ -18,13 +18,15 @@
         <!-- Infrastructure layer - persistence, services, state -->
         <Compile Include="Infrastructure\Types.fs" />
         <Compile Include="Infrastructure\DomainStore.fs" />
-        <Compile Include="Infrastructure\Cache.fs" />
+        <Compile Include="Infrastructure\NdkClient.fs" />
         <Compile Include="Infrastructure\NostrService.fs" />
+        <Compile Include="Infrastructure\ScaledImageLoader.fs" />
 
         <!-- Views layer - UI components -->
         <Compile Include="Views\Styles.fs" />
         <Compile Include="Views\Common.fs" />
         <Compile Include="Views\Connection.fs" />
+        <Compile Include="Views\VirtualList.fs" />
         <Compile Include="Views\Feed.fs" />
         <Compile Include="Views\Navigation.fs" />
         <Compile Include="Views\Relays.fs" />
@@ -42,6 +44,7 @@
 
     <ItemGroup>
         <ProjectReference Include="..\Nostra\Nostra.fsproj" />
+        <ProjectReference Include="..\Nostra.Ndk\Nostra.Ndk.fsproj" />
     </ItemGroup>
 
     <ItemGroup>
@@ -52,7 +55,6 @@
         <PackageReference Include="Avalonia.FuncUI" />
         <PackageReference Include="Avalonia.FuncUI.Elmish" />
         <PackageReference Include="FSharp.Core" />
-        <PackageReference Include="LiteDB" />
     </ItemGroup>
 
 </Project>

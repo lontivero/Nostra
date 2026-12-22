@@ -5,7 +5,6 @@ open System.Net.Http
 open Nostra
 open Nostra.Client
 open Nostra.Client.Request
-open Nostra.Client.Response
 open Nostra.Relay.InfoDocument
 open Thoth.Json.Net
 
@@ -28,47 +27,26 @@ module NostrService =
     let authorIdToBytes (author: AuthorId) =
         AuthorId.toBytes author
 
-    type NostrClient = {
-        RelayUrl: string
-        Relay: RelayClient
-        mutable SubscribedAuthors: AuthorId list
-        mutable MetadataSubscriptions: Set<string>  // Track metadata-only subscriptions for EOSE handling
-        OnEvent: FeedEvent -> unit
-        OnProfile: AuthorId * Profile -> unit
-        OnContacts: AuthorId * AuthorId list -> unit
-        OnRelayList: AuthorId * string list -> unit
-        OnRelayStatusChange: string * RelayStatus -> unit
-        OnMetadataEose: string -> unit  // Called when metadata subscription completes (EOSE)
-        OnMessage: string -> unit
-    }
-
+    /// The note a text note replies to (NIP-10), or None when it is not a reply.
+    /// Marked "e" tags, ["e", <event-id>, <relay-url>, <marker>], name the parent with "reply",
+    /// or with "root" when the note replies to the thread's root; a "mention" tag only
+    /// references a note. Without markers (deprecated), the last "e" tag names the parent.
     let extractReplyTo (tags: Tag list) : EventId option =
-        // NIP-10 defines: ["e", <event-id>, <relay-url>, <marker>]
-        // where marker can be "root", "reply", or empty
-        // With markers: look for "reply" marker for direct parent
-        // Without markers (deprecated): first = root, last = reply-to
-        let eTags = tags |> List.filter (fun (Tag (key, _)) -> key = "e")
-
-        // First, look for a tag with "reply" marker
-        let replyTag =
-            eTags
-            |> List.tryFind (fun (Tag (_, values)) ->
-                values |> List.exists (fun v -> v = "reply"))
-
-        let eventIdHex =
-            match replyTag with
-            | Some (Tag (_, eventId :: _)) -> Some eventId
-            | Some (Tag (_, [])) | None ->
-                // Fallback: use the last "e" tag (deprecated format where last = reply-to)
-                match eTags |> List.tryLast with
-                | Some (Tag(_, eventId :: _)) -> Some eventId
-                | _ -> None
-
-        eventIdHex
-        |> Option.bind (fun hex ->
-            match EventId.parse hex with
-            | Ok eventId -> Some eventId
-            | Error _ -> None)
+        let eventRefs =
+            tags
+            |> List.choose (function
+                | Tag ("e", eventId :: rest) -> Some (eventId, List.tryItem 1 rest)
+                | _ -> None)
+        let markedWith marker =
+            eventRefs |> List.tryFind (fun (_, refMarker) -> refMarker = Some marker)
+        let parent =
+            markedWith "reply"
+            |> Option.orElse (markedWith "root")
+            |> Option.orElse (
+                eventRefs
+                |> List.filter (fun (_, refMarker) -> refMarker <> Some "mention")
+                |> List.tryLast)
+        parent |> Option.bind (fst >> EventId.parse >> Result.toOption)
 
     /// Extract contacts (followed authors) from a Kind 3 event
     let private extractContacts (tags: Tag list) : AuthorId list =
@@ -93,111 +71,86 @@ module NostrService =
                 | [] -> None
             else None)
 
-    let handleRelayMessage (client: NostrClient) (message: Result<RelayMessage, string>) =
-        match message with
-        | Ok (RMEvent (sid, event)) ->
-            match event.Kind with
-            | Kind.Metadata ->
-                match Decode.fromString Profile.Decode.profile event.Content with
-                | Ok profile ->
-                    client.OnProfile(event.PubKey, profile)
-                | Error _ -> ()
-            | Kind.Contacts ->
-                let contacts = extractContacts event.Tags
-                client.OnContacts(event.PubKey, contacts)
-            | Kind.RelayList ->
-                let relays = extractRelayList event.Tags
-                client.OnRelayList(event.PubKey, relays)
-            | Kind.Text | Kind.Repost ->
-                let replyTo = extractReplyTo event.Tags
-                let rawJson = Event.Encode.event event |> Encode.toString 2
-                let feedEvent = {
-                    Id = event.Id
-                    Author = event.PubKey
-                    AuthorName = None
-                    Content = event.Content
-                    CreatedAt = event.CreatedAt
-                    Kind = event.Kind
-                    ReplyTo = replyTo
-                    Relays = [client.RelayUrl]
-                    RawJson = rawJson
-                }
-                client.OnEvent feedEvent
-            | _ -> ()
-        | Ok (RMEOSE subscriptionId) ->
-            // Check if this is a metadata subscription we're tracking
-            if client.MetadataSubscriptions.Contains subscriptionId then
-                client.MetadataSubscriptions <- client.MetadataSubscriptions.Remove subscriptionId
-                client.OnMetadataEose subscriptionId
-            client.OnMessage $"[{client.RelayUrl}] Subscription '{subscriptionId}' completed"
-        | Ok (RMNotice notice) ->
-            client.OnMessage $"[{client.RelayUrl}] Notice: {notice}"
-        | Ok (RMACK (_, success, msg)) ->
-            if not success then
-                client.OnMessage $"[{client.RelayUrl}] Error: {msg}"
-        | Ok (RMCount _) -> ()
-        | Error e ->
-            client.OnMessage $"[{client.RelayUrl}] Error: {e}"
+    /// What an event received from Ndk means to the app.
+    type NostrUpdate =
+        | NoteEvent of FeedEvent
+        | ProfileEvent of AuthorId * Nostra.Profile
+        | ContactsEvent of AuthorId * AuthorId list
+        | RelayListEvent of AuthorId * string list
+        | OtherEvent
 
-    /// Connect to a relay and create a client.
-    /// Returns the client immediately and starts listening in the background.
-    let connectToRelay (relayUrl: string) onEvent onProfile onContacts onRelayList onRelayStatusChange onMetadataEose onMessage onClientReady = async {
-        let! ct = Async.CancellationToken
-        try
-            onRelayStatusChange(relayUrl, RelayConnecting)
-            let uri = Uri(relayUrl)
-            let! relay = Client.connectToRelay uri
-            let client = {
-                RelayUrl = relayUrl
-                Relay = relay
-                SubscribedAuthors = []
-                MetadataSubscriptions = Set.empty
-                OnEvent = onEvent
-                OnProfile = onProfile
-                OnContacts = onContacts
-                OnRelayList = onRelayList
-                OnRelayStatusChange = onRelayStatusChange
-                OnMetadataEose = onMetadataEose
-                OnMessage = onMessage
-            }
-            onRelayStatusChange(relayUrl, RelayConnected)
-            onMessage $"Connected to {relayUrl}"
+    let isNote (event: Event) =
+        event.Kind = Kind.Text || event.Kind = Kind.Repost
 
-            // Notify that client is ready before starting the blocking listen loop
-            onClientReady client
+    /// Whether a note replies to another. The feed does not show replies.
+    let isReply (event: Event) =
+        event.Kind = Kind.Text && (extractReplyTo event.Tags).IsSome
 
-            // This blocks until the connection is closed
-            do! relay.startListening (handleRelayMessage client) ct
-        with ex ->
-            onRelayStatusChange(relayUrl, RelayDisconnected)
-            onMessage $"Connection to {relayUrl} failed: {ex.Message}"
+    /// The note a repost (NIP-18) reposts: the one its "e" tag names, or else the one its
+    /// content embeds. Its content may also be empty, or the note's id only.
+    let repostedNote (repost: Event) : EventId option =
+        repost.Tags
+        |> List.tryPick (function
+            | Tag ("e", eventId :: _) -> EventId.parse eventId |> Result.toOption
+            | _ -> None)
+        |> Option.orElse (
+            Decode.fromString Event.Decode.event repost.Content
+            |> Result.toOption
+            |> Option.map _.Id)
+
+    /// A feed item for a note, seen on the given relays. A repost's content is the reposted
+    /// note in JSON, so its item shows a reference to that note instead, which the feed draws
+    /// as a quote.
+    let toFeedEvent (relays: string list) (event: Event) : FeedEvent = {
+        Id = event.Id
+        Author = event.PubKey
+        AuthorName = None
+        Content =
+            if event.Kind = Kind.Repost then
+                repostedNote event
+                |> Option.map (fun eventId -> "nostr:" + Shareable.encodeNote eventId)
+                |> Option.defaultValue ""
+            else
+                event.Content
+        CreatedAt = event.CreatedAt
+        Kind = event.Kind
+        // A repost's "e" tag names the note it reposts, not a parent
+        ReplyTo = if event.Kind = Kind.Text then extractReplyTo event.Tags else None
+        Relays = relays
+        RawJson = Event.Encode.event event |> Encode.toString 2
     }
 
-    /// Subscribe to a list of authors on this client's relay
-    let subscribeAuthors (client: NostrClient) (authors: AuthorId list) (since: DateTime) =
-        if not authors.IsEmpty then
-            let eventsFilter =
-                Filter.all
-                |> Filter.notes
-                |> Filter.authors authors
-                |> Filter.since since
-                |> Filter.limit 50
+    let classifyEvent (relayUrl: string) (event: Event) : NostrUpdate =
+        match event.Kind with
+        | Kind.Metadata ->
+            match Decode.fromString Profile.Decode.profile event.Content with
+            | Ok profile -> ProfileEvent (event.PubKey, profile)
+            | Error _ -> OtherEvent
+        | Kind.Contacts ->
+            ContactsEvent (event.PubKey, extractContacts event.Tags)
+        | Kind.RelayList ->
+            RelayListEvent (event.PubKey, extractRelayList event.Tags)
+        | Kind.Text | Kind.Repost ->
+            NoteEvent (toFeedEvent [relayUrl] event)
+        | _ -> OtherEvent
 
-            let metadataFilter =
-                Filter.all
-                |> Filter.metadata
-                |> Filter.authors authors
+    let private newSubscriptionId (prefix: string) =
+        let guidStr = Guid.NewGuid().ToString("N")
+        $"{prefix}-{guidStr[..7]}"
 
-            let guidStr = Guid.NewGuid().ToString("N")
-            let subscriptionId = $"feed-{guidStr[..7]}"
-            client.Relay.subscribe subscriptionId [eventsFilter; metadataFilter]
+    /// Subscriptions that only fetch stored events. They are closed once every relay has
+    /// answered, so Ndk neither keeps them open nor replays them to relays that connect later.
+    let private oneShotPrefixes = [ "metadata-"; "search-"; "profile-"; "fetch-" ]
 
-            client.SubscribedAuthors <- authors
-            client.OnMessage $"Subscribed to {authors.Length} author(s) on {client.RelayUrl}"
+    let isOneShot (subscriptionId: SubscriptionId) =
+        oneShotPrefixes |> List.exists (fun (prefix: string) -> subscriptionId.StartsWith prefix)
+
+    let isMetadataSubscription (subscriptionId: SubscriptionId) =
+        subscriptionId.StartsWith "metadata-"
 
     /// Subscribe to metadata only (profiles + relay lists) for authors.
     /// Returns the subscription ID for EOSE tracking.
-    let subscribeMetadataOnly (client: NostrClient) (authors: AuthorId list) : string option =
+    let subscribeMetadataOnly (ndk: NdkClient.NdkClient) (authors: AuthorId list) : SubscriptionId option =
         if authors.IsEmpty then
             None
         else
@@ -211,18 +164,12 @@ module NostrService =
                 |> Filter.relayList
                 |> Filter.authors authors
 
-            let guidStr = Guid.NewGuid().ToString("N")
-            let subscriptionId = $"metadata-{guidStr[..7]}"
-
-            // Track this subscription for EOSE handling
-            client.MetadataSubscriptions <- client.MetadataSubscriptions.Add subscriptionId
-
-            client.Relay.subscribe subscriptionId [profileFilter; relayListFilter]
-            client.OnMessage $"Fetching metadata for {authors.Length} author(s) on {client.RelayUrl}"
+            let subscriptionId = newSubscriptionId "metadata"
+            NdkClient.subscribe subscriptionId [profileFilter; relayListFilter] ndk
             Some subscriptionId
 
     /// Subscribe to events only (notes) for authors. Used after metadata is loaded.
-    let subscribeEventsOnly (client: NostrClient) (authors: AuthorId list) (since: DateTime) =
+    let subscribeEventsOnly (ndk: NdkClient.NdkClient) (authors: AuthorId list) (since: DateTime) =
         if not authors.IsEmpty then
             let eventsFilter =
                 Filter.all
@@ -231,77 +178,108 @@ module NostrService =
                 |> Filter.since since
                 |> Filter.limit 50
 
-            let guidStr = Guid.NewGuid().ToString("N")
-            let subscriptionId = $"events-{guidStr[..7]}"
-            client.Relay.subscribe subscriptionId [eventsFilter]
+            NdkClient.subscribe (newSubscriptionId "events") [eventsFilter] ndk
 
-            client.SubscribedAuthors <- authors
-            client.OnMessage $"Subscribed to events from {authors.Length} author(s) on {client.RelayUrl}"
+    /// Subscribe to an author's notes, the notes mentioning them, and their profile
+    let subscribeToAuthor (ndk: NdkClient.NdkClient) (author: AuthorId) (since: DateTime) =
+        let eventsFilter =
+            Filter.all
+            |> Filter.notes
+            |> Filter.authors [author]
+            |> Filter.since since
+            |> Filter.limit 50
 
-    /// Subscribe to an author on this client's relay
-    let subscribeToAuthor (client: NostrClient) (author: AuthorId) (since: DateTime) =
-        let alreadySubscribed =
-            client.SubscribedAuthors
-            |> List.exists (fun a -> AuthorId.toBytes a = AuthorId.toBytes author)
-        if not alreadySubscribed then
-            let eventsFilter =
-                Filter.all
-                |> Filter.notes
-                |> Filter.authors [author]
-                |> Filter.since since
-                |> Filter.limit 50
+        let mentionsFilter =
+            Filter.all
+            |> Filter.notes
+            |> Filter.referenceAuthor [author]
+            |> Filter.since since
+            |> Filter.limit 20
 
-            let mentionsFilter =
-                Filter.all
-                |> Filter.notes
-                |> Filter.referenceAuthor [author]
-                |> Filter.since since
-                |> Filter.limit 20
+        let metadataFilter =
+            Filter.all
+            |> Filter.metadata
+            |> Filter.authors [author]
 
+        NdkClient.subscribe (newSubscriptionId "feed") [eventsFilter; mentionsFilter; metadataFilter] ndk
+
+    let searchUser (ndk: NdkClient.NdkClient) (author: AuthorId) =
+        let metadataFilter =
+            Filter.all
+            |> Filter.metadata
+            |> Filter.authors [author]
+            |> Filter.limit 1
+
+        NdkClient.subscribe (newSubscriptionId "search") [metadataFilter] ndk
+
+    let fetchProfiles (ndk: NdkClient.NdkClient) (authors: AuthorId list) =
+        if not authors.IsEmpty then
             let metadataFilter =
                 Filter.all
                 |> Filter.metadata
-                |> Filter.authors [author]
+                |> Filter.authors authors
 
-            let guidStr = Guid.NewGuid().ToString("N")
-            let subscriptionId = $"feed-{guidStr[..7]}"
-            client.Relay.subscribe subscriptionId [eventsFilter; mentionsFilter; metadataFilter]
+            NdkClient.subscribe (newSubscriptionId "profile") [metadataFilter] ndk
 
-            client.SubscribedAuthors <- author :: client.SubscribedAuthors
-            client.OnMessage $"Subscribed to {formatAuthorId author} on {client.RelayUrl}"
-
-    let searchUser (client: NostrClient) (author: AuthorId) =
-        let metadataFilter =
-            Filter.all
-            |> Filter.metadata
-            |> Filter.authors [author]
-            |> Filter.limit 1
-
-        let searchGuidStr = Guid.NewGuid().ToString("N")
-        let searchSubscriptionId = $"search-{searchGuidStr[..7]}"
-        client.Relay.subscribe searchSubscriptionId [metadataFilter]
-        client.OnMessage $"Searching for {formatAuthorId author} on {client.RelayUrl}..."
-
-    let fetchProfile (client: NostrClient) (author: AuthorId) =
-        let metadataFilter =
-            Filter.all
-            |> Filter.metadata
-            |> Filter.authors [author]
-            |> Filter.limit 1
-
-        let guidStr = Guid.NewGuid().ToString("N")
-        let subscriptionId = $"profile-{guidStr[..7]}"
-        client.Relay.subscribe subscriptionId [metadataFilter]
-
-    let fetchEvents (client: NostrClient) (eventIds: EventId list) =
+    let fetchEvents (ndk: NdkClient.NdkClient) (eventIds: EventId list) =
         if not eventIds.IsEmpty then
-            let eventsFilter =
-                { Filter.all with Ids = eventIds }
-                |> Filter.notes
+            // Ids name one event each, so no kind is asked for: a note can quote any kind
+            let eventsFilter = { Filter.all with Ids = eventIds }
 
-            let guidStr = Guid.NewGuid().ToString("N")
-            let subscriptionId = $"events-{guidStr[..7]}"
-            client.Relay.subscribe subscriptionId [eventsFilter]
+            NdkClient.subscribe (newSubscriptionId "fetch") [eventsFilter] ndk
+
+    /// Fetch account metadata (profile, contacts, relay list) for an author
+    let fetchAccountMetadata (ndk: NdkClient.NdkClient) (author: AuthorId) =
+        let metadataFilter =
+            Filter.all
+            |> Filter.metadata
+            |> Filter.authors [author]
+            |> Filter.limit 1
+
+        let contactsFilter =
+            Filter.all
+            |> Filter.contacts
+            |> Filter.authors [author]
+            |> Filter.limit 1
+
+        let relayListFilter =
+            Filter.all
+            |> Filter.relayList
+            |> Filter.authors [author]
+            |> Filter.limit 1
+
+        NdkClient.subscribe
+            (newSubscriptionId "account-metadata")
+            [metadataFilter; contactsFilter; relayListFilter]
+            ndk
+
+    /// Fetch the relay lists of authors, which say where events reach them (NIP-65)
+    let fetchRelayLists (ndk: NdkClient.NdkClient) (authors: AuthorId list) =
+        if not authors.IsEmpty then
+            let relayListFilter =
+                Filter.all
+                |> Filter.relayList
+                |> Filter.authors authors
+
+            NdkClient.subscribe (newSubscriptionId "fetch") [relayListFilter] ndk
+
+    /// What the user publishes. Relay hints name a relay where the other note can be found, or "".
+    type Publication =
+        | NewNote of content: string
+        | Reply of parent: Event * relayHint: string * content: string
+        | Repost of note: Event * relayHint: string
+
+    /// The signed event of a publication. The text of notes and replies is parsed: the profiles
+    /// it mentions, the notes it quotes and its hashtags become tags.
+    let signPublication (secret: SecretKey) (publication: Publication) =
+        match publication with
+        | NewNote content ->
+            Event.createNote content |> Content.withReferenceTags
+        | Reply (parent, relayHint, content) ->
+            Event.createReplyEvent parent relayHint content |> Content.withReferenceTags
+        | Repost (note, relayHint) ->
+            Event.createRepost note relayHint
+        |> Event.sign secret
 
     /// Fetch NIP-11 relay information document
     let fetchRelayInfo (relayUrl: string) = async {
@@ -464,50 +442,3 @@ module NostrService =
             return NoPreview
     }
 
-    /// Fetch account metadata (profile, contacts, relay list) for an author
-    let fetchAccountMetadata (client: NostrClient) (author: AuthorId) =
-        let metadataFilter =
-            Filter.all
-            |> Filter.metadata
-            |> Filter.authors [author]
-            |> Filter.limit 1
-
-        let contactsFilter =
-            Filter.all
-            |> Filter.contacts
-            |> Filter.authors [author]
-            |> Filter.limit 1
-
-        let relayListFilter =
-            Filter.all
-            |> Filter.relayList
-            |> Filter.authors [author]
-            |> Filter.limit 1
-
-        let guidStr = Guid.NewGuid().ToString("N")
-        let subscriptionId = $"account-metadata-{guidStr[..7]}"
-        client.Relay.subscribe subscriptionId [metadataFilter; contactsFilter; relayListFilter]
-        client.OnMessage $"Fetching account metadata for {formatAuthorId author}"
-
-    /// Fetch a profile image and return the bytes
-    let fetchProfileImage (imageUrl: string) = async {
-        try
-            use client = new HttpClient()
-            client.Timeout <- TimeSpan.FromSeconds(15.0)
-            client.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (compatible; Nostra/1.0)")
-
-            let! response = client.GetAsync(imageUrl) |> Async.AwaitTask
-            if response.IsSuccessStatusCode then
-                let! bytes = response.Content.ReadAsByteArrayAsync() |> Async.AwaitTask
-                if bytes.Length > 0 && bytes.Length < 1_000_000 then
-                    return Some bytes
-                else
-                    printfn "[TRACE] Image too large or empty: %d bytes" bytes.Length
-                    return None
-            else
-                printfn "[TRACE] Image fetch HTTP error: %d" (int response.StatusCode)
-                return None
-        with ex ->
-            printfn "[TRACE] Image fetch exception: %s" ex.Message
-            return None
-    }
