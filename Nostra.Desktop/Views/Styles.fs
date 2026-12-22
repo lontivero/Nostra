@@ -36,7 +36,7 @@ module Styles =
         let cardBackgroundAlt = SolidColorBrush(Color.FromArgb(20uy, 100uy, 100uy, 100uy)) :> IBrush
         let statusBarBackground = SolidColorBrush(Color.FromArgb(30uy, 0uy, 0uy, 0uy)) :> IBrush
         let feedEventBackground = SolidColorBrush(Color.FromArgb(20uy, 80uy, 80uy, 100uy)) :> IBrush
-        let replyEventBackground = SolidColorBrush(Color.FromArgb(35uy, 80uy, 80uy, 140uy)) :> IBrush
+        let quotedEventBackground = SolidColorBrush(Color.FromArgb(30uy, 100uy, 100uy, 255uy)) :> IBrush
         let inputBackground = SolidColorBrush(Color.FromRgb(64uy, 68uy, 75uy)) :> IBrush
 
         // Account and popup colors
@@ -68,7 +68,6 @@ module Styles =
         let relayInputWidth = 300.0
         let searchInputWidth = 450.0
         let maxContentWidth = 500.0
-        let replyIndent = 25.0
 
     // Spacing and margins
     module Spacing =
@@ -81,7 +80,6 @@ module Styles =
         let vertical s = Thickness(0.0, s, 0.0, 0.0)
         let bottom s = Thickness(0.0, 0.0, 0.0, s)
         let top s = Thickness(0.0, s, 0.0, 0.0)
-        let leftOnly left = Thickness(left, 5.0, 0.0, 5.0)
 
     // Corner radius
     module Radius =
@@ -134,10 +132,17 @@ module Styles =
             Border.background Colors.cardBackgroundAlt
         ]
 
-        let feedEvent (isReply: bool): IAttr<Border> list = [
+        let feedEvent: IAttr<Border> list = [
             Border.padding Spacing.small
             Border.cornerRadius Radius.medium
-            Border.background (if isReply then Colors.replyEventBackground else Colors.feedEventBackground)
+            Border.background Colors.feedEventBackground
+        ]
+
+        // A note quoted by another: the same card as a feed note, on another background
+        let quotedEvent: IAttr<Border> list = [
+            Border.padding Spacing.small
+            Border.cornerRadius Radius.medium
+            Border.background Colors.quotedEventBackground
         ]
 
         let statusBar: IAttr<Border> list = [

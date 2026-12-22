@@ -16,6 +16,8 @@ module Home =
         Feed: Feed.Model
         FollowedAuthors: Set<byte[]>  // Just the set of who is followed
         ComposeText: string
+        // The note the compose box answers, when it is writing a reply
+        ReplyingTo: FeedEvent option
     }
 
     type Msg =
@@ -26,6 +28,12 @@ module Home =
         | ProfileUpdated of byte[] * UserProfile
         | UpdateComposeText of string
         | SendNote
+        // Clears the compose box
+        | CancelCompose
+        // Turns the reply back into a note, keeping its text
+        | CancelReply
+        // A note or reply that could not be published goes back into the compose box
+        | RestoreDraft of string * FeedEvent option
 
     type ExternalMsg =
         | NoOp
@@ -33,6 +41,10 @@ module Home =
         | RequestProfile of AuthorId
         | RequestEvents of EventId list
         | PublishNote of string
+        | PublishReply of parent: FeedEvent * content: string
+        | Repost of FeedEvent
+        // A reply was started: what it takes to deliver it can be fetched while it is written
+        | PrepareReply of FeedEvent
         | RequestUrlPreview of string
         | Batch of ExternalMsg list
 
@@ -43,19 +55,26 @@ module Home =
         | Feed.RequestEvents eventIds -> RequestEvents eventIds
         | Feed.SubscribeAuthor author -> SubscribeToAuthor author
         | Feed.RequestUrlPreview url -> RequestUrlPreview url
+        | Feed.StartReply parent -> PrepareReply parent
+        | Feed.RequestRepost note -> Repost note
         | Feed.Batch feedMsgs -> Batch (List.map fromFeed feedMsgs)
 
     let init () = {
         Feed = Feed.init ()
         FollowedAuthors = Set.empty
         ComposeText = ""
+        ReplyingTo = None
     }
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
         | FeedMsg subMsg ->
             let newFeed, extMsg = Feed.update subMsg model.Feed
-            { model with Feed = newFeed }, fromFeed extMsg
+            let replyingTo =
+                match extMsg with
+                | Feed.StartReply parent -> Some parent
+                | _ -> model.ReplyingTo
+            { model with Feed = newFeed; ReplyingTo = replyingTo }, fromFeed extMsg
 
         | Follow author ->
             let bytes = NostrService.authorIdToBytes author
@@ -87,13 +106,52 @@ module Home =
             { model with ComposeText = text }, NoOp
 
         | SendNote ->
-            if model.ComposeText.Trim().Length > 0 then
-                let note = model.ComposeText
-                { model with ComposeText = "" }, PublishNote note
+            let text = model.ComposeText
+            if text.Trim().Length > 0 then
+                let publication =
+                    match model.ReplyingTo with
+                    | Some parent -> PublishReply (parent, text)
+                    | None -> PublishNote text
+                { model with ComposeText = ""; ReplyingTo = None }, publication
             else
                 model, NoOp
 
-    let private composeAreaView (model: Model) dispatch =
+        | CancelCompose ->
+            { model with ComposeText = ""; ReplyingTo = None }, NoOp
+
+        | CancelReply ->
+            { model with ReplyingTo = None }, NoOp
+
+        | RestoreDraft (text, replyingTo) ->
+            { model with ComposeText = text; ReplyingTo = replyingTo }, NoOp
+
+    /// Above the compose box while it writes a reply: the note it answers
+    let private replyBanner (parent: FeedEvent) dispatch =
+        let name =
+            parent.AuthorName
+            |> Option.defaultValue ((NostrService.formatAuthorId parent.Author)[..15] + "...")
+        let excerpt =
+            let oneLine = parent.Content.ReplaceLineEndings " "
+            if oneLine.Length > 100 then oneLine.Substring(0, 97) + "..." else oneLine
+        DockPanel.create [
+            DockPanel.dock Dock.Top
+            DockPanel.margin (Spacing.bottom 8.0)
+            DockPanel.children [
+                Button.create [
+                    Button.dock Dock.Right
+                    Button.content "x"
+                    Button.padding (Thickness(6.0, 0.0))
+                    Button.onClick (fun _ -> dispatch CancelReply)
+                ]
+                TextBlock.create (Attrs.caption @ Attrs.ellipsisText @ [
+                    TextBlock.verticalAlignment VerticalAlignment.Center
+                    TextBlock.text $"↩ Replying to {name}: {excerpt}"
+                ])
+            ]
+        ]
+
+    let private composeAreaView (model: Model) (canPublish: bool) dispatch =
+        let isReply = model.ReplyingTo.IsSome
         Border.create [
             Border.padding Spacing.small
             Border.margin (Spacing.bottom 10.0)
@@ -108,24 +166,33 @@ module Home =
                             StackPanel.horizontalAlignment HorizontalAlignment.Right
                             StackPanel.margin (Thickness(0.0, 10.0, 0.0, 0.0))
                             StackPanel.children [
+                                if not canPublish then
+                                    TextBlock.create (Attrs.caption @ [
+                                        TextBlock.verticalAlignment VerticalAlignment.Center
+                                        TextBlock.margin (Thickness(0.0, 0.0, 10.0, 0.0))
+                                        TextBlock.text "Add your secret key in Settings > Account to publish"
+                                    ])
                                 Button.create [
                                     Button.content "Cancel"
                                     Button.margin (Thickness(0.0, 0.0, 10.0, 0.0))
-                                    Button.isEnabled (model.ComposeText.Length > 0)
-                                    Button.onClick (fun _ -> dispatch (UpdateComposeText ""))
+                                    Button.isEnabled (model.ComposeText.Length > 0 || isReply)
+                                    Button.onClick (fun _ -> dispatch CancelCompose)
                                 ]
                                 Button.create (Attrs.primaryButton @ [
-                                    Button.content "Send note"
-                                    Button.isEnabled (model.ComposeText.Trim().Length > 0)
+                                    Button.content (if isReply then "Send reply" else "Send note")
+                                    Button.isEnabled (canPublish && model.ComposeText.Trim().Length > 0)
                                     Button.onClick (fun _ -> dispatch SendNote)
                                 ])
                             ]
                         ]
+                        match model.ReplyingTo with
+                        | Some parent -> replyBanner parent dispatch
+                        | None -> ()
                         TextBox.create [
                             TextBox.acceptsReturn true
                             TextBox.minHeight 60.0
                             TextBox.maxHeight 150.0
-                            TextBox.placeHolderText "Type your message here..."
+                            TextBox.placeHolderText (if isReply then "Write your reply..." else "Type your message here...")
                             TextBox.text model.ComposeText
                             TextBox.onTextChanged (UpdateComposeText >> dispatch)
                         ]
@@ -227,14 +294,14 @@ module Home =
             )
         ]
 
-    let view (store: DomainStore) (model: Model) dispatch =
+    let view (store: DomainStore) (model: Model) (canPublish: bool) dispatch =
         DockPanel.create [
             DockPanel.margin Spacing.small
             DockPanel.children [
                 // Compose area at top
                 Border.create [
                     Border.dock Dock.Top
-                    Border.child (composeAreaView model dispatch)
+                    Border.child (composeAreaView model canPublish dispatch)
                 ]
 
                 // Feed header

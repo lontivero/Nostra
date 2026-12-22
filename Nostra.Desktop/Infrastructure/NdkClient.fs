@@ -18,7 +18,9 @@ module NdkClient =
         OnEose: string -> SubscriptionId -> unit
         OnAllEose: SubscriptionId -> unit
         OnNotice: string -> string -> unit
-        OnRejected: string -> string -> unit
+        /// A relay's answer to an event published on it: accepted or not, and the relay's message.
+        /// Relays that cannot be reached, or do not answer in time, count as refusing it.
+        OnPublishResult: string -> EventId -> bool -> string -> unit
     }
 
     /// The part of Ndk's state the app shows: relay statuses, keyed like Ndk's relay pool,
@@ -73,8 +75,8 @@ module NdkClient =
         // Ndk gap: Library has no AddNoticeListener or AddAckListener; the raw Msgs are used.
         ndk.Library.Dispatch (Msg.AddNoticeListener (State.newListenerId (), fun _ (uri: Uri) notice ->
             handlers.OnNotice uri.OriginalString notice))
-        ndk.Library.Dispatch (Msg.AddAckListener (State.newListenerId (), fun _ (uri: Uri) _ accepted reason ->
-            if not accepted then handlers.OnRejected uri.OriginalString reason))
+        ndk.Library.Dispatch (Msg.AddAckListener (State.newListenerId (), fun _ (uri: Uri) eventId accepted reason ->
+            handlers.OnPublishResult uri.OriginalString eventId accepted reason))
 
     let connect (url: string) (ndk: NdkClient) : Result<unit, string> =
         match tryUri url with
@@ -107,8 +109,27 @@ module NdkClient =
     let unsubscribe (subscriptionId: SubscriptionId) (ndk: NdkClient) =
         ndk.Library.Dispatch (Msg.UnsubscribeAll subscriptionId)
 
-    let publish (event: Event) (ndk: NdkClient) =
-        ndk.Library.Publish event
+    /// The key Ndk gives a relay URL: URLs that differ only in form (a trailing slash) share it
+    let relayKey (url: string) =
+        tryUri url |> Option.map RelayPool.relayKey
+
+    /// Publishes an event on the given relays, connecting the ones Ndk has not connected.
+    /// Returns the keys of the relays it goes to, each once; invalid URLs are skipped.
+    let publishTo (relays: string list) (event: Event) (ndk: NdkClient) =
+        let uris =
+            relays
+            |> List.choose tryUri
+            |> List.filter (fun uri -> uri.Scheme = "wss" || uri.Scheme = "ws")
+            |> List.distinctBy RelayPool.relayKey
+        if not uris.IsEmpty then
+            ndk.Library.PublishTo uris event
+        uris |> List.map RelayPool.relayKey
+
+    /// The relays the outbox model (NIP-65) picks for an event, from the relay lists Ndk holds:
+    /// its author's write relays and the read relays of the authors it tags.
+    let outboxRelays (event: Event) (ndk: NdkClient) =
+        Outbox.publishTargets (ndk.Library.GetUsers ()) event
+        |> List.map _.OriginalString
 
     let setCurrentUser (author: AuthorId) (ndk: NdkClient) =
         let user: State.User = { Id = author; Relays = [] }
@@ -125,6 +146,10 @@ module NdkClient =
     /// store to the event listener (relays sending them again are ignored as already seen),
     /// so the app reads stored data from here and from `users`.
     let events (ndk: NdkClient) = ndk.Library.GetEvents ()
+
+    let tryEvent (eventId: EventId) (ndk: NdkClient) =
+        let wanted = EventId.toBytes eventId
+        events ndk |> List.tryFind (fun event -> EventId.toBytes event.Id = wanted)
 
     let snapshot (ndk: NdkClient) : Snapshot =
         let state = ndk.Library.GetState ()

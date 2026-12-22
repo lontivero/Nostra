@@ -6,6 +6,13 @@ open System
 type Tag = Tag of string * string list
 type SingleTag = string * string
 
+/// How the owner of a relay list uses one of its relays (NIP-65). A relay listed without a
+/// marker is used for both reading and writing.
+type RelayUsage =
+    | ReadWrite
+    | ReadOnly
+    | WriteOnly
+
 [<RequireQualifiedAccess>]
 module Tag =
     open Utils
@@ -27,6 +34,20 @@ module Tag =
             try Some (Uri relayUrl)
             with _ -> None)
 
+    /// The relays of a relay list (NIP-65) with how their owner uses them
+    let findRelayList (tags : Tag list) =
+        tags
+        |> List.choose (function
+            | Tag ("r", relayUrl :: marker) ->
+                let usage =
+                    match marker with
+                    | "read" :: _ -> ReadOnly
+                    | "write" :: _ -> WriteOnly
+                    | _ -> ReadWrite
+                try Some (Uri relayUrl, usage)
+                with _ -> None
+            | _ -> None)
+
     let findEvents (tags : Tag list) =
         tags
         |> findByKey "e"
@@ -44,7 +65,7 @@ module Tag =
     let createSingle key value = create key [value]
 
     [<CompiledName "Reply">]
-    let replyTag (EventId replyTo) uri = Tag("p", [ toHex replyTo; uri ])
+    let replyTag (EventId replyTo) uri = Tag("e", [ toHex replyTo; uri; "reply" ])
 
     [<CompiledName "ReferenceAuthor">]
     let authorTag (AuthorId pubkey) = Tag("p", [ toHex (pubkey.ToBytes()) ])

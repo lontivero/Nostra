@@ -27,33 +27,26 @@ module NostrService =
     let authorIdToBytes (author: AuthorId) =
         AuthorId.toBytes author
 
+    /// The note a text note replies to (NIP-10), or None when it is not a reply.
+    /// Marked "e" tags, ["e", <event-id>, <relay-url>, <marker>], name the parent with "reply",
+    /// or with "root" when the note replies to the thread's root; a "mention" tag only
+    /// references a note. Without markers (deprecated), the last "e" tag names the parent.
     let extractReplyTo (tags: Tag list) : EventId option =
-        // NIP-10 defines: ["e", <event-id>, <relay-url>, <marker>]
-        // where marker can be "root", "reply", or empty
-        // With markers: look for "reply" marker for direct parent
-        // Without markers (deprecated): first = root, last = reply-to
-        let eTags = tags |> List.filter (fun (Tag (key, _)) -> key = "e")
-
-        // First, look for a tag with "reply" marker
-        let replyTag =
-            eTags
-            |> List.tryFind (fun (Tag (_, values)) ->
-                values |> List.exists (fun v -> v = "reply"))
-
-        let eventIdHex =
-            match replyTag with
-            | Some (Tag (_, eventId :: _)) -> Some eventId
-            | Some (Tag (_, [])) | None ->
-                // Fallback: use the last "e" tag (deprecated format where last = reply-to)
-                match eTags |> List.tryLast with
-                | Some (Tag(_, eventId :: _)) -> Some eventId
-                | _ -> None
-
-        eventIdHex
-        |> Option.bind (fun hex ->
-            match EventId.parse hex with
-            | Ok eventId -> Some eventId
-            | Error _ -> None)
+        let eventRefs =
+            tags
+            |> List.choose (function
+                | Tag ("e", eventId :: rest) -> Some (eventId, List.tryItem 1 rest)
+                | _ -> None)
+        let markedWith marker =
+            eventRefs |> List.tryFind (fun (_, refMarker) -> refMarker = Some marker)
+        let parent =
+            markedWith "reply"
+            |> Option.orElse (markedWith "root")
+            |> Option.orElse (
+                eventRefs
+                |> List.filter (fun (_, refMarker) -> refMarker <> Some "mention")
+                |> List.tryLast)
+        parent |> Option.bind (fst >> EventId.parse >> Result.toOption)
 
     /// Extract contacts (followed authors) from a Kind 3 event
     let private extractContacts (tags: Tag list) : AuthorId list =
@@ -89,15 +82,40 @@ module NostrService =
     let isNote (event: Event) =
         event.Kind = Kind.Text || event.Kind = Kind.Repost
 
-    /// A feed item for a note, seen on the given relays
+    /// Whether a note replies to another. The feed does not show replies.
+    let isReply (event: Event) =
+        event.Kind = Kind.Text && (extractReplyTo event.Tags).IsSome
+
+    /// The note a repost (NIP-18) reposts: the one its "e" tag names, or else the one its
+    /// content embeds. Its content may also be empty, or the note's id only.
+    let repostedNote (repost: Event) : EventId option =
+        repost.Tags
+        |> List.tryPick (function
+            | Tag ("e", eventId :: _) -> EventId.parse eventId |> Result.toOption
+            | _ -> None)
+        |> Option.orElse (
+            Decode.fromString Event.Decode.event repost.Content
+            |> Result.toOption
+            |> Option.map _.Id)
+
+    /// A feed item for a note, seen on the given relays. A repost's content is the reposted
+    /// note in JSON, so its item shows a reference to that note instead, which the feed draws
+    /// as a quote.
     let toFeedEvent (relays: string list) (event: Event) : FeedEvent = {
         Id = event.Id
         Author = event.PubKey
         AuthorName = None
-        Content = event.Content
+        Content =
+            if event.Kind = Kind.Repost then
+                repostedNote event
+                |> Option.map (fun eventId -> "nostr:" + Shareable.encodeNote eventId)
+                |> Option.defaultValue ""
+            else
+                event.Content
         CreatedAt = event.CreatedAt
         Kind = event.Kind
-        ReplyTo = extractReplyTo event.Tags
+        // A repost's "e" tag names the note it reposts, not a parent
+        ReplyTo = if event.Kind = Kind.Text then extractReplyTo event.Tags else None
         Relays = relays
         RawJson = Event.Encode.event event |> Encode.toString 2
     }
@@ -194,20 +212,19 @@ module NostrService =
 
         NdkClient.subscribe (newSubscriptionId "search") [metadataFilter] ndk
 
-    let fetchProfile (ndk: NdkClient.NdkClient) (author: AuthorId) =
-        let metadataFilter =
-            Filter.all
-            |> Filter.metadata
-            |> Filter.authors [author]
-            |> Filter.limit 1
+    let fetchProfiles (ndk: NdkClient.NdkClient) (authors: AuthorId list) =
+        if not authors.IsEmpty then
+            let metadataFilter =
+                Filter.all
+                |> Filter.metadata
+                |> Filter.authors authors
 
-        NdkClient.subscribe (newSubscriptionId "profile") [metadataFilter] ndk
+            NdkClient.subscribe (newSubscriptionId "profile") [metadataFilter] ndk
 
     let fetchEvents (ndk: NdkClient.NdkClient) (eventIds: EventId list) =
         if not eventIds.IsEmpty then
-            let eventsFilter =
-                { Filter.all with Ids = eventIds }
-                |> Filter.notes
+            // Ids name one event each, so no kind is asked for: a note can quote any kind
+            let eventsFilter = { Filter.all with Ids = eventIds }
 
             NdkClient.subscribe (newSubscriptionId "fetch") [eventsFilter] ndk
 
@@ -236,11 +253,33 @@ module NostrService =
             [metadataFilter; contactsFilter; relayListFilter]
             ndk
 
-    /// Sign a text note and publish it to the connected relays
-    let publishNote (ndk: NdkClient.NdkClient) (secret: SecretKey) (content: string) =
-        Event.createNote content
+    /// Fetch the relay lists of authors, which say where events reach them (NIP-65)
+    let fetchRelayLists (ndk: NdkClient.NdkClient) (authors: AuthorId list) =
+        if not authors.IsEmpty then
+            let relayListFilter =
+                Filter.all
+                |> Filter.relayList
+                |> Filter.authors authors
+
+            NdkClient.subscribe (newSubscriptionId "fetch") [relayListFilter] ndk
+
+    /// What the user publishes. Relay hints name a relay where the other note can be found, or "".
+    type Publication =
+        | NewNote of content: string
+        | Reply of parent: Event * relayHint: string * content: string
+        | Repost of note: Event * relayHint: string
+
+    /// The signed event of a publication. The text of notes and replies is parsed: the profiles
+    /// it mentions, the notes it quotes and its hashtags become tags.
+    let signPublication (secret: SecretKey) (publication: Publication) =
+        match publication with
+        | NewNote content ->
+            Event.createNote content |> Content.withReferenceTags
+        | Reply (parent, relayHint, content) ->
+            Event.createReplyEvent parent relayHint content |> Content.withReferenceTags
+        | Repost (note, relayHint) ->
+            Event.createRepost note relayHint
         |> Event.sign secret
-        |> fun event -> NdkClient.publish event ndk
 
     /// Fetch NIP-11 relay information document
     let fetchRelayInfo (relayUrl: string) = async {

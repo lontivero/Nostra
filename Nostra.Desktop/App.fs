@@ -14,6 +14,15 @@ module App =
     open NostrService
     open global.Elmish
 
+    /// An event the user published: the relays it went to (by relay key) and their answers
+    type Delivery = {
+        What: string
+        Relays: Set<string>
+        Accepted: Set<string>
+        Refused: Set<string>
+        LastRefusal: string option
+    }
+
     // Composed model from all feature modules.
     // FuncUI skips a render when the model equals the previous one; by reference, that check is
     // instant, where comparing by value would compare every cached profile picture byte by byte.
@@ -30,6 +39,12 @@ module App =
         Stats: ConnectionStats
         StatusMessage: string
         PendingMetadataSubscriptions: Map<string, AuthorId list>
+        // Published events still waiting for answers, by event id (hex)
+        Deliveries: Map<string, Delivery>
+        // Notes to fetch together in one subscription, once the requests made close in time are in
+        NotesToFetch: EventId list
+        // Profiles to fetch together in one subscription, the same way as NotesToFetch
+        ProfilesToFetch: AuthorId list
     }
 
     // Wrap child messages
@@ -44,6 +59,10 @@ module App =
         | SetStatusMessage of string
         // Events from NostrService
         | NostrEventReceived of FeedEvent
+        | QueueNoteFetches of EventId list
+        | FetchQueuedNotes
+        | QueueProfileFetches of AuthorId list
+        | FetchQueuedProfiles
         | NostrProfileReceived of AuthorId * Nostra.Profile
         | StoredProfileLoaded of AuthorId * Nostra.Profile   // From Ndk's event store
         | ProfileImageFetched of AuthorId * byte[]
@@ -57,6 +76,10 @@ module App =
         | AccountMetadataLoaded of AuthorId * Nostra.Profile
         | InitializeAccount
         | ConnectToAllRelays
+        | SetAccountSecretKey of SecretKey option
+        // Publishing
+        | EventSent of EventId * Delivery
+        | PublishResult of relayUrl: string * EventId * accepted: bool * reason: string
 
     let mutable dispatchRef: (Msg -> unit) option = None
     let mutable failedImageUrls: Set<string> = Set.empty
@@ -74,7 +97,10 @@ module App =
           Settings = Settings.init ()
           Stats = { EventsReceived = 0; EventsStored = 0; RelaysConnected = 0; ActiveSubscriptions = 0 }
           StatusMessage = "Welcome to Nostra"
-          PendingMetadataSubscriptions = Map.empty },
+          PendingMetadataSubscriptions = Map.empty
+          Deliveries = Map.empty
+          NotesToFetch = []
+          ProfilesToFetch = [] },
         Cmd.none
 
     /// Get the latest event timestamp from the feed, or default to 2 days ago
@@ -107,6 +133,42 @@ module App =
             // When account is switched, reconnect to relays and fetch new data
             Cmd.ofMsg (SetStatusMessage $"Switched to account: {account.Name}")
 
+    let private deliveryStatus (delivery: Delivery) =
+        let answered = delivery.Accepted.Count + delivery.Refused.Count
+        if answered = 0 then
+            $"{delivery.What} sent to {delivery.Relays.Count} relays"
+        else
+            let refused =
+                match delivery.LastRefusal with
+                | Some refusal -> $", refused by {delivery.Refused.Count} ({refusal})"
+                | None -> ""
+            $"{delivery.What}: accepted by {delivery.Accepted.Count} of {delivery.Relays.Count} relays{refused}"
+
+    /// Signs a publication and sends it to the connected main relays, to the relays the outbox
+    /// model picks (NIP-65), and to `extraRelays`. When it cannot be sent, `onFailure` runs.
+    let private publish (model: Model) (what: string) (publication: Publication) (extraRelays: string list) (onFailure: Cmd<Msg>) =
+        match model.Navigation.CurrentAccount with
+        | Some { SecretKey = Some secret } ->
+            let event = signPublication secret publication
+            let mainRelays =
+                model.Settings.Relays.Relays
+                |> List.filter (fun relay -> relay.Status = RelayConnected)
+                |> List.map _.Url
+            let relays = mainRelays @ NdkClient.outboxRelays event model.Ndk @ extraRelays
+            match NdkClient.publishTo relays event model.Ndk with
+            | [] ->
+                Cmd.batch [ onFailure; Cmd.ofMsg (SetStatusMessage $"Cannot publish the {what.ToLower()}: no relay to send it to") ]
+            | sentTo ->
+                let delivery = { What = what; Relays = Set.ofList sentTo; Accepted = Set.empty; Refused = Set.empty; LastRefusal = None }
+                Cmd.batch [
+                    Cmd.ofMsg (EventSent (event.Id, delivery))
+                    // Notes are shown at once (replies only go to the feed's cache); reposts are not
+                    if event.Kind = Kind.Text then
+                        Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.EventReceived (toFeedEvent [] event))))
+                ]
+        | _ ->
+            Cmd.batch [ onFailure; Cmd.ofMsg (SetStatusMessage "Cannot publish: add the account's secret key in Settings > Account") ]
+
     let rec private handleHomeExternal (model: Model) (extMsg: Home.ExternalMsg) =
         match extMsg with
         | Home.NoOp -> Cmd.none
@@ -126,8 +188,7 @@ module App =
             | Some profile ->
                 Cmd.ofMsg (StoredProfileLoaded (author, profile))
             | None ->
-                fetchProfile model.Ndk author
-                Cmd.none
+                Cmd.ofMsg (QueueProfileFetches [author])
         | Home.RequestEvents eventIds ->
             // Notes Ndk holds are shown directly; only the others are fetched
             let wanted = eventIds |> List.map EventId.toBytes |> Set.ofList
@@ -135,19 +196,44 @@ module App =
                 NdkClient.events model.Ndk
                 |> List.filter (fun event -> isNote event && wanted.Contains (EventId.toBytes event.Id))
             let storedIds = storedNotes |> List.map (fun event -> EventId.toBytes event.Id) |> Set.ofList
-            eventIds
-            |> List.filter (fun eventId -> not (storedIds.Contains (EventId.toBytes eventId)))
-            |> fetchEvents model.Ndk
-            storedNotes
-            |> List.map (fun event -> Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.EventReceived (toFeedEvent [] event)))))
-            |> Cmd.batch
+            let missing = eventIds |> List.filter (fun eventId -> not (storedIds.Contains (EventId.toBytes eventId)))
+            Cmd.batch [
+                if not missing.IsEmpty then
+                    Cmd.ofMsg (QueueNoteFetches missing)
+                for event in storedNotes do
+                    Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.EventReceived (toFeedEvent [] event))))
+            ]
         | Home.PublishNote content ->
-            match model.Navigation.CurrentAccount with
-            | Some { SecretKey = Some secret } ->
-                publishNote model.Ndk secret content
-                Cmd.ofMsg (SetStatusMessage "Note sent")
-            | _ ->
-                Cmd.ofMsg (SetStatusMessage "Cannot publish: the account has no secret key")
+            let restoreDraft = Cmd.ofMsg (HomeMsg (Home.RestoreDraft (content, None)))
+            publish model "Note" (NewNote content) [] restoreDraft
+        | Home.PublishReply (parent, content) ->
+            let restoreDraft = Cmd.ofMsg (HomeMsg (Home.RestoreDraft (content, Some parent)))
+            match NdkClient.tryEvent parent.Id model.Ndk with
+            | Some parentEvent ->
+                // The reply also goes where the parent was seen, so it is found next to it
+                let relayHint = parent.Relays |> List.tryHead |> Option.defaultValue ""
+                publish model "Reply" (Reply (parentEvent, relayHint, content)) parent.Relays restoreDraft
+            | None ->
+                Cmd.batch [ restoreDraft; Cmd.ofMsg (SetStatusMessage "Cannot reply: the note is not available anymore") ]
+        | Home.Repost note ->
+            match NdkClient.tryEvent note.Id model.Ndk with
+            | Some noteEvent ->
+                let relayHint = note.Relays |> List.tryHead |> Option.defaultValue ""
+                publish model "Repost" (NostrService.Repost (noteEvent, relayHint)) [] Cmd.none
+            | None ->
+                Cmd.ofMsg (SetStatusMessage "Cannot repost: the note is not available anymore")
+        | Home.PrepareReply parent ->
+            // The reply reaches the people it tags through their read relays: the relay lists
+            // Ndk does not hold yet are fetched while it is written
+            match NdkClient.tryEvent parent.Id model.Ndk with
+            | Some parentEvent ->
+                parentEvent.PubKey :: Tag.findAuthors parentEvent.Tags
+                |> List.distinctBy AuthorId.toBytes
+                |> List.filter (fun author ->
+                    NdkClient.tryUser author model.Ndk |> Option.forall (fun user -> user.Relays.IsEmpty))
+                |> fetchRelayLists model.Ndk
+            | None -> ()
+            Cmd.none
         | Home.RequestUrlPreview url ->
             match dispatchRef with
             | Some dispatch ->
@@ -255,6 +341,25 @@ module App =
                 } |> Async.Start
             | None -> ()
             Cmd.none
+        | Settings.SecretKeyEntered secret ->
+            let keyOwner = SecretKey.getPubKey secret
+            match model.Navigation.CurrentAccount with
+            | Some account when AuthorId.equals keyOwner account.PublicKey ->
+                Cmd.batch [
+                    Cmd.ofMsg (SetAccountSecretKey (Some secret))
+                    Cmd.ofMsg (SettingsMsg Settings.SecretKeyAccepted)
+                    Cmd.ofMsg (SetStatusMessage "Secret key loaded: you can publish")
+                ]
+            | Some account ->
+                let refusal = $"This key belongs to {formatAuthorId keyOwner}, not to the current account ({formatAuthorId account.PublicKey})."
+                Cmd.ofMsg (SettingsMsg (Settings.SecretKeyRefused refusal))
+            | None ->
+                Cmd.ofMsg (SettingsMsg (Settings.SecretKeyRefused "There is no account to use the key with yet."))
+        | Settings.SecretKeyForgotten ->
+            Cmd.batch [
+                Cmd.ofMsg (SetAccountSecretKey None)
+                Cmd.ofMsg (SetStatusMessage "Secret key forgotten")
+            ]
 
     /// Where a profile came from
     type private ProfileSource =
@@ -378,6 +483,34 @@ module App =
 
             { model with Home = newHome }, Cmd.batch [cmd; statsCmd]
 
+        | QueueNoteFetches eventIds ->
+            // Relays limit how many subscriptions a client keeps open, and the notes shown at
+            // startup ask for theirs all at once: requests that come close together share one
+            let fetchSoon =
+                if model.NotesToFetch.IsEmpty then
+                    Cmd.OfAsync.perform (fun () -> Async.Sleep 300) () (fun () -> FetchQueuedNotes)
+                else
+                    Cmd.none
+            { model with NotesToFetch = model.NotesToFetch @ eventIds }, fetchSoon
+
+        | FetchQueuedNotes ->
+            model.NotesToFetch |> List.distinctBy EventId.toBytes |> fetchEvents model.Ndk
+            { model with NotesToFetch = [] }, Cmd.none
+
+        | QueueProfileFetches authors ->
+            // Notes ask for the profiles of their authors and of the people they mention, and
+            // the notes shown at startup all ask at once: requests close in time share one
+            let fetchSoon =
+                if model.ProfilesToFetch.IsEmpty then
+                    Cmd.OfAsync.perform (fun () -> Async.Sleep 300) () (fun () -> FetchQueuedProfiles)
+                else
+                    Cmd.none
+            { model with ProfilesToFetch = model.ProfilesToFetch @ authors }, fetchSoon
+
+        | FetchQueuedProfiles ->
+            model.ProfilesToFetch |> List.distinctBy authorIdToBytes |> fetchProfiles model.Ndk
+            { model with ProfilesToFetch = [] }, Cmd.none
+
         | NostrProfileReceived (author, profile) ->
             receiveProfile FromRelay author profile model
 
@@ -490,11 +623,13 @@ module App =
                     storedProfiles
                     |> List.map (StoredProfileLoaded >> Cmd.ofMsg)
 
-                // 4. Show the stored notes of the contacts (Ndk keeps them newest first)
+                // 4. Show the stored notes of the contacts (Ndk keeps them newest first). The
+                //    feed does not show replies, so they do not count against the limit.
                 let contactKeys = contacts |> List.map AuthorId.toBytes |> Set.ofList
                 let storedNotes =
                     NdkClient.events model.Ndk
-                    |> List.filter (fun event -> isNote event && contactKeys.Contains (AuthorId.toBytes event.PubKey))
+                    |> List.filter (fun event ->
+                        isNote event && not (isReply event) && contactKeys.Contains (AuthorId.toBytes event.PubKey))
                     |> List.truncate 200  // Limit to avoid overwhelming the UI
 
                 let storedNoteCmds =
@@ -611,7 +746,7 @@ module App =
                 | Some user ->
                     [ yield! user.Profile |> Option.map (fun profile -> StoredProfileLoaded (accountPubKey, profile)) |> Option.toList
                       if not user.Relays.IsEmpty then
-                          NostrRelayListReceived (accountPubKey, user.Relays |> List.map _.OriginalString)
+                          NostrRelayListReceived (accountPubKey, user.Relays |> List.map (fun (uri, _) -> uri.OriginalString))
                       if not user.Contacts.IsEmpty then
                           NostrContactsReceived (accountPubKey, user.Contacts) ]
                 | None -> []
@@ -626,10 +761,58 @@ module App =
                 |> List.map (fun r -> Cmd.ofMsg (SettingsMsg (Settings.RelaysMsg (Relays.Connect r.Url))))
             model, Cmd.batch connectCmds
 
+        | SetAccountSecretKey secret ->
+            match model.Navigation.CurrentAccount with
+            | Some account ->
+                let updatedAccount = { account with SecretKey = secret }
+                let updatedAccounts =
+                    model.Navigation.Accounts
+                    |> List.map (fun a -> if AuthorId.equals a.PublicKey account.PublicKey then updatedAccount else a)
+                { model with
+                    Navigation =
+                        { model.Navigation with
+                            CurrentAccount = Some updatedAccount
+                            Accounts = updatedAccounts } },
+                Cmd.none
+            | None -> model, Cmd.none
+
+        | EventSent (eventId, delivery) ->
+            { model with Deliveries = model.Deliveries |> Map.add (EventId.toHex eventId) delivery },
+            Cmd.ofMsg (SetStatusMessage (deliveryStatus delivery))
+
+        | PublishResult (relayUrl, eventId, accepted, reason) ->
+            let key = EventId.toHex eventId
+            let relay = NdkClient.relayKey relayUrl |> Option.defaultValue relayUrl
+            match model.Deliveries |> Map.tryFind key with
+            | Some delivery when delivery.Relays.Contains relay ->
+                let answered =
+                    if accepted then
+                        { delivery with
+                            Accepted = delivery.Accepted.Add relay
+                            Refused = delivery.Refused.Remove relay }
+                    elif delivery.Accepted.Contains relay then
+                        delivery
+                    else
+                        { delivery with
+                            Refused = delivery.Refused.Add relay
+                            LastRefusal = Some $"{relayUrl}: {reason}" }
+                // Forgotten once every relay has answered
+                let deliveries =
+                    if answered.Accepted.Count + answered.Refused.Count >= answered.Relays.Count then
+                        model.Deliveries |> Map.remove key
+                    else
+                        model.Deliveries |> Map.add key answered
+                { model with Deliveries = deliveries }, Cmd.ofMsg (SetStatusMessage (deliveryStatus answered))
+            | _ when not accepted ->
+                model, Cmd.ofMsg (SetStatusMessage $"[{relayUrl}] Error: {reason}")
+            | _ ->
+                model, Cmd.none
+
     let private contentView (model: Model) dispatch =
         match model.Navigation.CurrentPage with
         | HomePage ->
-            Home.view model.Store model.Home (HomeMsg >> dispatch)
+            let canPublish = model.Navigation.CurrentAccount |> Option.exists _.SecretKey.IsSome
+            Home.view model.Store model.Home canPublish (HomeMsg >> dispatch)
 
         | NotificationsPage ->
             Notifications.view model.Notifications (NotificationsMsg >> dispatch)
@@ -685,7 +868,8 @@ module App =
                     NdkClient.unsubscribe subscriptionId ndk
                 onEose subscriptionId
             OnNotice = fun relayUrl notice -> dispatch (SetStatusMessage $"[{relayUrl}] Notice: {notice}")
-            OnRejected = fun relayUrl reason -> dispatch (SetStatusMessage $"[{relayUrl}] Error: {reason}")
+            OnPublishResult = fun relayUrl eventId accepted reason ->
+                dispatch (PublishResult (relayUrl, eventId, accepted, reason))
         }
         NdkClient.watch (TimeSpan.FromSeconds 1.0) (NdkStateChanged >> dispatch) ndk
 

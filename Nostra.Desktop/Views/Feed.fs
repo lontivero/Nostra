@@ -4,6 +4,7 @@ open System.Diagnostics
 open System.IO
 open Avalonia
 open Avalonia.Controls
+open Avalonia.Controls.Documents
 open Avalonia.Controls.Primitives
 open Avalonia.FuncUI
 open Avalonia.FuncUI.DSL
@@ -189,83 +190,56 @@ module Feed =
             ]
         ]
 
-    /// A note quoted by another one: a box with its author, date and content
-    let private quotedNoteView (profileCache: Map<byte[], UserProfile>) (quoted: FeedEvent) (content: Types.IView list) =
-        let authorBytes = NostrService.authorIdToBytes quoted.Author
-        let profile = profileCache |> Map.tryFind authorBytes
-        let name =
-            profile
-            |> Option.bind (fun p -> p.DisplayName |> Option.orElse p.Name)
-            |> Option.orElse quoted.AuthorName
-            |> Option.defaultValue ((NostrService.formatAuthorId quoted.Author)[..15] + "...")
-        let hasPicture = profile |> Option.exists (fun p -> p.PictureData.IsSome || p.Picture.IsSome)
-        let avatarSize = 20.0
-        Border.create [
-            Border.margin (Thickness(0.0, 4.0))
-            Border.padding (Thickness 10.0)
-            Border.cornerRadius (CornerRadius 8.0)
-            Border.background (SolidColorBrush(Color.FromArgb(30uy, 100uy, 100uy, 255uy)))
-            Border.borderBrush (SolidColorBrush(Color.FromArgb(60uy, 150uy, 150uy, 150uy)))
-            Border.borderThickness (Thickness 1.0)
-            Border.child (
-                StackPanel.create [
-                    StackPanel.orientation Orientation.Vertical
-                    StackPanel.spacing 4.0
-                    StackPanel.children [
-                        yield StackPanel.create [
-                            StackPanel.orientation Orientation.Horizontal
-                            StackPanel.spacing 6.0
-                            StackPanel.children [
-                                Border.create [
-                                    Border.width avatarSize
-                                    Border.height avatarSize
-                                    Border.cornerRadius (CornerRadius (avatarSize / 2.0))
-                                    Border.clipToBounds true
-                                    Border.verticalAlignment VerticalAlignment.Center
-                                    Border.background (if hasPicture then Brushes.Transparent :> IBrush else Colors.avatarFromBytes authorBytes)
-                                    Border.child (
-                                        if hasPicture then
-                                            profileImage profile avatarSize avatarSize Stretch.UniformToFill :> Types.IView
-                                        else
-                                            TextBlock.create [
-                                                TextBlock.text (if name.Length > 0 then name[0..0].ToUpper() else "?")
-                                                TextBlock.fontSize FontSizes.tiny
-                                                TextBlock.foreground Brushes.White
-                                                TextBlock.horizontalAlignment HorizontalAlignment.Center
-                                                TextBlock.verticalAlignment VerticalAlignment.Center
-                                            ])
-                                ]
-                                TextBlock.create [
-                                    TextBlock.text name
-                                    TextBlock.fontWeight FontWeight.SemiBold
-                                    TextBlock.fontSize FontSizes.small
-                                    TextBlock.verticalAlignment VerticalAlignment.Center
-                                ]
-                                TextBlock.create (Attrs.tinyText @ [
-                                    TextBlock.text (quoted.CreatedAt.ToString("MMM dd, HH:mm"))
-                                    TextBlock.verticalAlignment VerticalAlignment.Center
-                                ])
-                            ]
-                        ] :> Types.IView
-                        yield! content
-                    ]
-                ]
-            )
-        ]
+    /// How a mention reads: "@" and the mentioned profile's name, or the start of its npub
+    let private mentionText (profileCache: Map<byte[], UserProfile>) (authorId: AuthorId) =
+        profileCache
+        |> Map.tryFind (NostrService.authorIdToBytes authorId)
+        |> Option.bind (fun p -> p.DisplayName |> Option.orElse p.Name)
+        |> Option.map (fun name -> if name.StartsWith("@") then name else "@" + name)
+        |> Option.defaultWith (fun () -> "@" + (NostrService.formatAuthorId authorId)[..12] + "...")
 
-    /// Draws one part of a note. Only a note's own quotes are drawn in full (canQuote): quotes
-    /// inside a quoted note are drawn as a short box, so quotes never nest more than one level.
-    let rec private renderContentPart
+    /// Text, hashtags and mentions that follow each other, drawn as one paragraph so hashtags and
+    /// mentions stay in the line of the text around them. The paragraph's blank start and end are
+    /// left out: the parts above and below it already set it apart. None when nothing is left.
+    let private paragraph (profileCache: Map<byte[], UserProfile>) (parts: Content.ContentPart list) : Types.IView option =
+        let lastIndex = parts.Length - 1
+        let runs =
+            parts
+            |> List.mapi (fun index part ->
+                match part with
+                | Content.TextPart text ->
+                    let text = if index = 0 then text.TrimStart() else text
+                    let text = if index = lastIndex then text.TrimEnd() else text
+                    if text.Length = 0 then None
+                    else Some (Run.create [ Run.text text ] :> Types.IView)
+                | Content.HashtagPart tag ->
+                    Some (Run.create [
+                        Run.text $"#{tag}"
+                        Run.foreground Colors.link
+                    ])
+                | Content.MentionPart (authorId, _relays) ->
+                    Some (Run.create [
+                        Run.text (mentionText profileCache authorId)
+                        Run.foreground Colors.link
+                        Run.fontWeight FontWeight.SemiBold
+                    ])
+                | _ -> None)
+            |> List.choose id
+        if runs.IsEmpty then None
+        else Some (TextBlock.create (Attrs.wrappedText @ [ TextBlock.inlines runs ]))
+
+    /// Draws one part of a note. Only a note's own quotes are drawn in full, by quoteView: quotes
+    /// inside a quoted note (no quoteView) are drawn as a short box, so quotes never nest more
+    /// than one level.
+    let private renderContentPart
         (profileCache: Map<byte[], UserProfile>)
         (eventCache: Map<byte[], FeedEvent>)
         (urlPreviewCache: Map<string, UrlPreview>)
-        (canQuote: bool)
+        (quoteView: (FeedEvent -> Types.IView) option)
         (part: Content.ContentPart) : Types.IView =
         match part with
-        | Content.TextPart text ->
-            TextBlock.create (Attrs.wrappedText @ [
-                TextBlock.text text
-            ])
+        | Content.TextPart _ | Content.HashtagPart _ | Content.MentionPart _ ->
+            paragraph profileCache [ part ] |> Option.defaultWith (fun () -> TextBlock.create [])
         | Content.ImagePart url -> singleImage url
         | Content.UrlPart url ->
             // Previews are requested when the note arrives (see update), never while drawing
@@ -468,33 +442,10 @@ module Feed =
                 ]
 
             | Some PreviewNotAvailable | None -> plainLink url
-        | Content.HashtagPart tag ->
-            TextBlock.create [
-                TextBlock.text $"#{tag}"
-                TextBlock.foreground Colors.link
-            ]
-        | Content.MentionPart (authorId, _relays) ->
-            let authorBytes = NostrService.authorIdToBytes authorId
-            let displayName =
-                profileCache
-                |> Map.tryFind authorBytes
-                |> Option.bind (fun p -> p.DisplayName |> Option.orElse p.Name)
-                |> Option.defaultValue (
-                    let npub = NostrService.formatAuthorId authorId
-                    "@" + npub[..12] + "...")
-            TextBlock.create [
-                TextBlock.text (if displayName.StartsWith("@") then displayName else "@" + displayName)
-                TextBlock.foreground Colors.link
-                TextBlock.fontWeight FontWeight.SemiBold
-            ]
         | Content.EventPart (eventId, _relays, _author) ->
-            match eventCache |> Map.tryFind (EventId.toBytes eventId) with
-            | Some quoted when canQuote ->
-                contentParts quoted.Content
-                |> renderParts profileCache eventCache urlPreviewCache false
-                |> quotedNoteView profileCache quoted
-                :> Types.IView
-            | quoted ->
+            match eventCache |> Map.tryFind (EventId.toBytes eventId), quoteView with
+            | Some quoted, Some quoteView -> quoteView quoted
+            | quoted, _ ->
                 let displayText =
                     quoted
                     |> Option.map (fun e ->
@@ -518,46 +469,59 @@ module Feed =
                     )
                 ]
 
-    /// Draws the parts of a note: images in a row (with only blank text between them) become one
-    /// gallery, and only the first links get a preview card.
-    and private renderParts
+    /// Draws the parts of a note: text, hashtags and mentions in a row become one paragraph,
+    /// images in a row (with only blank text between them) become one gallery, and only the
+    /// first links get a preview card.
+    let private renderParts
         (profileCache: Map<byte[], UserProfile>)
         (eventCache: Map<byte[], FeedEvent>)
         (urlPreviewCache: Map<string, UrlPreview>)
-        (canQuote: bool)
+        (quoteView: (FeedEvent -> Types.IView) option)
         (parts: Content.ContentPart list) : Types.IView list =
         let views = ResizeArray<Types.IView>()
         let images = ResizeArray<string>()
+        let texts = ResizeArray<Content.ContentPart>()
         let showImages () =
             match List.ofSeq images with
             | [] -> ()
             | [ url ] -> views.Add (singleImage url)
             | urls -> views.Add (imageGallery urls)
             images.Clear()
+        let showText () =
+            paragraph profileCache (List.ofSeq texts) |> Option.iter views.Add
+            texts.Clear()
+        let show view =
+            showImages ()
+            showText ()
+            views.Add view
         let mutable cardUrls = previewCardUrls parts
         for part in parts do
             match part with
-            | Content.ImagePart url -> images.Add url
+            | Content.ImagePart url ->
+                showText ()
+                images.Add url
             | Content.TextPart text when images.Count > 0 && System.String.IsNullOrWhiteSpace text -> ()
+            | Content.TextPart _ | Content.HashtagPart _ | Content.MentionPart _ ->
+                showImages ()
+                texts.Add part
             | Content.UrlPart url when not (List.contains url cardUrls) ->
-                showImages ()
-                views.Add (plainLink url)
+                show (plainLink url)
             | Content.UrlPart url ->
-                showImages ()
                 cardUrls <- cardUrls |> List.filter ((<>) url)
-                views.Add (renderContentPart profileCache eventCache urlPreviewCache canQuote part)
+                show (renderContentPart profileCache eventCache urlPreviewCache quoteView part)
             | part ->
-                showImages ()
-                views.Add (renderContentPart profileCache eventCache urlPreviewCache canQuote part)
+                show (renderContentPart profileCache eventCache urlPreviewCache quoteView part)
         showImages ()
+        showText ()
         List.ofSeq views
 
     let private renderContent
         (profileCache: Map<byte[], UserProfile>)
         (eventCache: Map<byte[], FeedEvent>)
         (urlPreviewCache: Map<string, UrlPreview>)
+        (quoteView: (FeedEvent -> Types.IView) option)
         (content: string) : Types.IView =
-        match renderParts profileCache eventCache urlPreviewCache true (contentParts content) with
+        match renderParts profileCache eventCache urlPreviewCache quoteView (contentParts content) with
         | [ single ] -> single
         | views ->
             StackPanel.create [
@@ -581,7 +545,13 @@ module Feed =
         // Each increment scrolls the feed to the top
         ScrollToTopRequests: int
         EventCache: Map<byte[], FeedEvent>
+        // Notes asked for because shown notes quote them. Each is asked for once, and is drawn
+        // inside the notes that quote it, not in the feed.
+        QuotedNotes: Set<byte[]>
         ProfileCache: Map<byte[], UserProfile>
+        // Authors whose profiles were asked for because they wrote a note or a note mentions
+        // them. Each is asked for once, not once by each of their notes.
+        RequestedProfiles: Set<byte[]>
         UrlPreviewCache: Map<string, UrlPreview>
         FollowedAuthors: Set<byte[]>  // Track followed status separately
         CurrentDialog: DialogState
@@ -606,6 +576,9 @@ module Feed =
         // Scrolling
         | AtTopChanged of atTop: bool
         | ShowNewNotes
+        // Note actions
+        | ReplyRequested of FeedEvent
+        | RepostRequested of FeedEvent
 
     type ExternalMsg =
         | NoOp
@@ -613,6 +586,8 @@ module Feed =
         | RequestEvents of EventId list
         | SubscribeAuthor of AuthorId
         | RequestUrlPreview of string
+        | StartReply of FeedEvent
+        | RequestRepost of FeedEvent
         | Batch of ExternalMsg list
 
     let init () = {
@@ -621,7 +596,9 @@ module Feed =
         IsAtTop = true
         ScrollToTopRequests = 0
         EventCache = Map.empty
+        QuotedNotes = Set.empty
         ProfileCache = Map.empty
+        RequestedProfiles = Set.empty
         UrlPreviewCache = Map.empty
         FollowedAuthors = Set.empty
         CurrentDialog = NoDialog
@@ -660,17 +637,38 @@ module Feed =
 
             let eventWithAuthor = { event with AuthorName = authorName; Relays = mergedRelays }
 
+            // Replies and quoted notes are not shown, only cached for the notes that quote them.
             // A note already shown is updated in place. Other notes are held while the feed is
             // scrolled down, and shown once it is back at the top.
             let isShown = model.Events |> List.exists (fun e -> EventId.toBytes e.Id = eventBytes)
+            let isFeedNote = event.ReplyTo.IsNone && not (model.QuotedNotes.Contains eventBytes)
             let updatedEvents, updatedHeldEvents =
-                if isShown || model.IsAtTop then insertNote eventWithAuthor model.Events, model.HeldEvents
-                else model.Events, insertNote eventWithAuthor model.HeldEvents
+                if isShown || (isFeedNote && model.IsAtTop) then insertNote eventWithAuthor model.Events, model.HeldEvents
+                elif isFeedNote then model.Events, insertNote eventWithAuthor model.HeldEvents
+                else model.Events, model.HeldEvents
 
             let updatedEventCache = model.EventCache |> Map.add eventBytes eventWithAuthor
 
-            let needsProfile =
-                model.ProfileCache |> Map.containsKey authorBytes |> not
+            // The notes a feed note quotes are asked for the first time it is seen, unless cached
+            let newQuotedNotes =
+                if isFeedNote then
+                    contentParts event.Content
+                    |> List.choose (function Content.EventPart (eventId, _, _) -> Some eventId | _ -> None)
+                    |> List.distinctBy EventId.toBytes
+                    |> List.filter (fun eventId ->
+                        let key = EventId.toBytes eventId
+                        not (updatedEventCache.ContainsKey key || model.QuotedNotes.Contains key))
+                else []
+
+            // The note shows the names of its author and of the people it mentions
+            let wantedProfiles =
+                event.Author
+                :: (contentParts event.Content
+                    |> List.choose (function Content.MentionPart (author, _) -> Some author | _ -> None))
+                |> List.distinctBy NostrService.authorIdToBytes
+                |> List.filter (fun author ->
+                    let key = NostrService.authorIdToBytes author
+                    not (model.ProfileCache.ContainsKey key || model.RequestedProfiles.Contains key))
 
             // Links the note shows a card for get one preview request each, the first time they are seen
             let newPreviewUrls =
@@ -680,8 +678,9 @@ module Feed =
                 newPreviewUrls |> List.fold (fun cache url -> Map.add url PreviewPending cache) model.UrlPreviewCache
 
             let externalMsg =
-                match [ if needsProfile then yield RequestProfile event.Author
-                        for url in newPreviewUrls do yield RequestUrlPreview url ] with
+                match [ for author in wantedProfiles do yield RequestProfile author
+                        for url in newPreviewUrls do yield RequestUrlPreview url
+                        if not newQuotedNotes.IsEmpty then yield RequestEvents newQuotedNotes ] with
                 | [] -> NoOp
                 | [ single ] -> single
                 | many -> Batch many
@@ -690,6 +689,8 @@ module Feed =
                 Events = updatedEvents
                 HeldEvents = updatedHeldEvents
                 EventCache = updatedEventCache
+                QuotedNotes = newQuotedNotes |> List.fold (fun quoted eventId -> Set.add (EventId.toBytes eventId) quoted) model.QuotedNotes
+                RequestedProfiles = wantedProfiles |> List.fold (fun requested author -> Set.add (NostrService.authorIdToBytes author) requested) model.RequestedProfiles
                 UrlPreviewCache = updatedPreviewCache }, externalMsg
 
         | ProfileUpdated (authorBytes, profile) ->
@@ -786,10 +787,28 @@ module Feed =
             // Shown at once; the scroll to the top that comes with them keeps them in view
             showHeldNotes { model with IsAtTop = true; ScrollToTopRequests = model.ScrollToTopRequests + 1 }, NoOp
 
+        | ReplyRequested event ->
+            model, StartReply event
+
+        | RepostRequested event ->
+            model, RequestRepost event
+
+    // Only text notes can be replied to and reposted
+    let private acceptsActions (event: FeedEvent) = event.Kind = Kind.Text
+
     // Context menu for each event
     let private eventContextMenu (event: FeedEvent) dispatch =
         ContextMenu.create [
             ContextMenu.viewItems [
+                if acceptsActions event then
+                    MenuItem.create [
+                        MenuItem.header "Reply"
+                        MenuItem.onClick (fun _ -> dispatch (ReplyRequested event))
+                    ]
+                    MenuItem.create [
+                        MenuItem.header "Repost"
+                        MenuItem.onClick (fun _ -> dispatch (RepostRequested event))
+                    ]
                 MenuItem.create [
                     MenuItem.header "View Thread"
                     MenuItem.onClick (fun _ -> dispatch (ViewThread event))
@@ -1157,43 +1176,11 @@ module Feed =
             )
         ]
 
-    let private buildThreadedFeed (events: FeedEvent list) =
-        let childrenMap =
-            events
-            |> List.choose (fun e ->
-                e.ReplyTo |> Option.map (fun parentId -> EventId.toBytes parentId, e))
-            |> List.groupBy fst
-            |> List.map (fun (parentId, children) -> parentId, children |> List.map snd)
-            |> Map.ofList
-
-        let eventIds = events |> List.map (fun e -> EventId.toBytes e.Id) |> Set.ofList
-
-        let rootEvents =
-            events
-            |> List.filter (fun e ->
-                match e.ReplyTo with
-                | None -> true
-                | Some parentId -> not (Set.contains (EventId.toBytes parentId) eventIds))
-            |> List.sortByDescending (fun e -> e.CreatedAt)
-
-        let rec flatten depth (event: FeedEvent) : (int * FeedEvent) list =
-            let eventBytes = EventId.toBytes event.Id
-            let children =
-                childrenMap
-                |> Map.tryFind eventBytes
-                |> Option.defaultValue []
-                |> List.sortBy (fun e -> e.CreatedAt)
-            (depth, event) :: (children |> List.collect (flatten (depth + 1)))
-
-        rootEvents |> List.collect (flatten 0)
-
     /// Everything one note of the feed shows. The feed list redraws a note only when its row
     /// changes, so the row holds the parts of the caches that the note shows.
     type private FeedRow = {
         Key: string
-        Depth: int
         Event: FeedEvent
-        ReplyTo: FeedEvent option
         Author: UserProfile option
         // Profiles of the people the content mentions, notes it quotes, previews of its links
         Profiles: Map<byte[], UserProfile>
@@ -1201,7 +1188,7 @@ module Feed =
         Previews: Map<string, UrlPreview>
     }
 
-    let private feedRow (store: DomainStore) (model: Model) (depth: int) (event: FeedEvent) =
+    let private feedRow (store: DomainStore) (model: Model) (event: FeedEvent) =
         let entries (cache: Map<'key, 'value>) (keys: 'key list) =
             keys
             |> List.choose (fun key -> cache |> Map.tryFind key |> Option.map (fun value -> key, value))
@@ -1233,9 +1220,7 @@ module Feed =
             |> entries model.ProfileCache
 
         { Key = System.Convert.ToHexString(EventId.toBytes event.Id)
-          Depth = depth
           Event = event
-          ReplyTo = event.ReplyTo |> Option.bind (fun replyToId -> model.EventCache |> Map.tryFind (EventId.toBytes replyToId))
           Author = profileOf event.Author
           Profiles =
             quotedNotes
@@ -1275,48 +1260,69 @@ module Feed =
         && a |> Map.forall (fun key value -> b |> Map.tryFind key |> Option.exists (same value))
 
     let private sameRow (a: FeedRow) (b: FeedRow) =
-        a.Depth = b.Depth
-        && sameEvent a.Event b.Event
-        && sameOption sameEvent a.ReplyTo b.ReplyTo
+        sameEvent a.Event b.Event
         && sameOption sameProfile a.Author b.Author
         && sameEntries sameProfile a.Profiles b.Profiles
         && sameEntries sameEvent a.Events b.Events
         && sameEntries (=) a.Previews b.Previews
 
-    // Takes only dispatch besides the row: the feed list keeps this view from its first render
-    let private feedRowView dispatch (row: FeedRow) =
-        let event = row.Event
-        let depth = row.Depth
-        let isReply = depth > 0
-        let leftMargin = float depth * Dimensions.replyIndent
-        let replyToInfo = row.ReplyTo
-        let authorBytes = NostrService.authorIdToBytes event.Author
-        let authorProfile = row.Author
+    /// The buttons under a note
+    let private noteActions (event: FeedEvent) dispatch =
+        let action (label: string) (msg: Msg) =
+            Button.create [
+                Button.content label
+                Button.padding (Thickness(8.0, 2.0))
+                Button.fontSize FontSizes.small
+                Button.background Brushes.Transparent
+                Button.foreground Colors.muted
+                Button.onClick (fun _ -> dispatch msg)
+            ]
+        StackPanel.create [
+            StackPanel.orientation Orientation.Horizontal
+            StackPanel.spacing 8.0
+            StackPanel.children [
+                action "↩ Reply" (ReplyRequested event)
+                action "Repost" (RepostRequested event)
+            ]
+        ]
 
-        Border.create (Attrs.feedEvent isReply @ [
-            Border.margin (Spacing.leftOnly leftMargin)
+    /// A note as a card: its author's picture and name, its date, its content, the buttons under
+    /// it and its context menu. The notes it quotes are drawn inside it as the same card, on the
+    /// quote background; their own quotes are drawn as a short box, so cards nest only once.
+    let rec private noteCard dispatch (row: FeedRow) (isQuote: bool) (author: UserProfile option) (event: FeedEvent) : Types.IView<Border> =
+        let authorBytes = NostrService.authorIdToBytes event.Author
+        let hasPicture = author |> Option.exists (fun p -> p.PictureData.IsSome || p.Picture.IsSome)
+        // A quoted note's AuthorName is set once, when it arrives: its profile may be newer
+        let name =
+            author
+            |> Option.bind (fun p -> p.DisplayName |> Option.orElse p.Name)
+            |> Option.orElse event.AuthorName
+        let quoteView =
+            if isQuote then None
+            else
+                Some (fun (quoted: FeedEvent) ->
+                    let quotedAuthor = row.Profiles |> Map.tryFind (NostrService.authorIdToBytes quoted.Author)
+                    noteCard dispatch row true quotedAuthor quoted :> Types.IView)
+
+        Border.create ((if isQuote then Attrs.quotedEvent else Attrs.feedEvent) @ [
+            Border.margin (Thickness(0.0, 5.0))
             Border.contextMenu (eventContextMenu event dispatch)
             Border.child (
                 DockPanel.create [
                     DockPanel.children [
                         Border.create (Attrs.avatar @ [
                             Border.dock Dock.Left
-                            Border.background (
-                                let hasPicture = authorProfile |> Option.map (fun p -> p.PictureData.IsSome || p.Picture.IsSome) |> Option.defaultValue false
-                                if hasPicture then Brushes.Transparent :> IBrush
-                                else Colors.avatarFromBytes authorBytes
-                            )
+                            Border.background (if hasPicture then Brushes.Transparent :> IBrush else Colors.avatarFromBytes authorBytes)
                             Border.margin (Thickness(0.0, 0.0, 10.0, 0.0))
                             Border.clipToBounds true
                             Border.child (
-                                let hasPicture = authorProfile |> Option.map (fun p -> p.PictureData.IsSome || p.Picture.IsSome) |> Option.defaultValue false
                                 if hasPicture then
-                                    profileImage authorProfile Dimensions.avatarSize Dimensions.avatarSize Stretch.UniformToFill
+                                    profileImage author Dimensions.avatarSize Dimensions.avatarSize Stretch.UniformToFill
                                     :> Types.IView
                                 else
                                     TextBlock.create (Attrs.avatarText @ [
                                         TextBlock.text (
-                                            event.AuthorName
+                                            name
                                             |> Option.map (fun n -> if n.Length > 0 then n.[0..0].ToUpper() else "?")
                                             |> Option.defaultValue "?"
                                         )
@@ -1327,37 +1333,13 @@ module Feed =
                             StackPanel.orientation Orientation.Vertical
                             StackPanel.spacing 5.0
                             StackPanel.children [
-                                if isReply then
-                                    StackPanel.create [
-                                        StackPanel.orientation Orientation.Horizontal
-                                        StackPanel.spacing 5.0
-                                        StackPanel.margin (Spacing.bottom 5.0)
-                                        StackPanel.children [
-                                            TextBlock.create (Attrs.tinyText @ [
-                                                TextBlock.text "↳ replying to"
-                                            ])
-                                            TextBlock.create [
-                                                TextBlock.fontSize FontSizes.tiny
-                                                TextBlock.foreground Colors.link
-                                                TextBlock.text (
-                                                    match replyToInfo with
-                                                    | Some parentEvent ->
-                                                        parentEvent.AuthorName
-                                                        |> Option.defaultValue (
-                                                            let npub = NostrService.formatAuthorId parentEvent.Author
-                                                            npub[..12] + "...")
-                                                    | None -> "..."
-                                                )
-                                            ]
-                                        ]
-                                    ]
                                 DockPanel.create [
                                     DockPanel.children [
                                         TextBlock.create [
                                             TextBlock.dock Dock.Left
                                             TextBlock.fontWeight FontWeight.SemiBold
                                             TextBlock.text (
-                                                event.AuthorName
+                                                name
                                                 |> Option.defaultValue (
                                                     let npub = NostrService.formatAuthorId event.Author
                                                     npub[..15] + "..."
@@ -1370,13 +1352,19 @@ module Feed =
                                         ])
                                     ]
                                 ]
-                                renderContent row.Profiles row.Events row.Previews event.Content
+                                renderContent row.Profiles row.Events row.Previews quoteView event.Content
+                                if acceptsActions event then
+                                    noteActions event dispatch
                             ]
                         ]
                     ]
                 ]
             )
         ])
+
+    // Takes only dispatch besides the row: the feed list keeps this view from its first render
+    let private feedRowView dispatch (row: FeedRow) =
+        noteCard dispatch row false row.Author row.Event
 
     // Below this offset the feed counts as being at the top
     let private topMargin = 4.0
@@ -1404,8 +1392,7 @@ module Feed =
 
     let view (store: DomainStore) (model: Model) dispatch =
         let rows =
-            buildThreadedFeed model.Events
-            |> List.map (fun (depth, event) -> feedRow store model depth event)
+            model.Events |> List.map (feedRow store model)
 
         let feedContent =
             ScrollViewer.create [

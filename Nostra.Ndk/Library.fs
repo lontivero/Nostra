@@ -311,6 +311,9 @@ module State =
     type PoolId =
         | MainPool
         | OutboxPool
+        /// Connections opened only to publish events: they get no subscriptions, and they are
+        /// closed once the relay has answered every event sent to it
+        | PublishPool
 
     type User = {
         Id: AuthorId
@@ -331,15 +334,29 @@ module State =
     type UserMetadata = {
         Profile: Profile option
         Contacts: AuthorId list
-        Relays: Uri list
+        /// The user's relay list (NIP-65)
+        Relays: (Uri * RelayUsage) list
     }
 
     module UserMetadata =
         let empty = { Profile = None; Contacts = []; Relays = [] }
 
+        /// Where the user reads: others publish there to reach them (their inbox)
+        let readRelays (user: UserMetadata) =
+            user.Relays |> List.choose (function uri, (ReadWrite | ReadOnly) -> Some uri | _ -> None)
+
+        /// Where the user publishes (their outbox)
+        let writeRelays (user: UserMetadata) =
+            user.Relays |> List.choose (function uri, (ReadWrite | WriteOnly) -> Some uri | _ -> None)
+
     type LibraryState = {
         RelayPool: RelayPool
         OutboxPool: RelayPool
+        PublishPool: RelayPool
+        /// Events waiting for a relay to connect before they are published on it, by relay key
+        PendingPublishes: Map<string, Event list>
+        /// Events published on a relay of the publish pool that it has not answered yet, by relay key
+        AwaitingOk: Map<string, Set<EventId>>
         CurrentUser: User option
         Listeners: Listeners
         Subscriptions: Map<SubscriptionId, SubscriptionFilter list>
@@ -359,6 +376,9 @@ module State =
     let empty (connector: ConnectToRelay) : LibraryState = {
         RelayPool = RelayPool.create connector
         OutboxPool = RelayPool.create connector
+        PublishPool = RelayPool.create connector
+        PendingPublishes = Map.empty
+        AwaitingOk = Map.empty
         CurrentUser = None
         Listeners = emptyListeners
         Subscriptions = Map.empty
@@ -391,7 +411,7 @@ module State =
             let contacts = Tag.findAuthors event.Tags
             updateUser event.PubKey (fun u -> { u with Contacts = contacts }) state
         | Kind.RelayList ->
-            let relays = Tag.findRelays event.Tags
+            let relays = Tag.findRelayList event.Tags
             updateUser event.PubKey (fun u -> { u with Relays = relays }) state
         | _ -> state
 
@@ -411,11 +431,13 @@ module State =
         match poolId with
         | MainPool -> state.RelayPool
         | OutboxPool -> state.OutboxPool
+        | PublishPool -> state.PublishPool
 
     let updatePool (poolId: PoolId) (pool: RelayPool) (state: LibraryState) =
         match poolId with
         | MainPool -> { state with RelayPool = pool }
         | OutboxPool -> { state with OutboxPool = pool }
+        | PublishPool -> { state with PublishPool = pool }
 
     /// Check if all connected relays in a pool have sent EOSE for a subscription
     let allRelaysReceivedEose (poolId: PoolId) (subId: SubscriptionId) (state: LibraryState) =
@@ -430,6 +452,29 @@ module State =
         let currentSet = state.EoseReceived |> Map.tryFind subId |> Option.defaultValue Set.empty
         let newSet = Set.add uriStr currentSet
         { state with EoseReceived = Map.add subId newSet state.EoseReceived }
+
+
+// ============================================================================
+// OUTBOX - Where events belong under the outbox model (NIP-65)
+// ============================================================================
+module Outbox =
+    open State
+
+    /// The relays an event should be published to: its author's write relays, and the read
+    /// relays of every other author it tags, so it reaches their inbox. Authors whose relay
+    /// list is unknown add nothing.
+    let publishTargets (users: Map<byte[], UserMetadata>) (event: Event) : Uri list =
+        let relaysOf select (author: AuthorId) =
+            users
+            |> Map.tryFind (AuthorId.toBytes author)
+            |> Option.map select
+            |> Option.defaultValue []
+        let taggedAuthors =
+            Tag.findAuthors event.Tags
+            |> List.filter (fun author -> not (AuthorId.equals author event.PubKey))
+        relaysOf UserMetadata.writeRelays event.PubKey
+        @ (taggedAuthors |> List.collect (relaysOf UserMetadata.readRelays))
+        |> List.distinctBy RelayPool.relayKey
 
 
 // ============================================================================
@@ -460,6 +505,11 @@ module Msg =
         // Publishing (operate on specific pool)
         | Publish of PoolId * Event
         | PublishAll of Event
+        /// Publish an event on the given relays, connecting the ones no pool has connected
+        /// (in the publish pool). The event is kept like one received from a relay.
+        | PublishTo of Uri list * Event
+        /// A relay of the publish pool did not answer an event in time
+        | PublishTimedOut of Uri * EventId
 
         // Listeners
         | AddEventListener of ListenerId * (PoolId -> Uri -> SubscriptionId -> Event -> unit)
@@ -507,7 +557,10 @@ module Effect =
         | SubscriptionClosed of PoolId * Uri * SubscriptionId * string
         /// Persist event to disk cache
         | PersistEvent of Event
+        /// Record an event as seen, so relays sending it are ignored
+        | MarkSeen of Uri * EventId
         | DispatchMsg of Msg.Msg
+        | DispatchAfter of TimeSpan * Msg.Msg
         | FetchProfileImageEffect of AuthorId * string * string  // author, picture URL, profile name
         | Batch of Effect list
 
@@ -520,6 +573,92 @@ module Update =
     open Msg
     open Effect
     open RelayPool
+
+    /// How long a relay of the publish pool has to answer an event sent to it
+    let okTimeout = TimeSpan.FromSeconds 10.0
+
+    /// Where the events this library publishes are recorded as seen
+    let publishedUri = Uri "local://published"
+
+    /// Removes a relay from a pool and closes its connection
+    let private disconnectRelay (poolId: PoolId) (uri: Uri) (state: LibraryState) =
+        let pool = getPool poolId state
+        let newState = updatePool poolId (removeRelay uri pool) state
+        match tryGetRelay uri pool with
+        | Some { Client = Some client } -> newState, [DisconnectFromRelayEffect (poolId, uri, client)]
+        | _ -> newState, []
+
+    /// Sends an event on a connected relay. A relay of the publish pool then has `okTimeout` to answer it.
+    let private sendOn (poolId: PoolId) (uri: Uri) (client: RelayClient) (event: Event) (state: LibraryState) =
+        match poolId with
+        | PublishPool ->
+            let key = relayKey uri
+            let awaiting = state.AwaitingOk |> Map.tryFind key |> Option.defaultValue Set.empty
+            { state with AwaitingOk = Map.add key (Set.add event.Id awaiting) state.AwaitingOk },
+            [ PublishToRelayEffect (client, event); DispatchAfter (okTimeout, PublishTimedOut (uri, event.Id)) ]
+        | MainPool | OutboxPool ->
+            state, [ PublishToRelayEffect (client, event) ]
+
+    /// Publishes an event on one relay: at once when a pool has it connected, otherwise once it
+    /// connects. A relay that no pool has connected or is connecting is connected in the publish pool.
+    let private publishOn (event: Event) (state: LibraryState) (uri: Uri) =
+        let relays =
+            [ MainPool; OutboxPool; PublishPool ]
+            |> List.choose (fun poolId -> tryGetRelay uri (getPool poolId state) |> Option.map (fun info -> poolId, info))
+        let connected =
+            relays
+            |> List.tryPick (function
+                | poolId, { Status = Connected; Client = Some client } -> Some (poolId, client)
+                | _ -> None)
+        match connected with
+        | Some (poolId, client) ->
+            sendOn poolId uri client event state
+        | None ->
+            let key = relayKey uri
+            let pending = state.PendingPublishes |> Map.tryFind key |> Option.defaultValue []
+            let withPending = { state with PendingPublishes = Map.add key (pending @ [event]) state.PendingPublishes }
+            if relays |> List.exists (fun (_, info) -> info.Status = Connecting) then
+                withPending, []
+            else
+                let pool = state.PublishPool |> removeRelay uri |> addRelay uri Connecting None
+                { withPending with PublishPool = pool }, [ ConnectToRelayEffect (PublishPool, uri) ]
+
+    /// Publishes the events waiting for a relay that just connected. A relay of the publish pool
+    /// left with nothing to answer is closed again.
+    let private publishPending (poolId: PoolId) (uri: Uri) (client: RelayClient) (state: LibraryState) =
+        let key = relayKey uri
+        let pending = state.PendingPublishes |> Map.tryFind key |> Option.defaultValue []
+        let cleared = { state with PendingPublishes = Map.remove key state.PendingPublishes }
+        let newState, effects =
+            pending
+            |> List.fold (fun (s, effects) event ->
+                let s', more = sendOn poolId uri client event s
+                s', effects @ more) (cleared, [])
+        if poolId = PublishPool && not (Map.containsKey key newState.AwaitingOk) then
+            let closed, closeEffects = disconnectRelay PublishPool uri newState
+            closed, effects @ closeEffects
+        else
+            newState, effects
+
+    /// Tells the ack listeners that the events waiting for a relay will not be published on it
+    let private failPending (poolId: PoolId) (uri: Uri) (reason: string) (state: LibraryState) =
+        let key = relayKey uri
+        let pending = state.PendingPublishes |> Map.tryFind key |> Option.defaultValue []
+        { state with PendingPublishes = Map.remove key state.PendingPublishes },
+        pending |> List.map (fun event -> NotifyAckListeners (poolId, uri, event.Id, false, reason, state.Listeners.OnAck))
+
+    /// A relay of the publish pool answered an event, or ran out of time to: the relay is closed
+    /// once it has nothing left to answer. None when the relay was not awaiting that event.
+    let private stopAwaiting (uri: Uri) (eventId: EventId) (state: LibraryState) =
+        let key = relayKey uri
+        match state.AwaitingOk |> Map.tryFind key with
+        | Some awaiting when Set.contains eventId awaiting ->
+            let remaining = Set.remove eventId awaiting
+            if Set.isEmpty remaining then
+                Some (disconnectRelay PublishPool uri { state with AwaitingOk = Map.remove key state.AwaitingOk })
+            else
+                Some ({ state with AwaitingOk = Map.add key remaining state.AwaitingOk }, [])
+        | _ -> None
 
     /// Pure function: (State, Msg) -> (State, Effect list)
     let update (msg: Msg) (state: LibraryState) : LibraryState * Effect list =
@@ -544,12 +683,18 @@ module Update =
             let newPool = updateRelayStatus uri Connected (Some client) pool
             let newState = updatePool poolId newPool state
 
-            let effects = [
-                yield StartListeningEffect (poolId, uri, client)
-                for KeyValue(subId, filters) in state.Subscriptions do
-                    yield SubscribeOnRelayEffect (client, subId, filters)
-            ]
-            newState, effects
+            // Connections of the publish pool only publish
+            let subscriptionEffects =
+                match poolId with
+                | PublishPool -> []
+                | MainPool | OutboxPool ->
+                    [ for KeyValue(subId, filters) in state.Subscriptions -> SubscribeOnRelayEffect (client, subId, filters) ]
+            let finalState, publishEffects = publishPending poolId uri client newState
+            finalState, StartListeningEffect (poolId, uri, client) :: subscriptionEffects @ publishEffects
+
+        | RelayDisconnected (PublishPool, _) ->
+            // Relays leave the publish pool when they are asked to disconnect
+            state, []
 
         | RelayDisconnected (poolId, uri) ->
             let pool = getPool poolId state
@@ -558,19 +703,14 @@ module Update =
 
         | RelayFailed (poolId, uri, error) ->
             let pool = getPool poolId state
-            let newPool = updateRelayStatus uri (Failed error) None pool
-            updatePool poolId newPool state, []
+            let newPool =
+                match poolId with
+                | PublishPool -> removeRelay uri pool
+                | MainPool | OutboxPool -> updateRelayStatus uri (Failed error) None pool
+            failPending poolId uri $"could not connect: {error}" (updatePool poolId newPool state)
 
         | DisconnectFromRelay (poolId, uri) ->
-            let pool = getPool poolId state
-            match tryGetRelay uri pool with
-            | Some { Client = Some client } ->
-                let newPool = removeRelay uri pool
-                let newState = updatePool poolId newPool state
-                newState, [DisconnectFromRelayEffect (poolId, uri, client)]
-            | _ ->
-                let newPool = removeRelay uri pool
-                updatePool poolId newPool state, []
+            disconnectRelay poolId uri state
 
         // ---- Relay Messages ----
         | RelayMessageReceived (poolId, uri, relayMsg) ->
@@ -585,7 +725,9 @@ module Update =
 
             | RMACK (eventId, success, message) ->
                 let effect = NotifyAckListeners (poolId, uri, eventId, success, message, state.Listeners.OnAck)
-                state, [effect]
+                match poolId, stopAwaiting uri eventId state with
+                | PublishPool, Some (newState, closeEffects) -> newState, effect :: closeEffects
+                | _ -> state, [effect]
 
             | RMEOSE subId ->
                 // Record this EOSE and check if all relays have sent EOSE
@@ -736,6 +878,29 @@ module Update =
                 |> List.map (fun (_, client) -> PublishToRelayEffect (client, event))
 
             state, mainEffects @ outboxEffects
+
+        | PublishTo (uris, event) ->
+            // Kept like an event received from a relay: stored, and ignored when relays send it back
+            let isKnown = state.Events |> List.exists (fun e -> EventId.toBytes e.Id = EventId.toBytes event.Id)
+            let withEvent, recordEffects =
+                if isKnown then state, []
+                else
+                    recordUserMetadata event { state with Events = insertSorted event state.Events },
+                    [ MarkSeen (publishedUri, event.Id); PersistEvent event ]
+            uris
+            |> List.filter (fun uri -> uri.Scheme = "wss" || uri.Scheme = "ws")
+            |> List.distinctBy relayKey
+            |> List.fold (fun (s, effects) uri ->
+                let s', more = publishOn event s uri
+                s', effects @ more) (withEvent, recordEffects)
+
+        | PublishTimedOut (uri, eventId) ->
+            match stopAwaiting uri eventId state with
+            | Some (newState, closeEffects) ->
+                let reason = "timed out: the relay did not answer"
+                newState, NotifyAckListeners (PublishPool, uri, eventId, false, reason, state.Listeners.OnAck) :: closeEffects
+            | None ->
+                state, []
 
         // ---- Listeners ----
         | AddEventListener (id, listener) ->
@@ -1010,7 +1175,14 @@ module EffectExecutor =
                 try eventStore.Save event
                 with ex -> Console.Error.WriteLine($"PersistEvent error: {ex.Message}")
 
+            | MarkSeen (uri, eventId) ->
+                SeenEvents.tryAdd uri eventId seenEvents |> ignore
+
             | DispatchMsg msg ->
+                dispatch msg
+
+            | DispatchAfter (delay, msg) ->
+                do! Async.Sleep delay
                 dispatch msg
 
             | FetchProfileImageEffect (authorId, pictureUrl, _profileName) ->
@@ -1063,6 +1235,10 @@ module Library =
         Publish: Event -> unit
         PublishOutbox: Event -> unit
         PublishAll: Event -> unit
+        /// Publish on the given relays, connecting the ones that are not connected yet. Each
+        /// relay's answer reaches the ack listeners; a relay that cannot be reached, or does not
+        /// answer in time, is reported there as a refusal.
+        PublishTo: Uri list -> Event -> unit
     }
 
     let create
@@ -1154,6 +1330,7 @@ module Library =
             Publish = fun event -> dispatch (Publish (MainPool, event))
             PublishOutbox = fun event -> dispatch (Publish (OutboxPool, event))
             PublishAll = fun event -> dispatch (PublishAll event)
+            PublishTo = fun uris event -> dispatch (PublishTo (uris, event))
         }
 
     let defaultCacheDir =

@@ -283,7 +283,7 @@ type ``EventReceived parses metadata correctly``() =
 
         let user = State.getOrCreateUser authorId newState
         user.Relays |> List.length |> should equal 2
-        user.Relays |> List.map string |> should contain "wss://relay1.com/"
+        user.Relays |> List.map (fst >> string) |> should contain "wss://relay1.com/"
 
 
 type ``EOSE workflow triggers AllEoseReceived effect``() =
@@ -568,4 +568,193 @@ type ``EventStore tests``() =
         library.GetEvents () |> List.length |> should equal 4
         user.Profile.Value.Name |> should equal "New"
         user.Contacts |> List.map AuthorId.toBytes |> should equal [AuthorId.toBytes friend]
-        user.Relays |> should equal [Uri "wss://relay.example.com"]
+        user.Relays |> should equal [Uri "wss://relay.example.com", ReadWrite]
+
+
+type ``Relay lists keep their markers``() =
+
+    [<Fact>]
+    let ``Read and write markers are kept`` () =
+        let secret = SecretKey.createNewRandom ()
+        let author = SecretKey.getPubKey secret
+        let relayList =
+            { Event.createNote "" with
+                Kind = Kind.RelayList
+                Tags = [ Tag.create "r" ["wss://both.example.com"]
+                         Tag.create "r" ["wss://read.example.com"; "read"]
+                         Tag.create "r" ["wss://write.example.com"; "write"] ] }
+            |> Event.sign secret
+
+        let state, _ = update (EventReceived (MainPool, testUri1, "metadata", relayList)) (createConnectedState [testUri1])
+        let user = State.getOrCreateUser author state
+
+        UserMetadata.readRelays user |> List.map string |> should equal ["wss://both.example.com/"; "wss://read.example.com/"]
+        UserMetadata.writeRelays user |> List.map string |> should equal ["wss://both.example.com/"; "wss://write.example.com/"]
+
+
+type ``Outbox publish targets``() =
+
+    let relayList (relays: (string * RelayUsage) list) : UserMetadata =
+        { UserMetadata.empty with Relays = relays |> List.map (fun (url, usage) -> Uri url, usage) }
+
+    [<Fact>]
+    let ``An event goes to its author's write relays and to the read relays of the authors it tags`` () =
+        let authorSecret = SecretKey.createNewRandom ()
+        let author = SecretKey.getPubKey authorSecret
+        let tagged = SecretKey.getPubKey (SecretKey.createNewRandom ())
+        let untagged = SecretKey.getPubKey (SecretKey.createNewRandom ())
+        let users =
+            Map.ofList [
+                AuthorId.toBytes author, relayList ["wss://a-both.com", ReadWrite; "wss://a-read.com", ReadOnly; "wss://a-write.com", WriteOnly]
+                AuthorId.toBytes tagged, relayList ["wss://t-both.com", ReadWrite; "wss://t-read.com", ReadOnly; "wss://t-write.com", WriteOnly]
+                AuthorId.toBytes untagged, relayList ["wss://u-both.com", ReadWrite] ]
+        let event = Event.create Kind.Text [Tag.authorTag tagged] "hi" |> Event.sign authorSecret
+
+        Outbox.publishTargets users event
+        |> List.map string
+        |> should equal ["wss://a-both.com/"; "wss://a-write.com/"; "wss://t-both.com/"; "wss://t-read.com/"]
+
+    [<Fact>]
+    let ``Authors without a known relay list add no relays`` () =
+        let tagged = SecretKey.getPubKey (SecretKey.createNewRandom ())
+        let event = Event.create Kind.Text [Tag.authorTag tagged] "hi" |> Event.sign (SecretKey.createNewRandom ())
+
+        Outbox.publishTargets Map.empty event |> should be Empty
+
+
+type ``Publishing to chosen relays``() =
+
+    let publishEffects effects =
+        effects |> List.filter (function PublishToRelayEffect _ -> true | _ -> false)
+
+    let connectEffects effects =
+        effects |> List.choose (function ConnectToRelayEffect (poolId, uri) -> Some (poolId, uri) | _ -> None)
+
+    let ackEffects effects =
+        effects |> List.choose (function NotifyAckListeners (_, uri, eventId, accepted, _, _) -> Some (uri, eventId, accepted) | _ -> None)
+
+    let disconnectEffects effects =
+        effects |> List.choose (function DisconnectFromRelayEffect (poolId, uri, _) -> Some (poolId, uri) | _ -> None)
+
+    /// An event published on testUri2, which no pool holds, once the publish pool connected it
+    let publishedOnTemporaryRelay () =
+        let event = createTestEvent DateTime.UtcNow "hello"
+        let state =
+            { createConnectedState [testUri1] with
+                Subscriptions = Map.ofList ["feed", [Nostra.Client.Request.Filter.all]] }
+        let state1, _ = update (PublishTo ([testUri2], event)) state
+        let state2, effects = update (RelayConnected (PublishPool, testUri2, createMockClient ())) state1
+        event, state2, effects
+
+    [<Fact>]
+    let ``A connected relay gets the event at once`` () =
+        let event = createTestEvent DateTime.UtcNow "hello"
+
+        let state, effects = update (PublishTo ([testUri1], event)) (createConnectedState [testUri1])
+
+        publishEffects effects |> List.length |> should equal 1
+        connectEffects effects |> should be Empty
+        state.Events |> List.map _.Id |> should equal [event.Id]
+        effects |> List.exists (function PersistEvent _ -> true | _ -> false) |> should equal true
+        effects |> List.exists (function MarkSeen _ -> true | _ -> false) |> should equal true
+
+    [<Fact>]
+    let ``A relay no pool holds is connected in the publish pool`` () =
+        let event = createTestEvent DateTime.UtcNow "hello"
+
+        let state, effects = update (PublishTo ([testUri2], event)) (createConnectedState [testUri1])
+
+        connectEffects effects |> should equal [PublishPool, testUri2]
+        publishEffects effects |> should be Empty
+        RelayPool.tryGetRelay testUri2 state.PublishPool |> Option.map _.Status |> should equal (Some Connecting)
+        state.PendingPublishes |> Map.find (RelayPool.relayKey testUri2) |> List.map _.Id |> should equal [event.Id]
+
+    [<Fact>]
+    let ``The same relay written two ways is connected once`` () =
+        let event = createTestEvent DateTime.UtcNow "hello"
+
+        let _, effects = update (PublishTo ([Uri "wss://relay2.example.com"; Uri "wss://relay2.example.com/"], event)) (State.empty dummyConnector)
+
+        connectEffects effects |> List.length |> should equal 1
+
+    [<Fact>]
+    let ``Relays that are not websockets are skipped`` () =
+        let event = createTestEvent DateTime.UtcNow "hello"
+
+        let _, effects = update (PublishTo ([Uri "https://example.com"], event)) (State.empty dummyConnector)
+
+        connectEffects effects |> should be Empty
+
+    [<Fact>]
+    let ``A relay of the publish pool gets the pending events but no subscriptions`` () =
+        let event, state, effects = publishedOnTemporaryRelay ()
+
+        publishEffects effects |> List.length |> should equal 1
+        effects |> List.exists (function SubscribeOnRelayEffect _ -> true | _ -> false) |> should equal false
+        effects |> List.exists (function DispatchAfter (_, PublishTimedOut (uri, eventId)) -> uri = testUri2 && eventId = event.Id | _ -> false) |> should equal true
+        state.PendingPublishes |> should be Empty
+        state.AwaitingOk |> Map.find (RelayPool.relayKey testUri2) |> should equal (Set.singleton event.Id)
+
+    [<Fact>]
+    let ``The relay's answer closes the temporary connection`` () =
+        let event, state, _ = publishedOnTemporaryRelay ()
+
+        let finalState, effects = update (RelayMessageReceived (PublishPool, testUri2, Nostra.Client.Response.RMACK (event.Id, true, ""))) state
+
+        ackEffects effects |> should equal [testUri2, event.Id, true]
+        disconnectEffects effects |> should equal [PublishPool, testUri2]
+        RelayPool.hasRelay testUri2 finalState.PublishPool |> should equal false
+        finalState.AwaitingOk |> should be Empty
+
+    [<Fact>]
+    let ``A relay that does not answer in time refuses the event`` () =
+        let event, state, _ = publishedOnTemporaryRelay ()
+
+        let finalState, effects = update (PublishTimedOut (testUri2, event.Id)) state
+
+        ackEffects effects |> should equal [testUri2, event.Id, false]
+        disconnectEffects effects |> should equal [PublishPool, testUri2]
+        finalState.AwaitingOk |> should be Empty
+
+    [<Fact>]
+    let ``A late timeout changes nothing`` () =
+        let event, state, _ = publishedOnTemporaryRelay ()
+        let answered, _ = update (RelayMessageReceived (PublishPool, testUri2, Nostra.Client.Response.RMACK (event.Id, true, ""))) state
+
+        let _, effects = update (PublishTimedOut (testUri2, event.Id)) answered
+
+        effects |> should be Empty
+
+    [<Fact>]
+    let ``A relay that cannot be reached refuses the pending events`` () =
+        let event = createTestEvent DateTime.UtcNow "hello"
+        let state, _ = update (PublishTo ([testUri2], event)) (State.empty dummyConnector)
+
+        let finalState, effects = update (RelayFailed (PublishPool, testUri2, "refused")) state
+
+        ackEffects effects |> should equal [testUri2, event.Id, false]
+        finalState.PendingPublishes |> should be Empty
+        RelayPool.hasRelay testUri2 finalState.PublishPool |> should equal false
+
+    [<Fact>]
+    let ``A relay that is connecting gets the event once it connects`` () =
+        let event = createTestEvent DateTime.UtcNow "hello"
+        let connecting, _ = update (ConnectToRelay (MainPool, testUri1)) (State.empty dummyConnector)
+
+        let state, effects = update (PublishTo ([testUri1], event)) connecting
+        connectEffects effects |> should be Empty
+
+        let finalState, connectedEffects = update (RelayConnected (MainPool, testUri1, createMockClient ())) state
+        publishEffects connectedEffects |> List.length |> should equal 1
+        disconnectEffects connectedEffects |> should be Empty
+        finalState.AwaitingOk |> should be Empty
+
+    [<Fact>]
+    let ``An event published again is not stored twice`` () =
+        let event = createTestEvent DateTime.UtcNow "hello"
+        let state, _ = update (PublishTo ([testUri1], event)) (createConnectedState [testUri1])
+
+        let finalState, effects = update (PublishTo ([testUri1], event)) state
+
+        finalState.Events |> List.length |> should equal 1
+        effects |> List.exists (function PersistEvent _ -> true | _ -> false) |> should equal false

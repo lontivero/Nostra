@@ -67,6 +67,30 @@ module Content =
 
           parts |> Seq.toList
 
+  /// The tags a text note needs for what its content references: a "p" tag for each profile
+  /// it mentions (NIP-27), a "q" tag for each note it quotes (NIP-18) plus a "p" tag for the
+  /// quoted author when known, and a lowercase "t" tag for each hashtag.
+  let referenceTags (content: string) : Tag list =
+      parseContent content
+      |> List.collect (function
+          | MentionPart (author, _) -> [ Tag.authorTag author ]
+          | EventPart (eventId, relays, author) ->
+              let quoted =
+                  match relays, author with
+                  | [], None -> [ EventId.toHex eventId ]
+                  | _ ->
+                      EventId.toHex eventId
+                      :: (relays |> List.tryHead |> Option.defaultValue "")
+                      :: (author |> Option.map AuthorId.toHex |> Option.toList)
+              Tag ("q", quoted) :: (author |> Option.map Tag.authorTag |> Option.toList)
+          | HashtagPart hashtag -> [ Tag ("t", [ hashtag.ToLowerInvariant() ]) ]
+          | TextPart _ | ImagePart _ | UrlPart _ -> [])
+      |> List.distinct
+
+  /// Adds to a note the tags of what its content references (see referenceTags), each once
+  let withReferenceTags (note: Event.UnsignedEvent) =
+      { note with Tags = note.Tags @ referenceTags note.Content |> List.distinct }
+
   let contentToExtractRegex content =
       contentRegex.Matches(content)
       |> Seq.collect (_.Groups)
