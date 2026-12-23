@@ -16,18 +16,14 @@ module Settings =
         | AccountTab
         | AppearanceTab
 
-    /// What the account tab knows about the secret key of the account
-    type KeyStatus =
-        | NoKey
-        | KeyLoaded
-        | KeyRefused of reason: string
-
     type Model = {
         CurrentTab: SettingsTab
         Relays: Relays.Model
         // The nsec being typed. It is cleared as soon as it is submitted.
         SecretKeyInput: string
-        KeyStatus: KeyStatus
+        // Why the last key submitted was not taken. Whether the account has a key is the
+        // account's, not the tab's.
+        KeyRefusal: string option
     }
 
     type Msg =
@@ -52,8 +48,12 @@ module Settings =
         CurrentTab = RelaysTab
         Relays = Relays.init ()
         SecretKeyInput = ""
-        KeyStatus = NoKey
+        KeyRefusal = None
     }
+
+    /// The tab for another account: what was typed or refused for the previous one is dropped
+    let forAnotherAccount (model: Model) =
+        { model with SecretKeyInput = ""; KeyRefusal = None }
 
     let private tryDecodeNsec (text: string) =
         try Shareable.decodeNsec (text.Trim())
@@ -70,16 +70,16 @@ module Settings =
         | SubmitSecretKey ->
             match tryDecodeNsec model.SecretKeyInput with
             | Some secret -> { model with SecretKeyInput = "" }, SecretKeyEntered secret
-            | None -> { model with SecretKeyInput = ""; KeyStatus = KeyRefused "That is not a valid nsec key." }, NoOp
+            | None -> { model with SecretKeyInput = ""; KeyRefusal = Some "That is not a valid nsec key." }, NoOp
 
         | ForgetSecretKey ->
-            { model with KeyStatus = NoKey }, SecretKeyForgotten
+            { model with KeyRefusal = None }, SecretKeyForgotten
 
         | SecretKeyAccepted ->
-            { model with KeyStatus = KeyLoaded }, NoOp
+            { model with KeyRefusal = None }, NoOp
 
         | SecretKeyRefused reason ->
-            { model with KeyStatus = KeyRefused reason }, NoOp
+            { model with KeyRefusal = Some reason }, NoOp
 
         | RelaysMsg subMsg ->
             let newRelays, extMsg = Relays.update subMsg model.Relays
@@ -102,7 +102,8 @@ module Settings =
             Button.onClick (fun _ -> dispatch (SwitchTab tab))
         ]
 
-    let private accountTabView (model: Model) dispatch =
+    /// The secret key of the account shown
+    let private accountTabView (model: Model) (account: Account option) dispatch =
         StackPanel.create [
             StackPanel.orientation Orientation.Vertical
             StackPanel.spacing 10.0
@@ -110,13 +111,19 @@ module Settings =
             StackPanel.horizontalAlignment HorizontalAlignment.Left
             StackPanel.children [
                 TextBlock.create (Attrs.subheading @ [
-                    TextBlock.text "Account"
+                    TextBlock.text (account |> Option.map (fun account -> $"Account: {account.Name}") |> Option.defaultValue "Account")
                 ])
+                match account with
+                | Some account ->
+                    TextBlock.create (Attrs.caption @ [
+                        TextBlock.text (Shareable.encodeNpub account.PublicKey)
+                    ])
+                | None -> ()
                 TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [
                     TextBlock.text "Publishing notes, replies and reposts needs the secret key (nsec) of the account. It is kept in memory only, never written to disk, so it has to be entered again after a restart."
                 ])
-                match model.KeyStatus with
-                | KeyLoaded ->
+                match account |> Option.bind _.SecretKey with
+                | Some _ ->
                     DockPanel.create [
                         DockPanel.children [
                             Button.create [
@@ -131,8 +138,7 @@ module Settings =
                             ]
                         ]
                     ]
-                | NoKey
-                | KeyRefused _ ->
+                | None ->
                     DockPanel.create [
                         DockPanel.children [
                             Button.create (Attrs.primaryButton @ [
@@ -150,18 +156,18 @@ module Settings =
                             ]
                         ]
                     ]
-                match model.KeyStatus with
-                | KeyRefused reason ->
+                match model.KeyRefusal with
+                | Some reason ->
                     TextBlock.create (Attrs.wrappedText @ [
                         TextBlock.foreground Colors.error
                         TextBlock.text reason
                     ])
-                | NoKey
-                | KeyLoaded -> ()
+                | None -> ()
             ]
         ]
 
-    let view (model: Model) dispatch =
+    /// `account` is the account the app shows
+    let view (model: Model) (account: Account option) dispatch =
         DockPanel.create [
             DockPanel.margin Spacing.medium
             DockPanel.children [
@@ -187,7 +193,7 @@ module Settings =
                             Relays.view model.Relays (RelaysMsg >> dispatch)
 
                         | AccountTab ->
-                            accountTabView model dispatch :> IView
+                            accountTabView model account dispatch :> IView
 
                         | AppearanceTab ->
                             StackPanel.create [

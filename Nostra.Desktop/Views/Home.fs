@@ -66,6 +66,11 @@ module Home =
         ReplyingTo = None
     }
 
+    /// Home for another account: its feed and follows are dropped, and so is the draft, which
+    /// must not be published as the other account
+    let forAnotherAccount (model: Model) =
+        { init () with Feed = Feed.forAnotherAccount model.Feed }
+
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
         | FeedMsg subMsg ->

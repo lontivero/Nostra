@@ -13,6 +13,49 @@ type Account = {
     Following: AuthorId list
 }
 
+module Account =
+    let private shortNpub (publicKey: AuthorId) =
+        let npub = Shareable.encodeNpub publicKey
+        $"{npub[..12]}..."
+
+    /// An account known only by its keys. Without a secret key it can read but not publish.
+    /// Until its profile is known, it is named after its npub.
+    let create (publicKey: AuthorId) (secretKey: SecretKey option) = {
+        Name = shortNpub publicKey
+        PublicKey = publicKey
+        SecretKey = secretKey
+        Picture = None
+        Relays = []
+        Following = []
+    }
+
+    /// The name and picture of the account's profile; an account without a name keeps its npub
+    let withProfile (name: string option) (picture: string option) (account: Account) =
+        { account with
+            Name = name |> Option.defaultValue (shortNpub account.PublicKey)
+            Picture = picture }
+
+    /// The keys of an account, from an nsec, an npub or a public key in hex. Keys copied as
+    /// NIP-21 links (nostr:npub1...) are taken too.
+    let parseKey (text: string) : Result<AuthorId * SecretKey option, string> =
+        let text =
+            let text = text.Trim()
+            if text.StartsWith "nostr:" then text.Substring "nostr:".Length else text
+        // Bech32 decoding throws on some malformed input
+        let decodeWith decode = try decode text with _ -> None
+        if text.StartsWith "nsec" then
+            match decodeWith Shareable.decodeNsec with
+            | Some secret -> Ok (SecretKey.getPubKey secret, Some secret)
+            | None -> Error "That is not a valid nsec key."
+        elif text.StartsWith "npub" then
+            match decodeWith Shareable.decodeNpub with
+            | Some publicKey -> Ok (publicKey, None)
+            | None -> Error "That is not a valid npub key."
+        else
+            match AuthorId.parse (text.ToLowerInvariant()) with
+            | Ok publicKey -> Ok (publicKey, None)
+            | Error _ -> Error "Enter an nsec, an npub or a public key in hex (64 characters)."
+
 // Navigation
 type AppPage =
     | HomePage
