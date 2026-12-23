@@ -604,6 +604,17 @@ module Feed =
         CurrentDialog = NoDialog
     }
 
+    /// The feed of another account: its notes, follows and dialog are dropped. The notes,
+    /// profiles and link previews already loaded are kept, since they are the same for every account.
+    let forAnotherAccount (model: Model) =
+        { init () with
+            EventCache = model.EventCache
+            ProfileCache = model.ProfileCache
+            RequestedProfiles = model.RequestedProfiles
+            UrlPreviewCache = model.UrlPreviewCache
+            // The new feed starts at the top
+            ScrollToTopRequests = model.ScrollToTopRequests + 1 }
+
     // Adds a note to a list sorted newest first, replacing an earlier copy of it
     let private insertNote (event: FeedEvent) (events: FeedEvent list) =
         let eventBytes = EventId.toBytes event.Id

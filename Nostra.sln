@@ -16,6 +16,27 @@ Project("{F2A71F9B-5D33-465A-A702-920D77279786}") = "Nostra.Relay.Tests", "Nostr
 EndProject
 Project("{F2A71F9B-5D33-465A-A702-920D77279786}") = "Nostra.Ndk", "Nostra.Ndk\Nostra.Ndk.fsproj", "{600F5366-8403-409D-B9F9-06913375270F}"
 EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Flake", "Flake", "{29EFE207-A3BB-41C9-81BA-A7283ACD4883}"
+	ProjectSection(SolutionItems) = preProject
+		flake.nix = flake.nix
+		flake.lock = flake.lock
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "AI", "AI", "{B9F3E7F9-A927-4601-AF34-FF345A47BC53}"
+	ProjectSection(SolutionItems) = preProject
+		CLAUDE.md = CLAUDE.md
+		CODING_STYLE.md = CODING_STYLE.md
+		relay-subscription-system.md = relay-subscription-system.md
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Repo", "Repo", "{74F56ADC-A030-4A08-A5C8-30FF1FBF3310}"
+	ProjectSection(SolutionItems) = preProject
+		global.json = global.json
+		README.md = README.md
+		Directory.Packages.props = Directory.Packages.props
+		Directory.Build.props = Directory.Build.props
+	EndProjectSection
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU

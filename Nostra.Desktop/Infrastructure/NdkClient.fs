@@ -1,6 +1,7 @@
 namespace Nostra.Desktop
 
 open System
+open System.Collections.Concurrent
 open System.Threading
 open Nostra
 open Nostra.Client
@@ -14,7 +15,9 @@ module NdkClient =
     /// Callbacks the app registers to hear from Ndk. They run on Ndk's threads.
     /// Relay URLs are the strings the app connected with.
     type Handlers = {
-        OnEvent: string -> Event -> unit
+        /// An event, with the account of the subscription that brought it (None: a subscription
+        /// for the app, or one the app did not make)
+        OnEvent: string -> AuthorId option -> Event -> unit
         OnEose: string -> SubscriptionId -> unit
         OnAllEose: SubscriptionId -> unit
         OnNotice: string -> string -> unit
@@ -37,6 +40,9 @@ module NdkClient =
         Library: Library.Library
         Images: ImageCache.ImageCache
         AllEoseHandler: (SubscriptionId -> unit) ref
+        /// The account of each subscription the app made, None for the app's own. Kept once the
+        /// subscription is closed: relays may still send its events for a while.
+        Owners: ConcurrentDictionary<SubscriptionId, AuthorId option>
     }
 
     let private tryUri (url: string) =
@@ -56,58 +62,59 @@ module NdkClient =
                 connector
                 Library.defaultCacheDir
                 (EventStore.createFileStore Library.defaultEventsCachePath)
-                (fun _ subscriptionId -> allEoseHandler.Value subscriptionId)
+                (fun subscriptionId -> allEoseHandler.Value subscriptionId)
                 Library.noOpSubscriptionClosedHandler
                 CancellationToken.None
         { Library = library
           Images = ImageCache.create Library.defaultCacheDir
-          AllEoseHandler = allEoseHandler }
+          AllEoseHandler = allEoseHandler
+          Owners = ConcurrentDictionary () }
+
+    let private subscriptionOwner (subscriptionId: SubscriptionId) (ndk: NdkClient) =
+        match ndk.Owners.TryGetValue subscriptionId with
+        | true, owner -> owner
+        | _ -> None
 
     /// Registers the app's callbacks. Call it once, before connecting or subscribing.
     let attach (handlers: Handlers) (ndk: NdkClient) =
         ndk.AllEoseHandler.Value <- handlers.OnAllEose
-        ndk.Library.AddEventListener (fun _ (uri: Uri) _ event ->
-            handlers.OnEvent uri.OriginalString event)
+        ndk.Library.AddEventListener (fun (uri: Uri) subscriptionId event ->
+            handlers.OnEvent uri.OriginalString (subscriptionOwner subscriptionId ndk) event)
         |> ignore
-        ndk.Library.AddEoseListener (fun _ (uri: Uri) subscriptionId ->
+        ndk.Library.AddEoseListener (fun (uri: Uri) subscriptionId ->
             handlers.OnEose uri.OriginalString subscriptionId)
         |> ignore
         // Ndk gap: Library has no AddNoticeListener or AddAckListener; the raw Msgs are used.
-        ndk.Library.Dispatch (Msg.AddNoticeListener (State.newListenerId (), fun _ (uri: Uri) notice ->
+        ndk.Library.Dispatch (Msg.AddNoticeListener (State.newListenerId (), fun (uri: Uri) notice ->
             handlers.OnNotice uri.OriginalString notice))
-        ndk.Library.Dispatch (Msg.AddAckListener (State.newListenerId (), fun _ (uri: Uri) eventId accepted reason ->
+        ndk.Library.Dispatch (Msg.AddAckListener (State.newListenerId (), fun (uri: Uri) eventId accepted reason ->
             handlers.OnPublishResult uri.OriginalString eventId accepted reason))
 
+    /// Connects a relay and keeps it connected until `disconnect`. A relay that failed is tried again.
     let connect (url: string) (ndk: NdkClient) : Result<unit, string> =
         match tryUri url with
         | None -> Error $"Invalid relay URL: {url}"
         | Some uri ->
-            async {
-                // Ndk gap: ConnectToRelay ignores a relay that is already in the pool, even one
-                // that failed or was disconnected. Such a relay is removed first so it is retried.
-                match RelayPool.tryGetRelay uri (ndk.Library.GetRelayPool ()) |> Option.map _.Status with
-                | Some (RelayPool.Failed _)
-                | Some RelayPool.Disconnected ->
-                    ndk.Library.Dispatch (Msg.DisconnectFromRelay (State.MainPool, uri))
-                | _ -> ()
-                ndk.Library.Connect uri
-            }
-            |> Async.Start
+            ndk.Library.Connect uri
             Ok ()
 
-    /// Ndk gap: Library has no Disconnect; the raw DisconnectFromRelay Msg is used.
+    /// Undoes `connect`. Ndk keeps the relay connected while an account lists it.
     let disconnect (url: string) (ndk: NdkClient) =
-        tryUri url
-        |> Option.iter (fun uri -> ndk.Library.Dispatch (Msg.DisconnectFromRelay (State.MainPool, uri)))
+        tryUri url |> Option.iter ndk.Library.Disconnect
 
-    /// Ndk gap: Library.Subscribe narrows every filter with `since` = the newest event Ndk has
-    /// seen, of any kind, which hides profiles, contact lists and older notes. SubscribeAll sends
-    /// the filters as given: to the main pool, and to the outbox pool, which the app never connects.
-    let subscribe (subscriptionId: SubscriptionId) (filters: SubscriptionFilter list) (ndk: NdkClient) =
-        ndk.Library.SubscribeAll subscriptionId filters
+    /// Subscribes for an account, or for the app when there is none. The subscription goes to the
+    /// relays the app connected, and to the relays of the account's relay list: never to the
+    /// relays only other accounts list. Ndk closes an account's subscriptions when it is removed.
+    let subscribe (account: AuthorId option) (subscriptionId: SubscriptionId) (filters: SubscriptionFilter list) (ndk: NdkClient) =
+        let owner =
+            match account with
+            | Some account -> RelayPool.Account account
+            | None -> RelayPool.Application
+        ndk.Owners[subscriptionId] <- account
+        ndk.Library.Subscribe owner subscriptionId filters
 
     let unsubscribe (subscriptionId: SubscriptionId) (ndk: NdkClient) =
-        ndk.Library.Dispatch (Msg.UnsubscribeAll subscriptionId)
+        ndk.Library.Unsubscribe subscriptionId
 
     /// The key Ndk gives a relay URL: URLs that differ only in form (a trailing slash) share it
     let relayKey (url: string) =
@@ -131,9 +138,13 @@ module NdkClient =
         Outbox.publishTargets (ndk.Library.GetUsers ()) event
         |> List.map _.OriginalString
 
-    let setCurrentUser (author: AuthorId) (ndk: NdkClient) =
-        let user: State.User = { Id = author; Relays = [] }
-        ndk.Library.Dispatch (Msg.SetCurrentUser user)
+    /// Ndk keeps the relays of the account's relay list connected, following its changes
+    let addAccount (account: AuthorId) (ndk: NdkClient) =
+        ndk.Library.AddAccount account
+
+    /// Undoes `addAccount`: Ndk closes the account's subscriptions, and the relays nothing else needs
+    let removeAccount (account: AuthorId) (ndk: NdkClient) =
+        ndk.Library.RemoveAccount account
 
     /// What Ndk knows about each author (profile, contacts, relay list), from its event store
     /// and from relays, keyed by public key bytes.
@@ -172,12 +183,12 @@ module NdkClient =
         { new IDisposable with
             member _.Dispose () = cts.Cancel () }
 
-    /// The app's status for a relay URL, or None while Ndk's pool does not hold the relay.
+    /// The app's status for a relay URL, or None while Ndk's pool does not hold the relay: Ndk
+    /// holds a relay only while something needs it open.
     let relayStatus (url: string) (snapshot: Snapshot) : RelayStatus option =
         tryUri url
         |> Option.bind (fun uri -> Map.tryFind (RelayPool.relayKey uri) snapshot.Relays)
         |> Option.map (function
-            | RelayPool.Disconnected -> RelayDisconnected
             | RelayPool.Connecting -> RelayConnecting
             | RelayPool.Connected -> RelayConnected
             | RelayPool.Failed error -> RelayError error)

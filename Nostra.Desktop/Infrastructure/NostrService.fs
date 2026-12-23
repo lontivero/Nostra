@@ -150,7 +150,7 @@ module NostrService =
 
     /// Subscribe to metadata only (profiles + relay lists) for authors.
     /// Returns the subscription ID for EOSE tracking.
-    let subscribeMetadataOnly (ndk: NdkClient.NdkClient) (authors: AuthorId list) : SubscriptionId option =
+    let subscribeMetadataOnly (ndk: NdkClient.NdkClient) (account: AuthorId option) (authors: AuthorId list) : SubscriptionId option =
         if authors.IsEmpty then
             None
         else
@@ -165,11 +165,11 @@ module NostrService =
                 |> Filter.authors authors
 
             let subscriptionId = newSubscriptionId "metadata"
-            NdkClient.subscribe subscriptionId [profileFilter; relayListFilter] ndk
+            NdkClient.subscribe account subscriptionId [profileFilter; relayListFilter] ndk
             Some subscriptionId
 
     /// Subscribe to events only (notes) for authors. Used after metadata is loaded.
-    let subscribeEventsOnly (ndk: NdkClient.NdkClient) (authors: AuthorId list) (since: DateTime) =
+    let subscribeEventsOnly (ndk: NdkClient.NdkClient) (account: AuthorId option) (authors: AuthorId list) (since: DateTime) =
         if not authors.IsEmpty then
             let eventsFilter =
                 Filter.all
@@ -178,10 +178,10 @@ module NostrService =
                 |> Filter.since since
                 |> Filter.limit 50
 
-            NdkClient.subscribe (newSubscriptionId "events") [eventsFilter] ndk
+            NdkClient.subscribe account (newSubscriptionId "events") [eventsFilter] ndk
 
     /// Subscribe to an author's notes, the notes mentioning them, and their profile
-    let subscribeToAuthor (ndk: NdkClient.NdkClient) (author: AuthorId) (since: DateTime) =
+    let subscribeToAuthor (ndk: NdkClient.NdkClient) (account: AuthorId option) (author: AuthorId) (since: DateTime) =
         let eventsFilter =
             Filter.all
             |> Filter.notes
@@ -201,34 +201,34 @@ module NostrService =
             |> Filter.metadata
             |> Filter.authors [author]
 
-        NdkClient.subscribe (newSubscriptionId "feed") [eventsFilter; mentionsFilter; metadataFilter] ndk
+        NdkClient.subscribe account (newSubscriptionId "feed") [eventsFilter; mentionsFilter; metadataFilter] ndk
 
-    let searchUser (ndk: NdkClient.NdkClient) (author: AuthorId) =
+    let searchUser (ndk: NdkClient.NdkClient) (account: AuthorId option) (author: AuthorId) =
         let metadataFilter =
             Filter.all
             |> Filter.metadata
             |> Filter.authors [author]
             |> Filter.limit 1
 
-        NdkClient.subscribe (newSubscriptionId "search") [metadataFilter] ndk
+        NdkClient.subscribe account (newSubscriptionId "search") [metadataFilter] ndk
 
-    let fetchProfiles (ndk: NdkClient.NdkClient) (authors: AuthorId list) =
+    let fetchProfiles (ndk: NdkClient.NdkClient) (account: AuthorId option) (authors: AuthorId list) =
         if not authors.IsEmpty then
             let metadataFilter =
                 Filter.all
                 |> Filter.metadata
                 |> Filter.authors authors
 
-            NdkClient.subscribe (newSubscriptionId "profile") [metadataFilter] ndk
+            NdkClient.subscribe account (newSubscriptionId "profile") [metadataFilter] ndk
 
-    let fetchEvents (ndk: NdkClient.NdkClient) (eventIds: EventId list) =
+    let fetchEvents (ndk: NdkClient.NdkClient) (account: AuthorId option) (eventIds: EventId list) =
         if not eventIds.IsEmpty then
             // Ids name one event each, so no kind is asked for: a note can quote any kind
             let eventsFilter = { Filter.all with Ids = eventIds }
 
-            NdkClient.subscribe (newSubscriptionId "fetch") [eventsFilter] ndk
+            NdkClient.subscribe account (newSubscriptionId "fetch") [eventsFilter] ndk
 
-    /// Fetch account metadata (profile, contacts, relay list) for an author
+    /// Fetch account metadata (profile, contacts, relay list) for an account, as one of its subscriptions
     let fetchAccountMetadata (ndk: NdkClient.NdkClient) (author: AuthorId) =
         let metadataFilter =
             Filter.all
@@ -249,19 +249,20 @@ module NostrService =
             |> Filter.limit 1
 
         NdkClient.subscribe
+            (Some author)
             (newSubscriptionId "account-metadata")
             [metadataFilter; contactsFilter; relayListFilter]
             ndk
 
     /// Fetch the relay lists of authors, which say where events reach them (NIP-65)
-    let fetchRelayLists (ndk: NdkClient.NdkClient) (authors: AuthorId list) =
+    let fetchRelayLists (ndk: NdkClient.NdkClient) (account: AuthorId option) (authors: AuthorId list) =
         if not authors.IsEmpty then
             let relayListFilter =
                 Filter.all
                 |> Filter.relayList
                 |> Filter.authors authors
 
-            NdkClient.subscribe (newSubscriptionId "fetch") [relayListFilter] ndk
+            NdkClient.subscribe account (newSubscriptionId "fetch") [relayListFilter] ndk
 
     /// What the user publishes. Relay hints name a relay where the other note can be found, or "".
     type Publication =
