@@ -3,8 +3,13 @@ namespace Nostra.Desktop
 open Avalonia
 open Avalonia.Controls
 open Avalonia.Controls.Primitives
+open Avalonia.Controls.Shapes
 open Avalonia.FuncUI.DSL
+open Avalonia.FuncUI.Types
+open Avalonia.Input
 open Avalonia.Layout
+open Avalonia.Media
+open Avalonia.VisualTree
 open Nostra
 open Nostra.Desktop.Infrastructure
 open Nostra.Desktop.Store
@@ -18,6 +23,10 @@ module Home =
         ComposeText: string
         // The note the compose box answers, when it is writing a reply
         ReplyingTo: FeedEvent option
+        // Whether the compose box is shown above the feed, in place of the button that opens it
+        ComposerOpen: bool
+        // The compose box's height, which the user can drag
+        ComposerHeight: float
     }
 
     type Msg =
@@ -26,13 +35,16 @@ module Home =
         | AddToFollowed of AuthorId  // Just adds to FollowedAuthors, no external message
         | Unfollow of AuthorId
         | ProfileUpdated of byte[] * UserProfile
+        | OpenComposer
+        | ResizeComposer of height: float
         | UpdateComposeText of string
+        // Publishes the note or reply and closes the compose box
         | SendNote
-        // Clears the compose box
+        // Clears and closes the compose box
         | CancelCompose
         // Turns the reply back into a note, keeping its text
         | CancelReply
-        // A note or reply that could not be published goes back into the compose box
+        // A note or reply that could not be published goes back into the compose box, which opens
         | RestoreDraft of string * FeedEvent option
 
     type ExternalMsg =
@@ -64,6 +76,8 @@ module Home =
         FollowedAuthors = Set.empty
         ComposeText = ""
         ReplyingTo = None
+        ComposerOpen = false
+        ComposerHeight = 200.0
     }
 
     /// Home for another account: its feed and follows are dropped, and so is the draft, which
@@ -75,11 +89,10 @@ module Home =
         match msg with
         | FeedMsg subMsg ->
             let newFeed, extMsg = Feed.update subMsg model.Feed
-            let replyingTo =
-                match extMsg with
-                | Feed.StartReply parent -> Some parent
-                | _ -> model.ReplyingTo
-            { model with Feed = newFeed; ReplyingTo = replyingTo }, fromFeed extMsg
+            let model = { model with Feed = newFeed }
+            match extMsg with
+            | Feed.StartReply parent -> { model with ReplyingTo = Some parent; ComposerOpen = true }, fromFeed extMsg
+            | _ -> model, fromFeed extMsg
 
         | Follow author ->
             let bytes = NostrService.authorIdToBytes author
@@ -107,6 +120,12 @@ module Home =
             let newFeed, _ = Feed.update (Feed.ProfileUpdated (authorBytes, profile)) model.Feed
             { model with Feed = newFeed }, NoOp
 
+        | OpenComposer ->
+            { model with ComposerOpen = true }, NoOp
+
+        | ResizeComposer height ->
+            { model with ComposerHeight = height }, NoOp
+
         | UpdateComposeText text ->
             { model with ComposeText = text }, NoOp
 
@@ -117,18 +136,18 @@ module Home =
                     match model.ReplyingTo with
                     | Some parent -> PublishReply (parent, text)
                     | None -> PublishNote text
-                { model with ComposeText = ""; ReplyingTo = None }, publication
+                { model with ComposeText = ""; ReplyingTo = None; ComposerOpen = false }, publication
             else
                 model, NoOp
 
         | CancelCompose ->
-            { model with ComposeText = ""; ReplyingTo = None }, NoOp
+            { model with ComposeText = ""; ReplyingTo = None; ComposerOpen = false }, NoOp
 
         | CancelReply ->
             { model with ReplyingTo = None }, NoOp
 
         | RestoreDraft (text, replyingTo) ->
-            { model with ComposeText = text; ReplyingTo = replyingTo }, NoOp
+            { model with ComposeText = text; ReplyingTo = replyingTo; ComposerOpen = true }, NoOp
 
     /// Above the compose box while it writes a reply: the note it answers
     let private replyBanner (parent: FeedEvent) dispatch =
@@ -155,32 +174,155 @@ module Home =
             ]
         ]
 
+    /// The button that opens the compose box floats in the bottom left corner of the feed
+    let private composeButtonMargin = Thickness 20.0
+    let private composeButtonShadow = BoxShadows(BoxShadow.Parse "0 4 16 0 #A0000000")
+    let private composeButtonSize = 56.0
+
+    // The theme gives a hovered or pressed button its own background: these keep the button's
+    // color. Each button gets them in its own resources, which cannot be shared with another control.
+    let private keepColor (button: Button) =
+        button.Resources["ButtonBackgroundPointerOver"] <- Colors.composeButtonHover
+        button.Resources["ButtonBackgroundPressed"] <- Colors.composeButtonPressed
+        button.Resources["ButtonForegroundPointerOver"] <- Colors.buttonText
+        button.Resources["ButtonForegroundPressed"] <- Colors.buttonText
+
+    let private plusSign = lazy (Geometry.Parse "M 0,9 L 18,9 M 9,0 L 9,18")
+
+    let private composeButton dispatch =
+        Border.create [
+            Border.horizontalAlignment HorizontalAlignment.Left
+            Border.verticalAlignment VerticalAlignment.Bottom
+            Border.margin composeButtonMargin
+            Border.cornerRadius (CornerRadius (composeButtonSize / 2.0))
+            Border.boxShadows composeButtonShadow
+            Border.child (
+                Button.create [
+                    Button.width composeButtonSize
+                    Button.height composeButtonSize
+                    Button.padding Spacing.none
+                    Button.cornerRadius (CornerRadius (composeButtonSize / 2.0))
+                    Button.background Colors.composeButton
+                    Button.init keepColor
+                    Button.horizontalContentAlignment HorizontalAlignment.Center
+                    Button.verticalContentAlignment VerticalAlignment.Center
+                    ToolTip.tip "New note"
+                    Button.onClick (fun _ -> dispatch OpenComposer)
+                    Button.content (
+                        Path.create [
+                            Path.data plusSign.Value
+                            Path.stroke Colors.buttonText
+                            Path.strokeThickness 3.0
+                            Path.strokeLineCap PenLineCap.Round
+                        ]
+                    )
+                ]
+            )
+        ]
+
+    // The compose box is as tall as the model says. The bar along its bottom edge resizes it:
+    // while it is dragged the box follows the pointer, and the height it ends at goes to the model.
+    let private composerName = "composer"
+    let private minComposerHeight = 120.0
+    // Of the window's height, so the feed stays in view
+    let private maxComposerShare = 0.7
+
+    /// A drag of the resize bar: where the pointer and the compose box's height started
+    type private Resize = { StartY: float; StartHeight: float }
+
+    let private resizeCursor = lazy (new Cursor(StandardCursorType.SizeNorthSouth))
+
+    let private composerOf (bar: Border) =
+        bar.GetVisualAncestors ()
+        |> Seq.tryPick (function
+            | :? Border as border when border.Name = composerName -> Some border
+            | _ -> None)
+
+    // In the window, so the bar moving with the box does not change it
+    let private pointerY (e: PointerEventArgs) (bar: Border) =
+        (e.GetPosition (TopLevel.GetTopLevel bar)).Y
+
+    let private resizeBar dispatch =
+        let finish (bar: Border) =
+            match bar.Tag, composerOf bar with
+            | :? Resize, Some composer ->
+                bar.Tag <- null
+                dispatch (ResizeComposer composer.Height)
+            | _ -> bar.Tag <- null
+        Border.create [
+            Border.dock Dock.Bottom
+            Border.height 14.0
+            // Transparent rather than none, so the whole bar takes the pointer
+            Border.background Brushes.Transparent
+            Border.cursor resizeCursor.Value
+            ToolTip.tip "Drag to resize"
+            Border.onPointerPressed (fun e ->
+                match e.Source with
+                | :? Border as bar when e.GetCurrentPoint(bar).Properties.IsLeftButtonPressed ->
+                    composerOf bar
+                    |> Option.iter (fun composer ->
+                        bar.Tag <- box { StartY = pointerY e bar; StartHeight = composer.Bounds.Height }
+                        e.Pointer.Capture bar
+                        e.Handled <- true)
+                | _ -> ())
+            Border.onPointerMoved (fun e ->
+                match e.Source with
+                | :? Border as bar ->
+                    match bar.Tag, composerOf bar with
+                    | :? Resize as resize, Some composer ->
+                        let maxHeight = max minComposerHeight ((TopLevel.GetTopLevel bar).Bounds.Height * maxComposerShare)
+                        let height = resize.StartHeight + pointerY e bar - resize.StartY
+                        composer.Height <- height |> max minComposerHeight |> min maxHeight
+                    | _ -> ()
+                | _ -> ())
+            Border.onPointerReleased (fun e ->
+                match e.Source with
+                | :? Border as bar ->
+                    finish bar
+                    e.Pointer.Capture null
+                | _ -> ())
+            Border.onPointerCaptureLost (fun e ->
+                match e.Source with
+                | :? Border as bar -> finish bar
+                | _ -> ())
+            Border.child (
+                // The handle, drawn only: the bar takes the pointer
+                Border.create [
+                    Border.width 40.0
+                    Border.height 4.0
+                    Border.cornerRadius (CornerRadius 2.0)
+                    Border.background Colors.mutedText
+                    Border.horizontalAlignment HorizontalAlignment.Center
+                    Border.verticalAlignment VerticalAlignment.Center
+                    Border.isHitTestVisible false
+                ]
+            )
+        ]
+
     let private composeAreaView (model: Model) (canPublish: bool) dispatch =
         let isReply = model.ReplyingTo.IsSome
         Border.create [
-            Border.padding Spacing.small
+            Grid.row 0
+            Border.name composerName
+            Border.height model.ComposerHeight
             Border.margin (Spacing.bottom 10.0)
+            // No bottom padding: the resize bar is the bottom edge
+            Border.padding (Thickness(10.0, 10.0, 10.0, 0.0))
             Border.cornerRadius Radius.medium
             Border.background Colors.cardBackground
             Border.child (
                 DockPanel.create [
                     DockPanel.children [
+                        resizeBar dispatch
                         StackPanel.create [
                             StackPanel.dock Dock.Bottom
                             StackPanel.orientation Orientation.Horizontal
                             StackPanel.horizontalAlignment HorizontalAlignment.Right
                             StackPanel.margin (Thickness(0.0, 10.0, 0.0, 0.0))
                             StackPanel.children [
-                                if not canPublish then
-                                    TextBlock.create (Attrs.caption @ [
-                                        TextBlock.verticalAlignment VerticalAlignment.Center
-                                        TextBlock.margin (Thickness(0.0, 0.0, 10.0, 0.0))
-                                        TextBlock.text "Add your secret key in Settings > Account to publish"
-                                    ])
                                 Button.create [
                                     Button.content "Cancel"
                                     Button.margin (Thickness(0.0, 0.0, 10.0, 0.0))
-                                    Button.isEnabled (model.ComposeText.Length > 0 || isReply)
                                     Button.onClick (fun _ -> dispatch CancelCompose)
                                 ]
                                 Button.create (Attrs.primaryButton @ [
@@ -193,13 +335,16 @@ module Home =
                         match model.ReplyingTo with
                         | Some parent -> replyBanner parent dispatch
                         | None -> ()
+                        // Fills what the box's height leaves
                         TextBox.create [
                             TextBox.acceptsReturn true
-                            TextBox.minHeight 60.0
-                            TextBox.maxHeight 150.0
+                            TextBox.textWrapping TextWrapping.Wrap
+                            TextBox.verticalContentAlignment VerticalAlignment.Top
                             TextBox.placeHolderText (if isReply then "Write your reply..." else "Type your message here...")
                             TextBox.text model.ComposeText
                             TextBox.onTextChanged (UpdateComposeText >> dispatch)
+                            // The compose box is created each time it opens: typing can start at once
+                            TextBox.init (fun textBox -> textBox.Loaded.Add (fun _ -> textBox.Focus () |> ignore))
                         ]
                     ]
                 ]
@@ -299,23 +444,32 @@ module Home =
             )
         ]
 
-    let view (store: DomainStore) (model: Model) (canPublish: bool) dispatch =
-        DockPanel.create [
-            DockPanel.margin Spacing.small
-            DockPanel.children [
-                // Compose area at top
-                Border.create [
-                    Border.dock Dock.Top
-                    Border.child (composeAreaView model canPublish dispatch)
+    let view (store: DomainStore) (model: Model) (canPublish: bool) dispatch : IView =
+        Panel.create [
+            Panel.children [
+                Grid.create [
+                    Grid.margin Spacing.small
+                    // The compose box, when it is open, then the feed's header and the feed
+                    Grid.rowDefinitions "Auto,Auto,*"
+                    Grid.children [
+                        // The feed comes first among the children, so opening the compose box
+                        // does not recreate it and lose its scroll position
+                        Border.create [
+                            Grid.row 1
+                            Border.child (feedHeaderView model dispatch)
+                        ]
+                        Border.create [
+                            Grid.row 2
+                            Border.child (Feed.view store model.Feed (FeedMsg >> dispatch))
+                        ]
+                        if model.ComposerOpen then
+                            composeAreaView model canPublish dispatch
+                    ]
                 ]
 
-                // Feed header
-                Border.create [
-                    Border.dock Dock.Top
-                    Border.child (feedHeaderView model dispatch)
-                ]
-
-                // Feed content
-                Feed.view store model.Feed (FeedMsg >> dispatch)
+                // Over the feed, unless one of its dialogs covers it
+                match model.Feed.CurrentDialog with
+                | Feed.NoDialog when not model.ComposerOpen -> composeButton dispatch
+                | _ -> ()
             ]
         ]

@@ -22,6 +22,11 @@ module Styles =
         let secondaryButton = Brushes.Gray :> IBrush
         let dangerButton = SolidColorBrush(Color.FromRgb(237uy, 66uy, 69uy)) :> IBrush
 
+        // The round button that opens the compose box: the accent of the primary buttons
+        let composeButton = primaryButton
+        let composeButtonHover = SolidColorBrush(Color.FromRgb(114uy, 125uy, 245uy)) :> IBrush
+        let composeButtonPressed = SolidColorBrush(Color.FromRgb(71uy, 82uy, 196uy)) :> IBrush
+
         // Sidebar colors (Gossip-like dark theme)
         let sidebarBackground = SolidColorBrush(Color.FromRgb(32uy, 34uy, 37uy)) :> IBrush
         let statusPanelBackground = SolidColorBrush(Color.FromRgb(24uy, 25uy, 28uy)) :> IBrush
