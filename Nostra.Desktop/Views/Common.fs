@@ -1,8 +1,19 @@
 namespace Nostra.Desktop
 
+open System
+open System.IO
 open Avalonia
 open Avalonia.Controls
+open Avalonia.Controls.Shapes
+open Avalonia.FuncUI
 open Avalonia.FuncUI.DSL
+open Avalonia.FuncUI.Types
+open Avalonia.Input.Platform
+open Avalonia.Layout
+open Avalonia.Media
+open Avalonia.Media.Imaging
+open Avalonia.Threading
+open QRCoder
 open Nostra.Desktop.Styles
 
 module Common =
@@ -12,3 +23,329 @@ module Common =
             TextBlock.text headerContent
             TextBlock.margin (Spacing.bottom 15.0)
         ])
+
+    let monospace = FontFamily("Cascadia Mono, Consolas, DejaVu Sans Mono, monospace")
+
+    /// How long before `now` something was posted at `createdAt`, in its largest unit:
+    /// now, 1m, 17h, 2d, 3w, 9mo, 1y. Both are UTC.
+    let age (now: DateTime) (createdAt: DateTime) =
+        let span = now - createdAt
+        let days = span.TotalDays
+        if span.TotalMinutes < 1.0 then "now"
+        elif span.TotalHours < 1.0 then $"{int span.TotalMinutes}m"
+        elif days < 1.0 then $"{int span.TotalHours}h"
+        elif days < 7.0 then $"{int days}d"
+        elif days < 30.0 then $"{int (days / 7.0)}w"
+        elif days < 365.0 then $"{max 1 (int (days / 30.44))}mo"
+        else $"{max 1 (int (days / 365.25))}y"
+
+    /// The date and time of `createdAt` (UTC), in local time, in full
+    let fullDate (createdAt: DateTime) =
+        DateTime.SpecifyKind(createdAt, DateTimeKind.Utc).ToLocalTime().ToString("ddd, MMM d, yyyy, HH:mm:ss")
+
+    // The ages on screen, with when what each one tells about was posted. A timer brings them up
+    // to date: a note is drawn again only when it changes.
+    let private agesShown = System.Runtime.CompilerServices.ConditionalWeakTable<TextBlock, DateTime ref>()
+    let private ageTimer =
+        lazy (
+            let timer = DispatcherTimer(Interval = TimeSpan.FromSeconds 20.0)
+            timer.Tick.Add (fun _ ->
+                let now = DateTime.UtcNow
+                for KeyValue (block, createdAt) in agesShown do
+                    block.Text <- age now createdAt.Value)
+            timer.Start())
+
+    /// The text of a TextBlock: how long ago `createdAt` (UTC) was (see `age`), kept up to date.
+    /// Use it in place of `TextBlock.text`.
+    let ageText (createdAt: DateTime) : IAttr<TextBlock> =
+        Builder.AttrBuilder<TextBlock>.CreateProperty<DateTime>(
+            "Common.ageText",
+            createdAt,
+            ValueNone,
+            ValueSome (fun (block: TextBlock, createdAt) ->
+                if createdAt = DateTime.MinValue then
+                    // The attribute was taken away
+                    agesShown.Remove block |> ignore
+                    block.Text <- ""
+                else
+                    agesShown.AddOrUpdate(block, ref createdAt)
+                    block.Text <- age DateTime.UtcNow createdAt
+                    ageTimer.Force()),
+            ValueNone,
+            fun () -> DateTime.MinValue)
+
+    // Two sheets, the front one hiding a corner of the one behind
+    let private copyIcon = lazy (Geometry.Parse "M 10,3 L 10,1 L 1,1 L 1,11 L 3,11 M 5,5 L 14,5 L 14,15 L 5,15 Z")
+    let private checkIcon = lazy (Geometry.Parse "M 2,8.5 L 6,12.5 L 14,3.5")
+
+    /// How long the copy button shows that it copied
+    let private copiedFor = TimeSpan.FromSeconds 1.5
+
+    /// A button that copies `text` to the clipboard. Once it copied, its icon is a check mark for a moment.
+    let copyButton (text: string) : IView =
+        // The component keeps the text it was created with: another text needs another component
+        Component.create ($"copy:{text}", fun context ->
+            let copied = context.useState false
+            Button.create [
+                Button.padding (Thickness 8.0)
+                Button.verticalAlignment VerticalAlignment.Stretch
+                Button.verticalContentAlignment VerticalAlignment.Center
+                ToolTip.tip (if copied.Current then "Copied" else "Copy to clipboard")
+                Button.onClick (fun args ->
+                    let clipboard =
+                        match args.Source with
+                        | :? Visual as visual -> TopLevel.GetTopLevel visual |> Option.ofObj |> Option.bind (_.Clipboard >> Option.ofObj)
+                        | _ -> None
+                    match clipboard with
+                    | Some clipboard ->
+                        clipboard.SetTextAsync text |> ignore
+                        copied.Set true
+                        DispatcherTimer.RunOnce((fun () -> copied.Set false), copiedFor) |> ignore
+                    | None -> ())
+                Button.content (
+                    Path.create [
+                        Path.data (if copied.Current then checkIcon.Value else copyIcon.Value)
+                        Path.stroke (if copied.Current then Colors.connected else Colors.normalText)
+                        Path.strokeThickness 1.6
+                        Path.strokeLineCap PenLineCap.Round
+                        Path.strokeJoin PenLineJoin.Round
+                    ]
+                )
+            ])
+
+    /// How tall a box of one line is: the copy button beside a box is as tall
+    let private boxHeight = 32.0
+
+    /// A value to read and copy: a read-only box with a copy button beside it. A `masked` value is
+    /// shown as dots, and copied as it is.
+    let copyableBox (value: string) (masked: bool) : IView =
+        DockPanel.create [
+            DockPanel.children [
+                Border.create [
+                    Border.dock Dock.Right
+                    Border.margin (Thickness(6.0, 0.0, 0.0, 0.0))
+                    // Beside the first line of a box of several
+                    Border.verticalAlignment VerticalAlignment.Top
+                    Border.height boxHeight
+                    Border.child (copyButton value)
+                ]
+                TextBox.create [
+                    TextBox.text value
+                    TextBox.isReadOnly true
+                    TextBox.minHeight boxHeight
+                    TextBox.fontFamily monospace
+                    TextBox.fontSize FontSizes.small
+                    TextBox.textWrapping TextWrapping.Wrap
+                    TextBox.verticalContentAlignment VerticalAlignment.Center
+                    TextBox.passwordChar (if masked then '•' else '\000')
+                ]
+            ]
+        ]
+
+    /// A value to read and copy, under its label. A `masked` value is shown as dots, and copied as it is.
+    let copyableField (label: string) (value: string) (masked: bool) : IView =
+        StackPanel.create [
+            StackPanel.orientation Orientation.Vertical
+            StackPanel.spacing 4.0
+            StackPanel.children [
+                TextBlock.create (Attrs.caption @ [ TextBlock.text label ])
+                copyableBox value masked
+            ]
+        ]
+
+    /// The QR code of `text`, `size` pixels wide, dark on white
+    let qrCode (text: string) (size: float) : IView =
+        Image.create [
+            Image.width size
+            Image.height size
+            Image.stretch Stretch.Uniform
+            // Made when the image is created: the key gives another text another image
+            Image.init (fun image ->
+                use generator = new QRCodeGenerator()
+                use data = generator.CreateQrCode(text, QRCodeGenerator.ECCLevel.M)
+                // Drawn larger than shown, so it stays sharp on screens that scale
+                let pixelsPerModule = max 1 (int (ceil (2.0 * size / float data.ModuleMatrix.Count)))
+                use renderer = new PngByteQRCode(data)
+                let png = renderer.GetGraphic pixelsPerModule
+                use stream = new MemoryStream(png)
+                image.Source <- new Bitmap(stream)
+                RenderOptions.SetBitmapInterpolationMode(image, BitmapInterpolationMode.HighQuality))
+        ]
+        |> View.withKey $"qr:{text}"
+        :> IView
+
+    /// Makes a control open something on a left click, such as a profile picture its author's page.
+    /// The press is marked handled, so a note card around it does not open its thread too, as with
+    /// the links in a card. FuncUI keeps the handler a control was created with: it is replaced
+    /// when `key`, which names what it opens, changes.
+    let opensOnClick (key: string) (action: unit -> unit) : IAttr<Border> list = [
+        Border.cursor (new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand))
+        Border.onPointerPressed (
+            (fun e ->
+                match e.Source with
+                | :? Visual as source when e.GetCurrentPoint(source).Properties.IsLeftButtonPressed ->
+                    e.Handled <- true
+                    action ()
+                | _ -> ()),
+            SubPatchOptions.OnChangeOf key)
+    ]
+
+    /// A relay's address without its scheme: nos.lol for wss://nos.lol/
+    let relayHost (relay: string) =
+        match Uri.TryCreate(relay.Trim(), UriKind.Absolute) with
+        | true, uri ->
+            let port = if uri.IsDefaultPort then "" else $":{uri.Port}"
+            uri.Host + port + uri.AbsolutePath.TrimEnd '/'
+        | _ -> relay
+
+    /// A relay's name: the one its information document (NIP-11) gives, or its address
+    let relayName (relay: string) (document: RelayDocument option) =
+        document
+        |> Option.bind RelayDocument.document
+        |> Option.bind _.Name
+        |> Option.defaultWith (fun () -> relayHost relay)
+
+    /// A relay's icon (NIP-11), `size` pixels wide, with rounded corners. While it loads, and when
+    /// the relay has none or it cannot be read, the first letter of its name stands in
+    /// for it, on a color of the relay's own.
+    let relayIcon (relay: string) (document: RelayDocument option) (size: float) : IView =
+        let icon = document |> Option.bind RelayDocument.document |> Option.bind _.Icon
+        let host = relayHost relay
+        let corners = CornerRadius (size / 4.0)
+        // The component keeps what it was created with: another icon needs another component
+        let letter = relayName relay document |> Seq.tryHead |> Option.map (string >> _.ToUpperInvariant()) |> Option.defaultValue "?"
+        Component.create ($"relay-icon:{size}:{host}:{icon}:{letter}", fun context ->
+            let loaded = context.useState false
+            Panel.create [
+                Panel.width size
+                Panel.height size
+                Panel.children [
+                    Border.create [
+                        Border.cornerRadius corners
+                        Border.isVisible (not loaded.Current)
+                        Border.background (Colors.avatarFromBytes (Security.Cryptography.SHA256.HashData(Text.Encoding.UTF8.GetBytes host)))
+                        Border.child (
+                            TextBlock.create (Attrs.avatarText @ [
+                                TextBlock.fontSize (size / 2.0)
+                                TextBlock.text letter
+                            ]))
+                    ]
+                    match icon with
+                    | Some url ->
+                        Border.create [
+                            Border.cornerRadius corners
+                            Border.clipToBounds true
+                            Border.child (
+                                Image.create [
+                                    Image.stretch Stretch.UniformToFill
+                                    Image.init (fun image ->
+                                        image.GetObservable Image.SourceProperty
+                                        |> Observable.subscribe (fun source -> loaded.Set (not (isNull source)))
+                                        |> ignore
+                                        AsyncImageLoader.ImageLoader.SetSource(image, url))
+                                ])
+                        ]
+                    | None -> ()
+                ]
+            ])
+
+    /// A relay in a list: its icon, its name and its address. A click on them opens the relay's
+    /// page (`openPage`). `extra` is drawn at the row's right end.
+    let relayRow (relay: string) (document: RelayDocument option) (openPage: unit -> unit) (extra: IView list) : IView =
+        DockPanel.create [
+            DockPanel.children [
+                StackPanel.create [
+                    StackPanel.dock Dock.Right
+                    StackPanel.orientation Orientation.Horizontal
+                    StackPanel.verticalAlignment VerticalAlignment.Center
+                    StackPanel.spacing 6.0
+                    StackPanel.margin (Thickness(10.0, 0.0, 0.0, 0.0))
+                    StackPanel.children extra
+                ]
+                Border.create (opensOnClick $"relay:{relay}" openPage @ [
+                    // So the whole row can be clicked, between the letters too
+                    Border.background Brushes.Transparent
+                    ToolTip.tip "Show the relay's page"
+                    Border.child (
+                        DockPanel.create [
+                            DockPanel.children [
+                                Border.create [
+                                    Border.dock Dock.Left
+                                    Border.verticalAlignment VerticalAlignment.Center
+                                    Border.margin (Thickness(0.0, 0.0, 10.0, 0.0))
+                                    Border.child (relayIcon relay document 28.0)
+                                ]
+                                StackPanel.create [
+                                    StackPanel.verticalAlignment VerticalAlignment.Center
+                                    StackPanel.children [
+                                        TextBlock.create (Attrs.ellipsisText @ [
+                                            TextBlock.fontWeight FontWeight.SemiBold
+                                            TextBlock.text (relayName relay document)
+                                        ])
+                                        TextBlock.create (Attrs.caption @ Attrs.ellipsisText @ [ TextBlock.text relay ])
+                                    ]
+                                ]
+                            ]
+                        ])
+                ])
+            ]
+        ]
+
+    /// A card of a page of details: its title and actions, a line on what it shows, then its body
+    let infoCard (title: string) (actions: IView list) (description: string) (body: IView list) : IView =
+        Border.create (Attrs.card @ [
+            Border.child (
+                StackPanel.create [
+                    StackPanel.orientation Orientation.Vertical
+                    StackPanel.spacing 10.0
+                    StackPanel.children [
+                        DockPanel.create [
+                            DockPanel.children [
+                                StackPanel.create [
+                                    StackPanel.dock Dock.Right
+                                    StackPanel.orientation Orientation.Horizontal
+                                    StackPanel.spacing 6.0
+                                    StackPanel.children actions
+                                ]
+                                TextBlock.create (Attrs.subheading @ [
+                                    TextBlock.verticalAlignment VerticalAlignment.Center
+                                    TextBlock.text title
+                                ])
+                            ]
+                        ]
+                        TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [ TextBlock.text description ])
+                        yield! body
+                    ]
+                ]
+            )
+        ])
+
+    /// Two views side by side, each half as wide
+    let sideBySide (left: IView) (right: IView) : IView =
+        Grid.create [
+            Grid.columnDefinitions "*,12,*"
+            Grid.children [
+                Border.create [ Grid.column 0; Border.child left ]
+                Border.create [ Grid.column 2; Border.child right ]
+            ]
+        ]
+
+    /// The QR code of a value beside the fields that show it, as Settings shows a key
+    let withQrCode (value: string) (fields: IView list) : IView =
+        Grid.create [
+            Grid.columnDefinitions "Auto,*"
+            Grid.children [
+                Border.create [
+                    Grid.column 0
+                    Border.verticalAlignment VerticalAlignment.Top
+                    Border.child (qrCode value 150.0)
+                ]
+                StackPanel.create [
+                    Grid.column 1
+                    StackPanel.margin (Thickness(15.0, 0.0, 0.0, 0.0))
+                    StackPanel.orientation Orientation.Vertical
+                    StackPanel.spacing 10.0
+                    StackPanel.children fields
+                ]
+            ]
+        ]

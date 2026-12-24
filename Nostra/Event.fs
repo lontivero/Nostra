@@ -30,6 +30,9 @@ type Kind =
     | GitStatusApplied = 1_631
     | GitStatusClosed = 1_632
     | GitStatusDraft = 1_633
+    | ZapRequest = 9_734
+    | ZapReceipt = 9_735
+    | Highlight = 9_802
     | ReplaceableStart = 10_000
     | RelayList = 10_002
     | UserGraspList = 10_317
@@ -246,3 +249,18 @@ module Event =
             let unixDateTime = toUnixTime datetime
             expirationDate <= int unixDateTime)
         |> Option.defaultValue false
+
+    /// The difficulty of an event id (NIP-13): the number of zero bits it starts with
+    let difficulty (EventId id) =
+        let zeroBytes = id |> Array.takeWhile ((=) 0uy) |> Array.length
+        if zeroBytes = id.Length then zeroBytes * 8
+        else zeroBytes * 8 + System.Numerics.BitOperations.LeadingZeroCount(uint32 id[zeroBytes]) - 24
+
+    /// The proof of work of an event (NIP-13): the difficulty of its id, when the event has a
+    /// "nonce" tag. Without one it claims no work: one id in 256 starts with 8 zero bits by chance.
+    let proofOfWork (event: Event) =
+        if event.Tags |> List.exists (fun (Tag (key, _)) -> key = "nonce") then
+            match difficulty event.Id with
+            | 0 -> None
+            | bits -> Some bits
+        else None

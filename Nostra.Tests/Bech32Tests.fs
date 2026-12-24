@@ -26,6 +26,15 @@ type ``Nip19 Bech32-Shareable entities``(output:ITestOutputHelper) =
         | _ -> failwith "The entity is not a nsec"
 
     [<Fact>]
+    let ``Secret key in hex`` () =
+        // The example of NIP-19
+        let secret = Shareable.decodeNsec "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5" |> Option.get
+        let hex = SecretKey.toHex secret
+        hex |> should equal "67dea2ed018072d675f5415ecfaed7d2597555e202d85b3d65ea4e58d2d92ffa"
+        SecretKey.fromHex hex |> Option.map Shareable.encodeNsec
+        |> should equal (Some "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5")
+
+    [<Fact>]
     let ``Encode/Decode npub`` () =
         let secKey = SecretKey.createNewRandom()
         let author = SecretKey.getPubKey secKey
@@ -78,3 +87,47 @@ type ``Nip19 Bech32-Shareable entities``(output:ITestOutputHelper) =
             | NEvent(EventId eventId, ["wss://nostr.mom"], Some ecxOnlyPubKeyOption, Some Kind.Text) ->
                 should equal (Utils.fromHex "08a193492c7fb27ab1d95f258461e4a0dfc7f52bccd5e022746cb28418ef4905") eventId
             | _ -> failwith "error"
+
+    [<Fact>]
+    let ``Encode/Decode naddr`` () =
+        let author = AuthorId.parse "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d" |> Result.requiresOk
+        let naddr = Shareable.encodeNaddr (enum<Kind> 30023, author, "my-article", ["wss://relay.example.com"])
+
+        naddr.StartsWith "naddr1" |> should equal true
+        match Shareable.decodeNaddr naddr with
+        | Some (kind, decodedAuthor, identifier, relays) ->
+            int kind |> should equal 30023
+            AuthorId.toHex decodedAuthor |> should equal (AuthorId.toHex author)
+            identifier |> should equal "my-article"
+            relays |> should equal ["wss://relay.example.com"]
+        | None -> failwith "The naddr does not decode"
+
+    [<Fact>]
+    let ``A replaceable event's naddr has an empty identifier`` () =
+        let author = SecretKey.createNewRandom () |> SecretKey.getPubKey
+        let naddr = Shareable.encodeNaddr (Kind.Contacts, author, "", [])
+
+        match Shareable.decodeNaddr naddr with
+        | Some (kind, _, identifier, relays) ->
+            kind |> should equal Kind.Contacts
+            identifier |> should equal ""
+            relays |> should be Empty
+        | None -> failwith "The naddr does not decode"
+
+    [<Theory>]
+    [<InlineData("")>]
+    [<InlineData("npub")>]
+    [<InlineData("npub1")>]
+    [<InlineData("npub1ñandú")>]
+    [<InlineData("naddr1qqqqqqqq")>]
+    [<InlineData("note1abc")>]
+    let ``Malformed text decodes to nothing`` (text: string) =
+        Shareable.decode text |> should equal None
+
+    [<Fact>]
+    let ``An naddr in a note's content becomes an "a" tag`` () =
+        let author = AuthorId.parse "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d" |> Result.requiresOk
+        let naddr = Shareable.encodeNaddr (enum<Kind> 30023, author, "my-article", ["wss://relay.example.com"])
+
+        Content.extractReferences $"Read nostr:{naddr} now"
+        |> should equal [ Tag ("a", ["30023:3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d:my-article"; "wss://relay.example.com"]) ]

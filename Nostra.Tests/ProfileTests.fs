@@ -44,3 +44,9 @@ type ``Profile decoding``() =
         let profile = decode """{"name":"dave","lud16":"dave@example.com","scruple_mints":[{"url":"https://mint.example.com"}]}"""
         profile.Additional |> List.map fst |> should equal [ "lud16"; "scruple_mints" ]
         Profile.lud16 profile |> should equal (Some "dave@example.com")
+
+    // "banner" was dropped with the common fields, and never decoded as one
+    [<Fact>]
+    let ``Keeps the banner`` () =
+        let profile = decode """{"name":"erin","banner":"https://example.com/b.jpg"}"""
+        Profile.banner profile |> should equal (Some "https://example.com/b.jpg")

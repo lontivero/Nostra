@@ -5,7 +5,6 @@ open System.Net.Http
 open Nostra
 open Nostra.Client
 open Nostra.Client.Request
-open Nostra.Relay.InfoDocument
 open Thoth.Json.Net
 
 module NostrService =
@@ -72,8 +71,27 @@ module NostrService =
             else None)
 
     /// What an event received from Ndk means to the app.
+    /// The root of the thread a note replies in (NIP-10): the "e" tag marked "root", or, when
+    /// the tags have no markers (deprecated), the first "e" tag. None for a note that is not a reply.
+    let extractRoot (tags: Tag list) : EventId option =
+        let eventRefs =
+            tags
+            |> List.choose (function
+                | Tag ("e", eventId :: rest) -> Some (eventId, List.tryItem 1 rest |> Option.filter ((<>) ""))
+                | _ -> None)
+        let root =
+            if eventRefs |> List.exists (snd >> Option.isSome) then
+                eventRefs |> List.tryFind (fun (_, marker) -> marker = Some "root")
+            else
+                List.tryHead eventRefs
+        root |> Option.bind (fst >> EventId.parse >> Result.toOption)
+
     type NostrUpdate =
         | NoteEvent of FeedEvent
+        /// A repost: the feed item that shows it, and the note it reposts
+        | RepostEvent of FeedEvent * NoteRepost
+        | ReactionEvent of Reaction
+        | ZapEvent of Zap
         | ProfileEvent of AuthorId * Nostra.Profile
         | ContactsEvent of AuthorId * AuthorId list
         | RelayListEvent of AuthorId * string list
@@ -81,6 +99,10 @@ module NostrService =
 
     let isNote (event: Event) =
         event.Kind = Kind.Text || event.Kind = Kind.Repost
+
+    /// Whether a note can show the event when it quotes it: a note, or a highlight (NIP-84)
+    let isQuotable (event: Event) =
+        isNote event || event.Kind = Kind.Highlight
 
     /// Whether a note replies to another. The feed does not show replies.
     let isReply (event: Event) =
@@ -97,6 +119,69 @@ module NostrService =
             Decode.fromString Event.Decode.event repost.Content
             |> Result.toOption
             |> Option.map _.Id)
+
+    let repostOf (repost: Event) : NoteRepost option =
+        repostedNote repost
+        |> Option.map (fun note -> { Id = repost.Id; Note = note; Author = repost.PubKey; CreatedAt = repost.CreatedAt })
+
+    /// A reaction (NIP-25) names the note it reacts to in its last "e" tag
+    let reactionOf (reaction: Event) : Reaction option =
+        Tag.findEvents reaction.Tags
+        |> List.tryLast
+        |> Option.map (fun note ->
+            { Id = reaction.Id; Note = note; Author = reaction.PubKey; Content = reaction.Content; CreatedAt = reaction.CreatedAt })
+
+    /// The amount of a BOLT11 invoice, in sats. The invoice's human-readable part, before its
+    /// last "1", is "ln", the network, then the amount in bitcoin with a multiplier: m (milli),
+    /// u (micro), n (nano) or p (pico). An invoice without an amount has none.
+    let bolt11Sats (invoice: string) : int64 option =
+        let invoice = invoice.Trim().ToLowerInvariant()
+        let separator = invoice.LastIndexOf '1'
+        if separator < 0 then None
+        else
+            let hrp = Text.RegularExpressions.Regex.Match(invoice.Substring(0, separator), @"^ln(?:bcrt|bc|tbs|tb|sb)(\d+)([munp]?)$")
+            if not hrp.Success then None
+            else
+                let amount = decimal hrp.Groups[1].Value
+                let bitcoin =
+                    match hrp.Groups[2].Value with
+                    | "m" -> amount / 1_000m
+                    | "u" -> amount / 1_000_000m
+                    | "n" -> amount / 1_000_000_000m
+                    | "p" -> amount / 1_000_000_000_000m
+                    | _ -> amount
+                Some (int64 (bitcoin * 100_000_000m))
+
+    /// A zap receipt (NIP-57) names the zapped note in its "e" tag. It carries the invoice that
+    /// was paid ("bolt11") and the zap request ("description"): its author sent the zap, its
+    /// content is the comment and its "amount" tag the amount asked, in millisats. The receipt is
+    /// not checked against the zapped author's LNURL server.
+    let zapOf (receipt: Event) : Zap option =
+        let tagValue key =
+            receipt.Tags |> List.tryPick (function Tag (name, value :: _) when name = key -> Some value | _ -> None)
+        let request =
+            tagValue "description"
+            |> Option.bind (fun description -> Decode.fromString Event.Decode.event description |> Result.toOption)
+        let askedSats =
+            request
+            |> Option.bind (fun request ->
+                request.Tags
+                |> List.tryPick (function
+                    | Tag ("amount", millisats :: _) ->
+                        match Int64.TryParse millisats with
+                        | true, millisats -> Some (millisats / 1000L)
+                        | _ -> None
+                    | _ -> None))
+        let sats = tagValue "bolt11" |> Option.bind bolt11Sats |> Option.orElse askedSats
+        match Tag.findEvents receipt.Tags |> List.tryLast, sats with
+        | Some note, Some sats ->
+            Some { Id = receipt.Id
+                   Note = note
+                   Sender = request |> Option.map _.PubKey
+                   Sats = sats
+                   Comment = request |> Option.map _.Content |> Option.defaultValue ""
+                   CreatedAt = receipt.CreatedAt }
+        | _ -> None
 
     /// A feed item for a note, seen on the given relays. A repost's content is the reposted
     /// note in JSON, so its item shows a reference to that note instead, which the feed draws
@@ -118,6 +203,7 @@ module NostrService =
         ReplyTo = if event.Kind = Kind.Text then extractReplyTo event.Tags else None
         Relays = relays
         RawJson = Event.Encode.event event |> Encode.toString 2
+        ProofOfWork = Event.proofOfWork event
     }
 
     let classifyEvent (relayUrl: string) (event: Event) : NostrUpdate =
@@ -130,8 +216,20 @@ module NostrService =
             ContactsEvent (event.PubKey, extractContacts event.Tags)
         | Kind.RelayList ->
             RelayListEvent (event.PubKey, extractRelayList event.Tags)
-        | Kind.Text | Kind.Repost ->
+        | Kind.Text ->
             NoteEvent (toFeedEvent [relayUrl] event)
+        // Only asked for by id, as the quote of a note: its content is the highlighted text
+        | Kind.Highlight ->
+            NoteEvent (toFeedEvent [relayUrl] event)
+        | Kind.Repost ->
+            let item = toFeedEvent [relayUrl] event
+            match repostOf event with
+            | Some repost -> RepostEvent (item, repost)
+            | None -> NoteEvent item
+        | Kind.Reaction ->
+            reactionOf event |> Option.map ReactionEvent |> Option.defaultValue OtherEvent
+        | Kind.ZapReceipt ->
+            zapOf event |> Option.map ZapEvent |> Option.defaultValue OtherEvent
         | _ -> OtherEvent
 
     let private newSubscriptionId (prefix: string) =
@@ -140,13 +238,133 @@ module NostrService =
 
     /// Subscriptions that only fetch stored events. They are closed once every relay has
     /// answered, so Ndk neither keeps them open nor replays them to relays that connect later.
-    let private oneShotPrefixes = [ "metadata-"; "search-"; "profile-"; "fetch-" ]
+    let private oneShotPrefixes = [ "metadata-"; "search-"; "profile-"; "fetch-"; "lookup-"; "notes-" ]
 
     let isOneShot (subscriptionId: SubscriptionId) =
         oneShotPrefixes |> List.exists (fun (prefix: string) -> subscriptionId.StartsWith prefix)
 
     let isMetadataSubscription (subscriptionId: SubscriptionId) =
         subscriptionId.StartsWith "metadata-"
+
+    /// The notes of a thread subscription are for the thread only, not for the feed
+    let isThreadSubscription (subscriptionId: SubscriptionId) =
+        subscriptionId.StartsWith "thread-"
+
+    /// Subscribes to what a thread shows of a note, and keeps the subscription open so the
+    /// thread follows what arrives:
+    /// - the replies, reposts, reactions and zaps that name the note;
+    /// - the replies in the rest of its thread, which name the thread's root: those deeper in
+    ///   the note's branch do not always name the note;
+    /// - the note itself, so that each relay that has it sends it and is listed as one it came
+    ///   from (Ndk passes it on only once, but notes every relay that sends it);
+    /// - the note it replies to, unless it is loaded, to go up the thread.
+    /// `relays` are asked too: the ones a pasted nevent named.
+    let subscribeThread (ndk: NdkClient.NdkClient) (account: AuthorId option) (relays: string list) (note: EventId) (root: EventId option) (parent: EventId option) =
+        let interactions =
+            Filter.all
+            |> Filter.kinds [Kind.Text; Kind.Repost; Kind.Reaction; Kind.ZapReceipt]
+            |> Filter.events [note]
+        let threadReplies =
+            root
+            |> Option.filter (fun root -> root <> note)
+            |> Option.map (fun root -> Filter.all |> Filter.notes |> Filter.events [root])
+        let notes =
+            Filter.all |> Filter.ids (note :: Option.toList parent)
+        let subscriptionId = newSubscriptionId "thread"
+        NdkClient.subscribeOn account subscriptionId relays (interactions :: notes :: Option.toList threadReplies) ndk
+        subscriptionId
+
+    /// The subscription of a note's info page: the note is already shown, so what it brings is not
+    let isEventInfoSubscription (subscriptionId: SubscriptionId) =
+        subscriptionId.StartsWith "info-"
+
+    /// Asks the relays for a note, so that each relay that has it sends it and is listed as one it
+    /// came from. A note loaded from this computer has none until then: the feed asks only for
+    /// notes newer than the ones stored. Kept open until it is closed, like a thread's.
+    let subscribeSeenOn (ndk: NdkClient.NdkClient) (account: AuthorId option) (note: EventId) =
+        let subscriptionId = newSubscriptionId "info"
+        NdkClient.subscribe account subscriptionId [ Filter.all |> Filter.ids [note] ] ndk
+        subscriptionId
+
+    /// The subscription of an author's page. The page reads from Ndk what it shows, so of what
+    /// the subscription brings only the profile goes on to the app
+    let isAuthorPageSubscription (subscriptionId: SubscriptionId) =
+        subscriptionId.StartsWith "author-"
+
+    /// Asks the relays for an author's latest profile, follow list and relay list (NIP-65), for
+    /// their page. Kept open until the page closes, so that what changes shows up.
+    /// `relays` are asked too: the ones a pasted nprofile named.
+    let subscribeAuthorPage (ndk: NdkClient.NdkClient) (account: AuthorId option) (relays: string list) (author: AuthorId) =
+        let latest kind = Filter.all |> Filter.kinds [kind] |> Filter.authors [author] |> Filter.limit 1
+        let subscriptionId = newSubscriptionId "author"
+        NdkClient.subscribeOn account subscriptionId relays [ latest Kind.Metadata; latest Kind.Contacts; latest Kind.RelayList ] ndk
+        subscriptionId
+
+    /// The subscription of a list of notes: what it brings is for that list only
+    let isNoteListSubscription (subscriptionId: SubscriptionId) =
+        subscriptionId.StartsWith "notes-"
+
+    /// Whether a note is tagged with a hashtag, in a "t" tag, regardless of case
+    let hasHashtag (hashtag: string) (event: Event) =
+        event.Tags
+        |> List.exists (function
+            | Tag ("t", value :: _) -> String.Equals(value, hashtag, StringComparison.OrdinalIgnoreCase)
+            | _ -> false)
+
+    /// Asks the relays once for the newest notes of a list, or for those posted until a time,
+    /// `count` from each relay. `relays` are asked too, as for an author the ones they write to.
+    /// A hashtag is asked for as clients tag it (NIP-24: lowercase) and as it was written. A
+    /// relay's notes are asked of that relay alone.
+    let subscribeNoteList (ndk: NdkClient.NdkClient) (account: AuthorId option) (relays: string list) (source: NoteSource) (until: DateTime option) (count: int) =
+        let filter =
+            Filter.all
+            |> Filter.notes
+            |> fun filter ->
+                match source with
+                | ByAuthor author -> Filter.authors [ author ] filter
+                | WithHashtag hashtag -> Filter.tags [ Tag ("t", List.distinct [ hashtag.ToLowerInvariant(); hashtag ]) ] filter
+                | OnRelay _ -> filter
+            |> fun filter -> match until with Some until -> Filter.until until filter | None -> filter
+            |> Filter.limit count
+        let subscriptionId = newSubscriptionId "notes"
+        match source with
+        | OnRelay relay -> NdkClient.subscribeOnly account subscriptionId [ relay ] [ filter ] ndk
+        | ByAuthor _ | WithHashtag _ -> NdkClient.subscribeOn account subscriptionId relays [ filter ] ndk
+        subscriptionId
+
+    /// The subscription that looks for a note pasted in Search: what it brings is for Search only
+    let isLookupSubscription (subscriptionId: SubscriptionId) =
+        subscriptionId.StartsWith "lookup-"
+
+    /// Whether an event kind is addressable (NIP-01): told apart by its "d" tag, as well as by
+    /// its kind and author
+    let isAddressable (kind: Kind) = int kind >= 30000 && int kind < 40000
+
+    /// The filter of a note, by its id
+    let noteFilter (eventId: EventId) = Filter.all |> Filter.ids [ eventId ]
+
+    /// The filter of the event an naddr names: the latest of its kind by its author, with its
+    /// "d" tag when the kind is addressable
+    let addressFilter (kind: Kind) (author: AuthorId) (identifier: string) =
+        Filter.all
+        |> Filter.kinds [kind]
+        |> Filter.authors [author]
+        |> fun filter -> if isAddressable kind then Filter.tags [ Tag ("d", [identifier]) ] filter else filter
+        |> Filter.limit 1
+
+    /// Whether an event is the one an naddr names, in one of its versions
+    let isAt (kind: Kind) (author: AuthorId) (identifier: string) (event: Event) =
+        event.Kind = kind
+        && AuthorId.equals event.PubKey author
+        && (not (isAddressable kind)
+            || (event.Tags |> List.tryPick (function Tag ("d", value :: _) -> Some value | _ -> None) |> Option.defaultValue "") = identifier)
+
+    /// Asks for a note (or an naddr's event) once: on the relays the app reads, and on `relays`,
+    /// which Ndk connects for it. Closed once every relay has answered.
+    let subscribeLookup (ndk: NdkClient.NdkClient) (account: AuthorId option) (relays: string list) (filter: SubscriptionFilter) =
+        let subscriptionId = newSubscriptionId "lookup"
+        NdkClient.subscribeOn account subscriptionId relays [ filter ] ndk
+        subscriptionId
 
     /// Subscribe to metadata only (profiles + relay lists) for authors.
     /// Returns the subscription ID for EOSE tracking.
@@ -202,15 +420,6 @@ module NostrService =
             |> Filter.authors [author]
 
         NdkClient.subscribe account (newSubscriptionId "feed") [eventsFilter; mentionsFilter; metadataFilter] ndk
-
-    let searchUser (ndk: NdkClient.NdkClient) (account: AuthorId option) (author: AuthorId) =
-        let metadataFilter =
-            Filter.all
-            |> Filter.metadata
-            |> Filter.authors [author]
-            |> Filter.limit 1
-
-        NdkClient.subscribe account (newSubscriptionId "search") [metadataFilter] ndk
 
     let fetchProfiles (ndk: NdkClient.NdkClient) (account: AuthorId option) (authors: AuthorId list) =
         if not authors.IsEmpty then
@@ -283,27 +492,57 @@ module NostrService =
         |> Event.sign secret
 
     /// Fetch NIP-11 relay information document
-    let fetchRelayInfo (relayUrl: string) = async {
+    // One client for every picture, so their connections are reused
+    let private pictureClient = lazy (new HttpClient(Timeout = TimeSpan.FromSeconds 30.0))
+
+    /// The largest picture downloaded whole, for the image viewer
+    let maxPictureBytes = 50L * 1024L * 1024L
+
+    /// Downloads a picture at its full size, for the image viewer: the feed's are made smaller
+    let downloadPicture (url: string) = async {
         try
-            // Convert wss:// to https:// or ws:// to http://
-            let httpUrl =
-                relayUrl
-                    .Replace("wss://", "https://")
-                    .Replace("ws://", "http://")
-
-            use client = new HttpClient()
-            client.DefaultRequestHeaders.Add("Accept", "application/nostr+json")
-
-            let! response = client.GetAsync(httpUrl) |> Async.AwaitTask
-            if response.IsSuccessStatusCode then
-                let! content = response.Content.ReadAsStringAsync() |> Async.AwaitTask
-                match Decode.fromString RelayInfo.decode content with
-                | Ok info -> return Ok info
-                | Error e -> return Error $"Failed to parse relay info: {e}"
+            use! response =
+                pictureClient.Value.GetAsync(url, HttpCompletionOption.ResponseHeadersRead) |> Async.AwaitTask
+            let length = response.Content.Headers.ContentLength
+            if not response.IsSuccessStatusCode then
+                return Error $"the server answered {int response.StatusCode} {response.ReasonPhrase}"
+            elif length.HasValue && length.Value > maxPictureBytes then
+                return Error $"it is {length.Value / 1024L / 1024L} MB, more than the {maxPictureBytes / 1024L / 1024L} MB the app downloads"
             else
-                return Error $"HTTP {int response.StatusCode}: {response.ReasonPhrase}"
+                let! bytes = response.Content.ReadAsByteArrayAsync() |> Async.AwaitTask
+                return Ok bytes
         with ex ->
-            return Error $"Failed to fetch relay info: {ex.Message}"
+            return Error ex.Message
+    }
+
+    let private relayDocumentClient =
+        lazy (
+            let client = new HttpClient(Timeout = TimeSpan.FromSeconds 10.0)
+            client.DefaultRequestHeaders.Add("Accept", "application/nostr+json")
+            // Some relays (nostr.wine) refuse a request without one
+            client.DefaultRequestHeaders.Add("User-Agent", "Nostra/1.0")
+            client)
+
+    /// A relay's information document (NIP-11), and its JSON, indented. A relay answers with it
+    /// at its address over http, to a request that accepts application/nostr+json.
+    let fetchRelayDocument (relayUrl: string) = async {
+        match RelayInformation.documentUrl relayUrl with
+        | None -> return Error "its address is not a relay's (wss:// or ws://)"
+        | Some url ->
+            try
+                let! response = relayDocumentClient.Value.GetAsync url |> Async.AwaitTask
+                if response.IsSuccessStatusCode then
+                    let! json = response.Content.ReadAsStringAsync() |> Async.AwaitTask
+                    match RelayInformation.parse json with
+                    | Ok document ->
+                        let indented = Decode.fromString Decode.value json |> Result.map (Encode.toString 2) |> Result.defaultValue json
+                        return Ok (document, indented)
+                    | Error _ -> return Error "it answered with something that is not a relay information document"
+                else
+                    return Error $"it answered {int response.StatusCode} {response.ReasonPhrase}"
+            with
+            | :? Threading.Tasks.TaskCanceledException -> return Error "it did not answer in time"
+            | ex -> return Error (ex.GetBaseException().Message)
     }
 
     /// Check if a string looks like a NIP-05 identifier (contains @)
@@ -369,7 +608,10 @@ module NostrService =
         AuthorName: string
         AuthorHandle: string
         Content: string
-        ProfileImage: string option
+        /// When it was posted, as X writes it ("October 26, 2022")
+        Date: string option
+        /// A picture of the post's first photo or video
+        Media: string option
     }
 
     type PreviewResult =
@@ -391,54 +633,112 @@ module NostrService =
             if m.Success then Some (System.Net.WebUtility.HtmlDecode(m.Groups.[1].Value))
             else None)
 
-    let private isTwitterUrl (url: string) =
-        url.Contains("twitter.com") || url.Contains("x.com")
+    /// The id of the post a link to X points to: x.com/<user>/status/<id>, x.com/i/status/<id> or
+    /// x.com/i/web/status/<id>, on x.com, twitter.com or their www. and mobile. hosts.
+    let tweetId (url: string) =
+        match Uri.TryCreate(url, UriKind.Absolute) with
+        | true, uri ->
+            let host = uri.Host.ToLowerInvariant()
+            let onX =
+                [ "x.com"; "twitter.com" ]
+                |> List.exists (fun domain -> host = domain || host = "www." + domain || host = "mobile." + domain)
+            let path = Text.RegularExpressions.Regex.Match(uri.AbsolutePath, @"^/(?:i/web|\w+)/status/(\d+)/?")
+            if onX && path.Success then Some path.Groups[1].Value else None
+        | _ -> None
 
-    /// Fetch URL preview data (og:image, og:title, og:description, og:site_name)
+    /// What X's embed code of a post says: the post's text, when it was posted, and whether it
+    /// has a photo or a video (a pic.x.com link, which the text then leaves out).
+    /// The code is a blockquote: <p>text with <a>links</a> and <br></p>&mdash; Name (@handle) <a>date</a>
+    let readTweetEmbed (html: string) =
+        let regex (pattern: string) = Text.RegularExpressions.Regex(pattern, Text.RegularExpressions.RegexOptions.Singleline)
+        let paragraph = (regex @"<p[^>]*>(.*?)</p>").Match html
+        let isMedia (label: string) = label.StartsWith "pic.twitter.com/" || label.StartsWith "pic.x.com/"
+        let links = (regex @"<a[^>]*>(.*?)</a>").Matches paragraph.Groups[1].Value |> Seq.map (fun m -> m.Groups[1].Value)
+        let text =
+            (regex @"<a[^>]*>(.*?)</a>").Replace(paragraph.Groups[1].Value, fun m -> if isMedia m.Groups[1].Value then "" else m.Groups[1].Value)
+            |> fun text -> (regex @"<br\s*/?>").Replace(text, "\n")
+            |> fun text -> (regex @"<[^>]+>").Replace(text, "")
+            |> Net.WebUtility.HtmlDecode
+            |> _.Trim()
+        let date = (regex @"<a[^>]*>([^<]*)</a>\s*</blockquote>").Match html
+        {| Text = text
+           Date = if date.Success then Some (Net.WebUtility.HtmlDecode date.Groups[1].Value) else None
+           HasMedia = links |> Seq.exists isMedia |}
+
+    /// A post on X, read with X's oEmbed API (publish.x.com/oembed): the page of a post has its
+    /// text only for the crawlers X knows. Its picture is X's media preview, which a post without
+    /// photo or video does not have.
+    let private fetchTweetPreview (client: HttpClient) (id: string) = async {
+        // The post's own address: the link's query (?s=..&t=..) can tell who shared it
+        let post = $"https://x.com/i/status/{id}"
+        let! response = client.GetAsync($"https://publish.x.com/oembed?url={Uri.EscapeDataString post}&omit_script=true&dnt=true") |> Async.AwaitTask
+        let! json = response.Content.ReadAsStringAsync() |> Async.AwaitTask
+        let decoder =
+            Decode.object (fun get ->
+                get.Required.Field "author_name" Decode.string,
+                get.Optional.Field "author_url" Decode.string,
+                get.Required.Field "html" Decode.string)
+        match response.IsSuccessStatusCode, Decode.fromString decoder json with
+        | true, Ok (name, authorUrl, html) ->
+            let embed = readTweetEmbed html
+            let! media = async {
+                if embed.HasMedia then
+                    let picture = $"https://jf.x.com/images/media-preview/{id}"
+                    use request = new HttpRequestMessage(HttpMethod.Head, picture)
+                    let! answer = client.SendAsync request |> Async.AwaitTask
+                    return if answer.IsSuccessStatusCode then Some picture else None
+                else
+                    return None
+            }
+            let handle =
+                authorUrl
+                |> Option.map (fun url -> url.TrimEnd('/').Split('/') |> Array.last)
+                |> Option.filter (fun handle -> handle <> "")
+            return TweetPreview {
+                AuthorName = name
+                AuthorHandle = handle |> Option.map (fun handle -> "@" + handle) |> Option.defaultValue ""
+                Content = embed.Text
+                Date = embed.Date
+                Media = media
+            }
+        | _ ->
+            // Deleted, protected or never there
+            return NoPreview
+    }
+
+    /// A web page, read from its meta tags (og:image, og:title, og:description, og:site_name)
+    let private fetchPagePreview (client: HttpClient) (url: string) = async {
+        let! response = client.GetAsync(url) |> Async.AwaitTask
+        if response.IsSuccessStatusCode then
+            let! html = response.Content.ReadAsStringAsync() |> Async.AwaitTask
+            let image = extractMetaContent html "og:image"
+            let title = extractMetaContent html "og:title"
+            let description = extractMetaContent html "og:description"
+            let siteName = extractMetaContent html "og:site_name"
+
+            if image.IsSome || title.IsSome then
+                return WebPreview {
+                    Image = image
+                    Title = title
+                    Description = description
+                    SiteName = siteName
+                }
+            else
+                return NoPreview
+        else
+            return NoPreview
+    }
+
+    /// Fetch the preview of a link: a post on X, or any other web page
     let fetchUrlPreview (url: string) = async {
         try
             use client = new HttpClient()
             client.Timeout <- TimeSpan.FromSeconds(10.0)
             client.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (compatible; Nostra/1.0)")
 
-            let! response = client.GetAsync(url) |> Async.AwaitTask
-            if response.IsSuccessStatusCode then
-                let! html = response.Content.ReadAsStringAsync() |> Async.AwaitTask
-
-                if isTwitterUrl url then
-                    // Try to extract tweet info from meta tags
-                    let authorName = extractMetaContent html "og:title" |> Option.defaultValue "Tweet"
-                    let content = extractMetaContent html "og:description" |> Option.defaultValue ""
-                    let profileImage = extractMetaContent html "og:image"
-
-                    // Try to extract handle from URL
-                    let handleRegex = System.Text.RegularExpressions.Regex(@"(?:twitter\.com|x\.com)/([^/]+)")
-                    let handleMatch = handleRegex.Match(url)
-                    let handle = if handleMatch.Success then $"@{handleMatch.Groups.[1].Value}" else "@unknown"
-
-                    return TweetPreview {
-                        AuthorName = authorName
-                        AuthorHandle = handle
-                        Content = content
-                        ProfileImage = profileImage
-                    }
-                else
-                    let image = extractMetaContent html "og:image"
-                    let title = extractMetaContent html "og:title"
-                    let description = extractMetaContent html "og:description"
-                    let siteName = extractMetaContent html "og:site_name"
-
-                    if image.IsSome || title.IsSome then
-                        return WebPreview {
-                            Image = image
-                            Title = title
-                            Description = description
-                            SiteName = siteName
-                        }
-                    else
-                        return NoPreview
-            else
-                return NoPreview
+            match tweetId url with
+            | Some id -> return! fetchTweetPreview client id
+            | None -> return! fetchPagePreview client url
         with _ ->
             return NoPreview
     }

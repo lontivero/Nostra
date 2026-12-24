@@ -29,6 +29,14 @@ type DomainStore = {
     /// Relay lists per user
     RelayLists: Map<byte[], string list>
 
+    /// The information documents (NIP-11) of the relays shown, by their address as
+    /// `RelayInformation.normalizeUrl` writes it
+    RelayDocuments: Map<string, Nostra.Desktop.RelayDocument>
+
+    /// What each relay told the app, or what went wrong with it, the latest first, by
+    /// `RelayInformation.normalizeUrl`. Since the app started: it is not saved.
+    RelayLogs: Map<string, Nostra.Desktop.RelayLogEntry list>
+
     /// The current user's author ID
     CurrentUser: AuthorId option
 
@@ -44,12 +52,32 @@ module DomainStore =
         NoteCache = Map.empty
         Contacts = Map.empty
         RelayLists = Map.empty
+        RelayDocuments = Map.empty
+        RelayLogs = Map.empty
         CurrentUser = None
         Bookmarks = Set.empty
     }
 
     let private authorToBytes (author: AuthorId) = AuthorId.toBytes author
     let private eventToBytes (event: EventId) = EventId.toBytes event
+
+    // Relay documents (NIP-11)
+
+    let relayDocument (relay: string) (store: DomainStore) : Nostra.Desktop.RelayDocument option =
+        store.RelayDocuments |> Map.tryFind (RelayInformation.normalizeUrl relay)
+
+    let setRelayDocument (relay: string) (document: Nostra.Desktop.RelayDocument) (store: DomainStore) : DomainStore =
+        { store with RelayDocuments = store.RelayDocuments |> Map.add (RelayInformation.normalizeUrl relay) document }
+
+    /// What a relay told the app, or what went wrong with it, the latest first
+    let relayLog (relay: string) (store: DomainStore) : Nostra.Desktop.RelayLogEntry list =
+        store.RelayLogs |> Map.tryFind (RelayInformation.normalizeUrl relay) |> Option.defaultValue []
+
+    /// Adds to a relay's log, which keeps its latest `RelayLog.size` entries
+    let logRelay (relay: string) (entry: Nostra.Desktop.RelayLogEntry) (store: DomainStore) : DomainStore =
+        let key = RelayInformation.normalizeUrl relay
+        let entries = (entry :: relayLog relay store) |> List.sortByDescending _.At |> List.truncate Nostra.Desktop.RelayLog.size
+        { store with RelayLogs = store.RelayLogs |> Map.add key entries }
 
     // Profile operations
 

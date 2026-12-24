@@ -12,12 +12,22 @@ open Styles
 
 module Navigation =
 
+    /// An account whose feed is shown without being added, from its author's page. While it
+    /// is shown it is the current account, read only, but it is not listed or saved.
+    type Visit = {
+        Account: Account
+        /// The account shown before, which the app goes back to
+        ReturnTo: AuthorId option
+    }
+
     type Model = {
         CurrentPage: AppPage
         // In the order they were added
         Accounts: Account list
-        // The public key of the account the app shows, one of Accounts
+        // The public key of the account the app shows: one of Accounts, or the one visited
         CurrentAccount: AuthorId option
+        // The account visited, when the app shows it: CurrentAccount is its key
+        Visit: Visit option
         ShowAccountSwitcher: bool
         // The key typed to add an account. It is cleared as soon as it is submitted, since it
         // may be an nsec.
@@ -28,56 +38,121 @@ module Navigation =
     type Msg =
         | NavigateTo of AppPage
         | ToggleAccountSwitcher
+        | OpenAccountSwitcher
         | SwitchAccount of AuthorId
         | CloseAccountSwitcher
         | UpdateNewAccountInput of string
         | AddAccount
+        // Shows an author's feed without adding their account
+        | VisitAccount of AuthorId
+        // Goes back to the account shown before the visit
+        | EndVisit
 
     type ExternalMsg =
         | NoOp
         | PageChanged of AppPage
-        // The app shows another account
-        | AccountSwitched of previous: AuthorId option * current: AuthorId
+        // The app shows another account, or none
+        | AccountSwitched of previous: AuthorId option * current: AuthorId option
 
     let init () = {
         CurrentPage = HomePage
         Accounts = []
         CurrentAccount = None
+        Visit = None
         ShowAccountSwitcher = false
         NewAccountInput = ""
         NewAccountError = None
     }
 
-    /// The account the app shows
+    /// The saved accounts, showing the one shown last. Without accounts, the switcher is open to add one.
+    let withSavedAccounts (saved: AccountStore.Saved) (model: Model) =
+        { model with
+            Accounts = saved.Accounts
+            CurrentAccount = saved.Current
+            ShowAccountSwitcher = saved.Accounts.IsEmpty }
+
+    /// What is saved of the accounts. During a visit, the account shown last is the one visited from.
+    let savedAccounts (model: Model) : AccountStore.Saved =
+        { Accounts = model.Accounts
+          Current =
+            match model.Visit with
+            | Some visit -> visit.ReturnTo
+            | None -> model.CurrentAccount }
+
+    /// The account the app shows: one of the accounts, or the one visited
     let currentAccount (model: Model) =
-        model.CurrentAccount
-        |> Option.bind (fun key -> model.Accounts |> List.tryFind (fun account -> AuthorId.equals account.PublicKey key))
+        match model.Visit with
+        | Some visit -> Some visit.Account
+        | None ->
+            model.CurrentAccount
+            |> Option.bind (fun key -> model.Accounts |> List.tryFind (fun account -> AuthorId.equals account.PublicKey key))
 
     let isCurrentAccount (key: AuthorId) (model: Model) =
         model.CurrentAccount |> Option.exists (AuthorId.equals key)
 
-    /// Changes the account with that public key, if there is one
+    /// The account shown before the visit, if one is visited
+    let returnAccount (model: Model) =
+        model.Visit
+        |> Option.bind _.ReturnTo
+        |> Option.bind (fun key -> model.Accounts |> List.tryFind (fun account -> AuthorId.equals account.PublicKey key))
+
+    /// Changes the account with that public key, if there is one: one of the accounts, or the one visited
     let updateAccount (key: AuthorId) (change: Account -> Account) (model: Model) =
         { model with
             Accounts =
                 model.Accounts
-                |> List.map (fun account -> if AuthorId.equals account.PublicKey key then change account else account) }
+                |> List.map (fun account -> if AuthorId.equals account.PublicKey key then change account else account)
+            Visit =
+                model.Visit
+                |> Option.map (fun visit ->
+                    if AuthorId.equals visit.Account.PublicKey key then { visit with Account = change visit.Account } else visit) }
 
     /// Adds an account. An account that is already there is kept, and gets the secret key it lacked.
+    /// The account visited stays shown, as an account now: what the visit learned of it is kept.
     let addAccount (account: Account) (model: Model) =
-        if model.Accounts |> List.exists (fun known -> AuthorId.equals known.PublicKey account.PublicKey) then
+        match model.Visit with
+        | Some visit when AuthorId.equals visit.Account.PublicKey account.PublicKey ->
+            { model with
+                Accounts = model.Accounts @ [ { visit.Account with SecretKey = account.SecretKey } ]
+                Visit = None }
+        | _ when model.Accounts |> List.exists (fun known -> AuthorId.equals known.PublicKey account.PublicKey) ->
             model
             |> updateAccount account.PublicKey (fun known ->
                 { known with SecretKey = known.SecretKey |> Option.orElse account.SecretKey })
-        else
+        | _ ->
             { model with Accounts = model.Accounts @ [ account ] }
 
-    /// Shows the account with that public key. Showing the account already shown changes nothing.
+    /// Shows the account with that public key, ending a visit. Showing the account already shown changes nothing.
     let showAccount (key: AuthorId) (model: Model) =
         if isCurrentAccount key model then
             model, NoOp
         else
-            { model with CurrentAccount = Some key }, AccountSwitched (model.CurrentAccount, key)
+            { model with CurrentAccount = Some key; Visit = None }, AccountSwitched (model.CurrentAccount, Some key)
+
+    /// Shows an author's feed without adding their account. One of the accounts is shown as
+    /// itself, and a visit during a visit still goes back to the account shown before the first.
+    let visitAccount (key: AuthorId) (model: Model) =
+        if isCurrentAccount key model then
+            model, NoOp
+        elif model.Accounts |> List.exists (fun account -> AuthorId.equals account.PublicKey key) then
+            showAccount key model
+        else
+            let returnTo =
+                match model.Visit with
+                | Some visit -> visit.ReturnTo
+                | None -> model.CurrentAccount
+            { model with
+                CurrentAccount = Some key
+                Visit = Some { Account = Account.create key None; ReturnTo = returnTo } },
+            AccountSwitched (model.CurrentAccount, Some key)
+
+    /// Goes back to the account shown before the visit
+    let endVisit (model: Model) =
+        match model.Visit with
+        | Some visit ->
+            { model with CurrentAccount = visit.ReturnTo; Visit = None },
+            AccountSwitched (model.CurrentAccount, visit.ReturnTo)
+        | None -> model, NoOp
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
@@ -88,6 +163,8 @@ module Navigation =
                 ShowAccountSwitcher = not model.ShowAccountSwitcher
                 NewAccountInput = ""
                 NewAccountError = None }, NoOp
+        | OpenAccountSwitcher ->
+            { model with ShowAccountSwitcher = true }, NoOp
         | SwitchAccount key ->
             showAccount key { model with ShowAccountSwitcher = false }
         | CloseAccountSwitcher ->
@@ -102,6 +179,10 @@ module Navigation =
                 |> showAccount publicKey
             | Error reason ->
                 { model with NewAccountInput = ""; NewAccountError = Some reason }, NoOp
+        | VisitAccount key ->
+            visitAccount key { model with ShowAccountSwitcher = false }
+        | EndVisit ->
+            endVisit model
 
     let private menuItem (currentPage: AppPage) (page: AppPage) (icon: string) (label: string) dispatch =
         let isSelected = currentPage = page
@@ -295,8 +376,11 @@ module Navigation =
                                     ]
                                     TextBlock.create [
                                         TextBlock.text (
-                                            let npub = Shareable.encodeNpub account.PublicKey
-                                            $"{npub.[0..12]}..."
+                                            if model.Visit.IsSome then
+                                                "Visiting, read only"
+                                            else
+                                                let npub = Shareable.encodeNpub account.PublicKey
+                                                $"{npub.[0..12]}..."
                                         )
                                         TextBlock.fontSize FontSizes.small
                                         TextBlock.foreground Colors.mutedText
@@ -322,6 +406,49 @@ module Navigation =
                     ]
                 )
             ]
+
+    /// Above every page during a visit: whose feed is shown, and the way back to the account
+    /// shown before. None when no account is visited.
+    let visitBar (model: Model) dispatch : IView option =
+        model.Visit
+        |> Option.map (fun visit ->
+            let back =
+                match visit.ReturnTo, returnAccount model with
+                | _, Some account -> $"Back to {account.Name}"
+                | Some _, None -> "Back to your account"
+                | None, None -> "Close"
+            Border.create [
+                Border.background Colors.selectedBackground
+                Border.borderBrush Colors.borderColor
+                Border.borderThickness (Thickness(0.0, 0.0, 0.0, 1.0))
+                Border.padding (Thickness(16.0, 8.0))
+                Border.child (
+                    DockPanel.create [
+                        DockPanel.children [
+                            Button.create (Attrs.primaryButton @ [
+                                Button.dock Dock.Right
+                                Button.verticalAlignment VerticalAlignment.Center
+                                Button.padding (Thickness(14.0, 6.0))
+                                Button.content back
+                                Button.onClick (fun _ -> dispatch EndVisit)
+                            ])
+                            StackPanel.create [
+                                StackPanel.verticalAlignment VerticalAlignment.Center
+                                StackPanel.margin (Thickness(0.0, 0.0, 12.0, 0.0))
+                                StackPanel.children [
+                                    TextBlock.create (Attrs.ellipsisText @ [
+                                        TextBlock.fontWeight FontWeight.SemiBold
+                                        TextBlock.text $"Viewing {visit.Account.Name}'s feed"
+                                    ])
+                                    TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [
+                                        TextBlock.text "The notes of the accounts they follow, as if their account were added: read only, and not added to your accounts."
+                                    ])
+                                ]
+                            ]
+                        ]
+                    ])
+            ]
+            :> IView)
 
     let view (model: Model) (stats: ConnectionStats) dispatch =
         DockPanel.create [

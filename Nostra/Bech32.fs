@@ -119,6 +119,9 @@ type ShareableEntity =
      | NProfile of AuthorId * RelayT list
      | NEvent of EventId * RelayT list * AuthorId option * Kind option
      | NRelay of RelayT
+     /// An addressable or replaceable event (NIP-19 naddr): its kind, author and "d" tag (empty
+     /// for a replaceable event), and relays where it may be found
+     | NAddr of kind: Kind * author: AuthorId * identifier: string * relays: RelayT list
 
 [<RequireQualifiedAccess>]
 [<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
@@ -178,6 +181,20 @@ module Shareable =
             |> List.ofArray
             |> fun encodedRelay -> 0uy :: byte (encodedRelay.Length) :: encodedRelay
             |> Bech32.encode "nrelay"
+        | NAddr (kind, author, identifier, relays) ->
+            let encodedIdentifier =
+                let bytes = Encoding.UTF8.GetBytes identifier |> Array.toList
+                0uy :: byte bytes.Length :: bytes
+            let encodedRelays =
+                relays
+                |> List.map (Encoding.ASCII.GetBytes >> Array.toList)
+                |> List.collect (fun encodedRelay -> 1uy :: byte (encodedRelay.Length) :: encodedRelay)
+            [ encodedIdentifier
+              encodedRelays
+              2uy :: 32uy :: List.ofArray (AuthorId.toBytes author)
+              3uy :: 4uy :: List.ofArray (Utils.toBE (int kind)) ]
+            |> List.concat
+            |> Bech32.encode "naddr"
 
     let parseTLV (bytes : byte[]) =
         let rec parse = function
@@ -188,7 +205,7 @@ module Shareable =
         [0uy..3uy]
         |> List.map (fun typ0 -> elemByType |> List.filter (fun (typ1, _) -> typ0 = typ1) |> List.map snd)
 
-    let decode str =
+    let private decodeOrThrow str =
         Bech32.decode str
         |> Option.bind (fun (hrp, byteArray) ->
             match hrp with
@@ -234,8 +251,27 @@ module Shareable =
                 | [[relayUrl]; _; _; _]  ->
                     Some (NRelay(Encoding.ASCII.GetString (List.toArray relayUrl)))
                 | _ -> None
+            | "naddr" ->
+                match parseTLV byteArray with
+                | [identifiers; relays; [author]; [kind]] when kind.Length = 4 ->
+                    ECXOnlyPubKey.TryCreate (author |> List.toArray)
+                    |> Option.ofTuple
+                    |> Option.map (fun author ->
+                        NAddr(
+                            kind |> List.toArray |> Utils.fromBE |> LanguagePrimitives.EnumOfValue,
+                            AuthorId author,
+                            identifiers |> List.tryHead |> Option.map (List.toArray >> Encoding.UTF8.GetString) |> Option.defaultValue "",
+                            relays |> List.map (List.toArray >> Encoding.ASCII.GetString)))
+                | _ -> None
             | _ -> None
             )
+
+    /// The entity a NIP-19 string encodes. None when it is not one, also when it is malformed.
+    let decode (str: string) =
+        try
+            decodeOrThrow str
+        with _ ->
+            None
 
     [<CompiledName("ToNPub")>]
     let encodeNpub author =
@@ -314,3 +350,12 @@ module Shareable =
 
     [<CompiledName("FromNRelay")>]
     let _decodeNrelay = decodeNrelay >> Option.get
+    [<CompiledName("ToNAddr")>]
+    let encodeNaddr address =
+        encode (NAddr address)
+
+    let decodeNaddr str =
+        decode str
+        |> Option.bind (function
+            | NAddr (kind, author, identifier, relays) -> Some (kind, author, identifier, relays)
+            | _ ->  None)

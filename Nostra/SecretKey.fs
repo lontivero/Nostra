@@ -31,3 +31,13 @@ module SecretKey =
     let getPubKey (SecretKey secret) = secret.CreateXOnlyPubKey() |> AuthorId
 
     let sign content (SecretKey secret) = secret.SignBIP340 content
+
+    [<CompiledName("ToByteArray")>]
+    let toBytes (SecretKey secret) =
+        let bytes = Array.zeroCreate 32
+        secret.WriteToSpan (Span bytes)
+        bytes
+
+    [<CompiledName("ToHex")>]
+    let toHex secret =
+        toBytes secret |> Utils.toHex

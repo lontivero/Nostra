@@ -1,14 +1,15 @@
 # Multi-account: gap analysis
 
 Written 2026-12-22, against commit 029a42b (branch `desktop-on-ndk`), and updated the same day
-when adding and switching accounts was done. Line numbers are left out: they change too often.
+when adding and switching accounts was done, and on 2026-12-23 when accounts were saved. Line
+numbers are left out: they change too often.
 
 **Goal:** Nostra.Desktop must be a multi-account Nostr client. The user can create more than one
 account and switch between them, and a switch updates everything: feed, account, settings, etc.
 
-**Verdict:** usable within a session. Accounts can be added from an nsec, an npub or a hex public
-key, and switching rebuilds what the app shows for the new account. Accounts are not saved yet,
-and a few pieces of state still need one source per account (see below).
+**Verdict:** usable. Accounts can be added from an nsec, an npub or a hex public key, switching
+rebuilds what the app shows for the new account, and the accounts and the one shown last are
+saved. A few pieces of state still need one source per account (see below).
 
 ## What works
 
@@ -37,15 +38,22 @@ and a few pieces of state still need one source per account (see below).
 - `NdkClient` remembers the account each subscription was made for. Notes from the subscriptions
   of an account no longer shown are dropped: relays keep answering closed subscriptions for a while.
 - Contact lists and relay lists are only applied when they belong to the current account.
+- The accounts are saved whenever they change (`App.saveAccounts`), and loaded at startup. The
+  accounts not shown are named after the profiles Ndk stored.
+- Settings > Account shows the current account's npub, nprofile and nsec, each as bech32, hex
+  and a QR code, with copy buttons.
 
 ## Gaps
 
-### 1. Accounts aren't kept
+### 1. Accounts are saved, but not protected
 
-- Accounts aren't saved, so every launch starts with the npub hardcoded in `InitializeAccount`.
-  Secret keys live only in memory, by design. Saving the public keys is easy; for secret keys we
-  need to decide: store them (OS keychain or encrypted file), or have the user enter each one
-  again every session.
+- Done: the accounts are saved in `accounts.json` (`Infrastructure/AccountStore.fs`) with the
+  account shown last, which is shown again at the next launch. A first launch shows no feed until
+  an account is added.
+- Secret keys are saved as nsec without encryption, in a file only the user can read. The user
+  chose this for now; encrypting them with a password (NIP-49 ncryptsec: scrypt and
+  XChaCha20-Poly1305) was considered and put off. .NET has ChaCha20-Poly1305 but neither scrypt
+  nor XChaCha20, so it needs a package or an implementation checked against the NIP's test vector.
 - Accounts can't be removed, and a new key can't be generated.
 - A hex string is always read as a public key: a hex secret key is not accepted.
 
@@ -97,6 +105,6 @@ list changes. `FetchContactProfiles` takes the account and uses that account's c
 
 Suggested order:
 
-1. Save the accounts (public keys at least), and decide about secret keys.
+1. Removing accounts and generating keys; encrypting saved secret keys (NIP-49) when wanted.
 2. One source for follow state, and publishing follows (3 and 6).
 3. Keeping sessions, if switching back should keep the feed as it was.

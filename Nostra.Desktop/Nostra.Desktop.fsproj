@@ -17,6 +17,7 @@
 
         <!-- Infrastructure layer - persistence, services, state -->
         <Compile Include="Infrastructure\Types.fs" />
+        <Compile Include="Infrastructure\AccountStore.fs" />
         <Compile Include="Infrastructure\DomainStore.fs" />
         <Compile Include="Infrastructure\NdkClient.fs" />
         <Compile Include="Infrastructure\NostrService.fs" />
@@ -28,6 +29,11 @@
         <Compile Include="Views\Connection.fs" />
         <Compile Include="Views\VirtualList.fs" />
         <Compile Include="Views\Feed.fs" />
+        <Compile Include="Views\Thread.fs" />
+        <Compile Include="Views\Author.fs" />
+        <Compile Include="Views\RelayPage.fs" />
+        <Compile Include="Views\NoteList.fs" />
+        <Compile Include="Views\ImageViewer.fs" />
         <Compile Include="Views\Navigation.fs" />
         <Compile Include="Views\Relays.fs" />
         <Compile Include="Views\Settings.fs" />
@@ -54,6 +60,7 @@
         <PackageReference Include="Avalonia.Themes.Fluent" />
         <PackageReference Include="Avalonia.FuncUI" />
         <PackageReference Include="Avalonia.FuncUI.Elmish" />
+        <PackageReference Include="QRCoder" />
         <PackageReference Include="FSharp.Core" />
     </ItemGroup>
 
