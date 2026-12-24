@@ -107,6 +107,8 @@ module Content =
                  | NProfile(AuthorId authorId, relays) -> Tag("p", (Utils.toHex (authorId.ToBytes()))::relays)
                  | NEvent(EventId eventId, relays, _, _) -> Tag("e", (Utils.toHex eventId)::relays)
                  | NRelay relay -> Tag.relayTag [relay]
+                 | NAddr (kind, author, identifier, relays) ->
+                     Tag("a", $"{int kind}:{AuthorId.toHex author}:{identifier}" :: List.truncate 1 relays)
                  | NSec _ -> failwith "Are you crazy!?" )
           | "reference", reference ->
               Some (Tag("r", [reference]))

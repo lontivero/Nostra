@@ -1,0 +1,218 @@
+namespace Nostra.Desktop
+
+open System
+open Avalonia
+open Avalonia.Controls
+open Avalonia.Controls.Primitives
+open Avalonia.FuncUI
+open Avalonia.FuncUI.DSL
+open Avalonia.FuncUI.Types
+open Avalonia.Layout
+open Nostra
+open Nostra.Desktop.Store
+open Styles
+
+/// A list of notes shown in place of the feed, newest first: the notes an author posted, the
+/// notes tagged with a hashtag, or the notes a relay has. They are asked for a page at a time: the
+/// newest first, then older ones on request.
+module NoteList =
+
+    /// How many notes each relay is asked for at a time
+    let pageSize = 30
+
+    type Model = {
+        Source: NoteSource
+        /// Every note received, newest first, those not shown yet included (see `shown`)
+        Notes: FeedEvent list
+        /// The relays are being asked for notes
+        Loading: bool
+        /// The relays were asked for notes until this time, or for the newest
+        AskedUntil: DateTime option
+        /// The last time the relays were asked, none had a page of notes to give: there are no
+        /// older notes than those shown
+        NoOlder: bool
+    }
+
+    type Msg =
+        | Back
+        /// Notes of the list, from Ndk's store or from the relays
+        | NotesFound of NoteSource * FeedEvent list
+        /// Every relay asked answered, or some took too long
+        | LoadEnded of NoteSource
+        | LoadOlder
+
+    type ExternalMsg =
+        | NoOp
+        | Close
+        /// The notes are wanted: the newest, or those posted until a time
+        | Load of NoteSource * until: DateTime option
+
+    let isShowing (source: NoteSource) (model: Model) = NoteSource.same source model.Source
+
+    /// The list of these notes, which asks for the newest
+    let init (source: NoteSource) =
+        { Source = source; Notes = []; Loading = true; AskedUntil = None; NoOlder = false }
+
+    let private askedFor (model: Model) (note: FeedEvent) =
+        model.AskedUntil |> Option.forall (fun until -> note.CreatedAt <= until)
+
+    /// The notes shown: those down to where nothing can be missing. Each relay gives its newest
+    /// `pageSize` notes until the time asked. One that gave that many may have older notes, but
+    /// none newer than the `pageSize`th newest note received until that time: its own notes are
+    /// all that new or newer. Older notes wait until the relays are asked until then: shown,
+    /// they would hide the notes of busier relays from the next load.
+    let shown (model: Model) =
+        match model.Notes |> List.filter (askedFor model) |> List.tryItem (pageSize - 1) with
+        | Some last -> model.Notes |> List.takeWhile (fun note -> note.CreatedAt >= last.CreatedAt)
+        | None -> model.Notes
+
+    /// The time of the oldest note shown: older notes are asked for until then
+    let oldest (model: Model) = shown model |> List.tryLast |> Option.map _.CreatedAt
+
+    // An author's list takes only their notes. Relays find a hashtag's notes by their tags,
+    // which a FeedEvent does not keep. A relay's notes are asked of it alone.
+    let private belongs (source: NoteSource) (note: FeedEvent) =
+        match source with
+        | ByAuthor author -> AuthorId.equals note.Author author
+        | WithHashtag _ | OnRelay _ -> true
+
+    let update (msg: Msg) (model: Model) : Model * ExternalMsg =
+        match msg with
+        | Back -> model, Close
+        | NotesFound (source, notes) when isShowing source model ->
+            let known = model.Notes |> List.map (fun note -> EventId.toBytes note.Id) |> Set.ofList
+            let added =
+                notes
+                |> List.filter (fun note -> belongs model.Source note && not (known.Contains (EventId.toBytes note.Id)))
+                |> List.distinctBy (fun note -> EventId.toHex note.Id)
+            if added.IsEmpty then model, NoOp
+            else { model with Notes = model.Notes @ added |> List.sortByDescending _.CreatedAt }, NoOp
+        | LoadEnded source when isShowing source model ->
+            // Fewer notes than a page until the time asked: no relay had a page to give
+            let received = model.Notes |> List.filter (askedFor model) |> List.length
+            { model with Loading = false; NoOlder = received < pageSize }, NoOp
+        | NotesFound _
+        | LoadEnded _ -> model, NoOp
+        | LoadOlder when model.Loading -> model, NoOp
+        | LoadOlder ->
+            let until = oldest model
+            { model with Loading = true; AskedUntil = until }, Load (model.Source, until)
+
+    // ---- View ----
+
+    /// What the list ends with
+    type private Footer =
+        | Loading
+        | MoreButton
+        | NoOlderNotes
+        | NoNotes
+
+    type private Row =
+        | NoteRow of Feed.FeedRow
+        | FooterRow of Footer
+
+    let private keyOf = function
+        | NoteRow card -> card.Key
+        | FooterRow _ -> "footer"
+
+    let private sameRow (a: Row) (b: Row) =
+        match a, b with
+        | NoteRow x, NoteRow y -> Feed.sameRow x y
+        | FooterRow x, FooterRow y -> x = y
+        | _ -> false
+
+    let private rows (store: DomainStore) (feed: Feed.Model) (model: Model) =
+        // The cached copy has the author's name and every relay it came from
+        let cached (note: FeedEvent) = feed.EventCache |> Map.tryFind (EventId.toBytes note.Id) |> Option.defaultValue note
+        let notes = shown model
+        [ for note in notes do
+              NoteRow (Feed.feedRow store feed (cached note))
+          FooterRow (
+              match model.Loading, notes, model.NoOlder with
+              | true, _, _ -> Loading
+              | false, [], _ -> NoNotes
+              | false, _, true -> NoOlderNotes
+              | false, _, false -> MoreButton) ]
+
+    let private notice (text: string) : IView =
+        TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [
+            TextBlock.margin (Thickness(4.0, 12.0))
+            TextBlock.text text
+        ])
+
+    let private footerView (source: NoteSource) dispatch (footer: Footer) : IView =
+        match footer, source with
+        | Loading, ByAuthor _ -> notice "Asking the relays they write to, and those the app reads, for their notes..."
+        | Loading, WithHashtag tag -> notice $"Asking the relays the app reads for notes tagged #{tag}..."
+        | NoNotes, ByAuthor _ -> notice "No note of theirs was found on the relays they write to, nor on those the app reads."
+        | NoNotes, WithHashtag tag ->
+            notice $"None of the relays the app reads has a note tagged #{tag}. Relays find hashtags by the note's tags: a note that only writes it in its text is not found."
+        | Loading, OnRelay relay -> notice $"Asking {Common.relayHost relay} for its notes..."
+        | NoNotes, OnRelay relay -> notice $"{Common.relayHost relay} gave no notes: it has none, it keeps them from those who have not logged in, or it could not be reached."
+        | NoOlderNotes, _ -> notice "No older notes were found."
+        | MoreButton, _ ->
+            Button.create (Attrs.secondaryButton @ [
+                Button.margin (Thickness(0.0, 12.0))
+                Button.horizontalAlignment HorizontalAlignment.Center
+                Button.content "Load older notes"
+                Button.onClick (fun _ -> dispatch LoadOlder)
+            ])
+
+    // The list keeps the view of its first render, and draws its rows as one kind of control
+    let private rowView (source: NoteSource) feedDispatch dispatch (row: Row) =
+        Border.create [
+            Border.child (
+                match row with
+                | NoteRow card -> Feed.feedRowView feedDispatch card :> IView
+                | FooterRow footer -> footerView source dispatch footer)
+        ]
+
+    let private header (title: string) dispatch : IView =
+        DockPanel.create [
+            DockPanel.dock Dock.Top
+            DockPanel.margin (Spacing.bottom 6.0)
+            DockPanel.children [
+                Button.create [
+                    Button.dock Dock.Left
+                    Button.content "← Back"
+                    Button.margin (Thickness(0.0, 0.0, 12.0, 0.0))
+                    Button.onClick (fun _ -> dispatch Back)
+                ]
+                TextBlock.create (Attrs.subheading @ Attrs.ellipsisText @ [
+                    TextBlock.verticalAlignment VerticalAlignment.Center
+                    TextBlock.text title
+                ])
+            ]
+        ]
+
+    /// What names the list, which also keys it
+    let private keyOfSource = function
+        | ByAuthor author -> AuthorId.toHex author
+        | WithHashtag tag -> "#" + tag.ToLowerInvariant()
+        | OnRelay relay -> "relay:" + RelayInformation.normalizeUrl relay
+
+    /// The page. Its cards' context menus send the feed's messages.
+    let view (store: DomainStore) (feed: Feed.Model) (model: Model) feedDispatch dispatch : IView =
+        let title =
+            match model.Source with
+            | ByAuthor author ->
+                let name =
+                    Feed.profileOf store feed author
+                    |> Option.bind (fun profile -> profile.DisplayName |> Option.orElse profile.Name)
+                    |> Option.filter (String.IsNullOrWhiteSpace >> not)
+                    |> Option.defaultWith (fun () -> (NostrService.formatAuthorId author)[..15] + "...")
+                $"Notes by {name}"
+            | WithHashtag tag -> $"Notes tagged #{tag}"
+            | OnRelay relay -> $"Feed of {Common.relayName relay (DomainStore.relayDocument relay store)}"
+        DockPanel.create [
+            DockPanel.children [
+                header title dispatch
+                ScrollViewer.create [
+                    ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Auto
+                    ScrollViewer.content (VirtualList.create keyOf sameRow (rowView model.Source feedDispatch dispatch) (rows store feed model))
+                ]
+                // A new list for each, which starts at the top
+                |> View.withKey (keyOfSource model.Source)
+            ]
+        ]
+        :> IView

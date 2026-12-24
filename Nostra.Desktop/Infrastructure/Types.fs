@@ -97,14 +97,97 @@ type FeedEvent = {
     ReplyTo: EventId option
     Relays: string list
     RawJson: string
+    /// The bits of proof of work of the note (NIP-13), if it claims any
+    ProofOfWork: int option
 }
 
-// Search
-type SearchResult =
-    | NotSearched
-    | Searching
-    | Found of UserProfile * IsFollowed: bool
-    | NotFound of string
+/// Which notes a list of notes shows: those an author posted, those tagged with a hashtag, or
+/// those a relay has
+type NoteSource =
+    | ByAuthor of AuthorId
+    /// Notes with the hashtag in a "t" tag, as relays find them. Hashtags are told apart
+    /// regardless of case.
+    | WithHashtag of string
+    /// The notes a relay has, whoever posted them: asked of that relay alone
+    | OnRelay of string
+
+module NoteSource =
+    let same (a: NoteSource) (b: NoteSource) =
+        match a, b with
+        | ByAuthor x, ByAuthor y -> AuthorId.equals x y
+        | WithHashtag x, WithHashtag y -> String.Equals(x, y, StringComparison.OrdinalIgnoreCase)
+        | OnRelay x, OnRelay y -> RelayInformation.normalizeUrl x = RelayInformation.normalizeUrl y
+        | _ -> false
+
+/// A reaction (NIP-25) to a note: an emoji, or "+" and "-" for a like and a dislike
+type Reaction = {
+    Id: EventId
+    Note: EventId
+    Author: AuthorId
+    Content: string
+    CreatedAt: DateTime
+}
+
+/// A zap (NIP-57) of a note, read from its receipt
+type Zap = {
+    Id: EventId
+    Note: EventId
+    /// Who paid: the author of the zap request the receipt carries
+    Sender: AuthorId option
+    Sats: int64
+    Comment: string
+    CreatedAt: DateTime
+}
+
+/// A repost (NIP-18) of a note
+type NoteRepost = {
+    Id: EventId
+    Note: EventId
+    Author: AuthorId
+    CreatedAt: DateTime
+}
+
+/// What others did with a note, each event by its id bytes so it counts once
+type NoteInteractions = {
+    /// The notes that reply to it directly
+    Replies: Set<byte[]>
+    Reposts: Map<byte[], NoteRepost>
+    Reactions: Map<byte[], Reaction>
+    Zaps: Map<byte[], Zap>
+}
+
+module NoteInteractions =
+    let empty = { Replies = Set.empty; Reposts = Map.empty; Reactions = Map.empty; Zaps = Map.empty }
+
+    let private change (note: EventId) (change: NoteInteractions -> NoteInteractions) (interactions: Map<byte[], NoteInteractions>) =
+        let key = EventId.toBytes note
+        let current = interactions |> Map.tryFind key |> Option.defaultValue empty
+        interactions |> Map.add key (change current)
+
+    let addReply (parent: EventId) (reply: EventId) =
+        change parent (fun note -> { note with Replies = note.Replies |> Set.add (EventId.toBytes reply) })
+
+    let addRepost (repost: NoteRepost) =
+        change repost.Note (fun note -> { note with Reposts = note.Reposts |> Map.add (EventId.toBytes repost.Id) repost })
+
+    let addReaction (reaction: Reaction) =
+        change reaction.Note (fun note -> { note with Reactions = note.Reactions |> Map.add (EventId.toBytes reaction.Id) reaction })
+
+    let addZap (zap: Zap) =
+        change zap.Note (fun note -> { note with Zaps = note.Zaps |> Map.add (EventId.toBytes zap.Id) zap })
+
+    let ofNote (note: EventId) (interactions: Map<byte[], NoteInteractions>) =
+        interactions |> Map.tryFind (EventId.toBytes note) |> Option.defaultValue empty
+
+    let totalSats (note: NoteInteractions) =
+        note.Zaps |> Map.values |> Seq.sumBy _.Sats
+
+    /// How a reaction is shown: a like as 👍, a dislike as 👎, anything else as it is
+    let emoji (reaction: Reaction) =
+        match reaction.Content.Trim() with
+        | "" | "+" -> "👍"
+        | "-" -> "👎"
+        | content -> content
 
 // Connection status (for NostrService compatibility)
 type ConnectionStatus =
@@ -119,17 +202,47 @@ type RelayStatus =
     | RelayConnected
     | RelayError of string
 
-type RelayError = {
-    Timestamp: DateTime
-    Message: string
-}
-
 type RelayConfig = {
     Url: string
     Status: RelayStatus
     Enabled: bool
-    Errors: RelayError list
 }
+
+/// What a relay told the app, or what went wrong with it
+type RelayLogKind =
+    /// A NOTICE: what the relay wanted to tell
+    | LogNotice
+    /// It ended a subscription (CLOSED), named by its id
+    | LogClosed of subscription: string
+    /// It did not take a note published on it (OK false), or could not be reached to take it
+    | LogRefused of EventId
+    /// The app could not connect to it, or lost the connection
+    | LogConnectionFailed
+
+type RelayLogEntry = {
+    /// When it happened (UTC)
+    At: DateTime
+    Kind: RelayLogKind
+    Message: string
+}
+
+module RelayLog =
+    /// How many entries are kept of each relay: the latest
+    let size = 20
+
+/// What is known of a relay's information document (NIP-11)
+type RelayDocument =
+    /// Asked for, not answered yet
+    | DocumentLoading
+    /// The document, and its JSON as the relay sent it, indented
+    | DocumentLoaded of RelayInformation.Document * json: string
+    /// The relay did not answer with a document that could be read
+    | DocumentFailed of string
+
+module RelayDocument =
+    let document = function
+        | DocumentLoaded (document, _) -> Some document
+        | DocumentLoading | DocumentFailed _ -> None
 
 // Stats for status panel
 type ConnectionStats = {

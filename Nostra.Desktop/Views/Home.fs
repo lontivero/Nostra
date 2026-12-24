@@ -17,6 +17,22 @@ open Styles
 
 module Home =
 
+    /// What Home shows in place of the feed. Each page covers the ones opened before it, which
+    /// stay where they were, and Back takes it away.
+    type Page =
+        /// A note shown alone with its replies
+        | ThreadPage of Thread.Model
+        /// An author's page
+        | AuthorPage of Author.Model
+        /// A list of notes: those an author posted, or those tagged with a hashtag
+        | NotesPage of NoteList.Model
+        /// A picture of a note, larger, to zoom and move
+        | ImagePage of ImageViewer.Model
+        /// A relay's page: its information (NIP-11)
+        | RelayPage of RelayPage.Model
+        /// A note's info. The note is the feed's `EventInfo`, so there is one at most.
+        | InfoPage
+
     type Model = {
         Feed: Feed.Model
         FollowedAuthors: Set<byte[]>  // Just the set of who is followed
@@ -25,12 +41,19 @@ module Home =
         ReplyingTo: FeedEvent option
         // Whether the compose box is shown above the feed, in place of the button that opens it
         ComposerOpen: bool
-        // The compose box's height, which the user can drag
+        // The height of the compose box's text, which the user can drag
         ComposerHeight: float
+        // The pages shown in place of the feed, the one on top first
+        Pages: Page list
     }
 
     type Msg =
         | FeedMsg of Feed.Msg
+        | ThreadMsg of Thread.Msg
+        | AuthorMsg of Author.Msg
+        | NotesMsg of NoteList.Msg
+        | ImageMsg of ImageViewer.Msg
+        | RelayMsg of RelayPage.Msg
         | Follow of AuthorId
         | AddToFollowed of AuthorId  // Just adds to FollowedAuthors, no external message
         | Unfollow of AuthorId
@@ -42,6 +65,8 @@ module Home =
         | SendNote
         // Clears and closes the compose box
         | CancelCompose
+        // Takes a quoted note out of the text
+        | RemoveQuote of EventId
         // Turns the reply back into a note, keeping its text
         | CancelReply
         // A note or reply that could not be published goes back into the compose box, which opens
@@ -58,6 +83,31 @@ module Home =
         // A reply was started: what it takes to deliver it can be fetched while it is written
         | PrepareReply of FeedEvent
         | RequestUrlPreview of string
+        // The thread shows this note: its replies, reposts, reactions and zaps are wanted
+        | WatchThread of FeedEvent
+        // The thread was closed
+        | UnwatchThread
+        // A note's info is shown: the relays it came from are wanted
+        | WatchEventInfo of FeedEvent
+        // The note's info was closed
+        | UnwatchEventInfo
+        // The relays where to look for an author, named by a mention of them. Sent before their
+        // page's WatchAuthor, which looks there too.
+        | AuthorRelayHints of AuthorId * relays: string list
+        // An author's page shows this author: their banner, follows and relay list are wanted
+        | WatchAuthor of AuthorId
+        // A relay's page shows this relay: its information (NIP-11) and its owner's profile are wanted
+        | WatchRelay of string
+        // The author's page was closed
+        | UnwatchAuthor
+        // An author's feed is wanted, as if their account were added, without adding it
+        | ViewFeedOf of AuthorId
+        // A list's notes are wanted: the newest, or those posted until a time
+        | LoadNotes of NoteSource * until: System.DateTime option
+        // A picture is wanted at its full size, for the image viewer
+        | LoadPicture of string
+        // No page shows an author's notes anymore
+        | UnwatchNotes
         | Batch of ExternalMsg list
 
     let rec private fromFeed (feedMsg: Feed.ExternalMsg) =
@@ -65,10 +115,16 @@ module Home =
         | Feed.NoOp -> NoOp
         | Feed.RequestProfile author -> RequestProfile author
         | Feed.RequestEvents eventIds -> RequestEvents eventIds
-        | Feed.SubscribeAuthor author -> SubscribeToAuthor author
         | Feed.RequestUrlPreview url -> RequestUrlPreview url
         | Feed.StartReply parent -> PrepareReply parent
+        | Feed.StartQuote _ -> NoOp
         | Feed.RequestRepost note -> Repost note
+        | Feed.OpenThread note -> WatchThread note
+        | Feed.OpenAuthor (author, _) -> WatchAuthor author
+        | Feed.EventInfoShown note -> WatchEventInfo note
+        | Feed.EventInfoClosed -> UnwatchEventInfo
+        // Home opens the viewer itself (see update)
+        | Feed.OpenImages _ | Feed.OpenHashtag _ | Feed.OpenRelay _ -> NoOp
         | Feed.Batch feedMsgs -> Batch (List.map fromFeed feedMsgs)
 
     let init () = {
@@ -77,13 +133,119 @@ module Home =
         ComposeText = ""
         ReplyingTo = None
         ComposerOpen = false
-        ComposerHeight = 200.0
+        ComposerHeight = 130.0
+        Pages = []
     }
+
+    let private asThread = function ThreadPage thread -> Some thread | _ -> None
+    let private asAuthor = function AuthorPage page -> Some page | _ -> None
+    let private asNotes = function NotesPage page -> Some page | _ -> None
+    let private asImage = function ImagePage page -> Some page | _ -> None
+    let private asRelay = function RelayPage page -> Some page | _ -> None
+
+    /// The thread App keeps up to date: the topmost
+    let thread (model: Model) = model.Pages |> List.tryPick asThread
+
+    /// The author page App keeps up to date: the topmost
+    let author (model: Model) = model.Pages |> List.tryPick asAuthor
+
+    /// The list of notes App asks for notes for: the topmost
+    let notes (model: Model) = model.Pages |> List.tryPick asNotes
+
+    /// Whether a page covers the feed
+    let showsPage (model: Model) = not model.Pages.IsEmpty
+
+    /// Whether a relay's page is open, on top or under others
+    let showsRelay (relay: string) (model: Model) =
+        model.Pages |> List.exists (asRelay >> Option.exists (RelayPage.isShowing relay))
+
+    /// The relays the pages show, in a list or on their own page: App asks them for their
+    /// information documents (NIP-11), for their icons and names
+    let relaysShown (model: Model) =
+        [ for page in model.Pages do
+              match page with
+              | AuthorPage page -> yield! page.Details |> Option.map (_.Relays >> List.map fst) |> Option.defaultValue []
+              | ThreadPage thread when thread.Tab = Thread.RelaysTab -> yield! Thread.relaysOf model.Feed thread
+              | RelayPage page -> page.Url
+              | InfoPage -> yield! model.Feed.EventInfo |> Option.map _.Relays |> Option.defaultValue []
+              | NotesPage { Source = OnRelay relay } -> relay
+              | ThreadPage _ | NotesPage _ | ImagePage _ -> () ]
+
+    let private batchOf = function
+        | [] -> NoOp
+        | [ msg ] -> msg
+        | msgs -> Batch msgs
+
+    /// What App must ask for once the pages changed: for the topmost thread, author page and
+    /// page of notes, as each is shown anew or taken away
+    let private watchChanges (before: Page list) (after: Page list) =
+        let changed (pick: Page -> 'a option) (same: 'a -> 'a -> bool) =
+            match List.tryPick pick before, List.tryPick pick after with
+            | Some previous, Some current when same previous current -> None
+            | _, Some current -> Some (Some current)
+            | Some _, None -> Some None
+            | None, None -> None
+        [ match changed asThread (fun a b -> Thread.isShowing a.Note.Id b) with
+          | Some (Some thread) -> WatchThread thread.Note
+          | Some None -> UnwatchThread
+          | None -> ()
+          match changed asAuthor (fun a b -> Author.isShowing a.Author b) with
+          | Some (Some page) -> WatchAuthor page.Author
+          | Some None -> UnwatchAuthor
+          | None -> ()
+          // A page of notes asks for them when it opens. Covered by another author's notes, it
+          // lost the answer it waited for: it asks again when it is shown again.
+          match changed asNotes (fun a b -> NoteList.isShowing a.Source b) with
+          | Some (Some page) when page.Loading -> LoadNotes (page.Source, page.AskedUntil)
+          | Some (Some _) -> ()
+          | Some None -> UnwatchNotes
+          | None -> ()
+          // Nothing to stop when it closes: a relay's information is asked for once
+          match changed asRelay (fun a b -> RelayPage.isShowing a.Url b) with
+          | Some (Some page) -> WatchRelay page.Url
+          | Some None | None -> () ]
+
+    /// Home with these pages, and what App must ask for them, before `more`
+    let private withPages (pages: Page list) (more: ExternalMsg list) (model: Model) =
+        { model with Pages = pages }, batchOf (watchChanges model.Pages pages @ more)
+
+    /// The topmost page `pick` finds, changed: `change` gives what takes its place, or None to
+    /// take it away
+    let rec private changeTopmost (pick: Page -> 'a option) (change: 'a -> Page option) (pages: Page list) =
+        match pages with
+        | [] -> []
+        | page :: below ->
+            match pick page with
+            | Some found -> Option.toList (change found) @ below
+            | None -> page :: changeTopmost pick change below
+
+    let private isInfo = function InfoPage -> true | _ -> false
 
     /// Home for another account: its feed and follows are dropped, and so is the draft, which
     /// must not be published as the other account
     let forAnotherAccount (model: Model) =
         { init () with Feed = Feed.forAnotherAccount model.Feed }
+
+    /// The notes a text quotes, each once, in the order it quotes them
+    let private quotedIn (text: string) =
+        Content.parseContent text
+        |> List.choose (function Content.EventPart (eventId, _, _) -> Some eventId | _ -> None)
+        |> List.distinctBy EventId.toHex
+
+    let private quotes (eventId: EventId) (text: string) =
+        quotedIn text |> List.exists (fun quoted -> EventId.toHex quoted = EventId.toHex eventId)
+
+    // A reference to a note in a text (NIP-21), with the blank lines or the spaces before it
+    let private noteReference =
+        System.Text.RegularExpressions.Regex(@"(?:(?:\r?\n)+|[ \t]+)?\bnostr:(?:note|nevent)1\w+\b", System.Text.RegularExpressions.RegexOptions.Compiled)
+
+    /// The text without its references to a note
+    let private withoutQuote (eventId: EventId) (text: string) =
+        noteReference.Replace(text, fun reference ->
+            match Shareable.decode (reference.Value.TrimStart().Substring "nostr:".Length) with
+            | Some (Note quoted)
+            | Some (NEvent (quoted, _, _, _)) when EventId.toHex quoted = EventId.toHex eventId -> ""
+            | _ -> reference.Value)
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
@@ -92,28 +254,142 @@ module Home =
             let model = { model with Feed = newFeed }
             match extMsg with
             | Feed.StartReply parent -> { model with ReplyingTo = Some parent; ComposerOpen = true }, fromFeed extMsg
+            // Added under what was written, unless quoted already, with an empty line above it
+            // to write in: the caret starts there
+            | Feed.StartQuote note when quotes note.Id model.ComposeText -> { model with ComposerOpen = true }, NoOp
+            | Feed.StartQuote note ->
+                let text = model.ComposeText.TrimEnd() + "\n\n" + Feed.quoteReference model.Feed note
+                { model with ComposeText = text; ComposerOpen = true }, NoOp
+            // A note opens over the page on top; on a thread, Back goes back to that thread's note
+            | Feed.OpenThread note ->
+                match model.Pages with
+                | ThreadPage thread :: _ when Thread.isShowing note.Id thread -> model, NoOp
+                | ThreadPage thread :: below -> withPages (ThreadPage (Thread.show note thread) :: below) [] model
+                | pages -> withPages (ThreadPage (Thread.init note) :: pages) [] model
+            | Feed.OpenAuthor (author, relays) ->
+                let model, extMsg =
+                    match model.Pages with
+                    | AuthorPage page :: _ when Author.isShowing author page -> model, NoOp
+                    | AuthorPage page :: below -> withPages (AuthorPage (Author.show author page) :: below) [] model
+                    // Their page is just under the one on top, as under their notes: back to it
+                    | _ :: (AuthorPage page :: _ as below) when Author.isShowing author page -> withPages below [] model
+                    | pages -> withPages (AuthorPage (Author.init author) :: pages) [] model
+                // The relays a mention named go first: WatchAuthor looks for the author there
+                if relays.IsEmpty then model, extMsg
+                else model, batchOf [ AuthorRelayHints (author, relays); extMsg ]
+            | Feed.OpenHashtag tag ->
+                match model.Pages with
+                | NotesPage page :: _ when NoteList.isShowing (WithHashtag tag) page -> model, NoOp
+                | pages -> withPages (NotesPage (NoteList.init (WithHashtag tag)) :: pages) [] model
+            | Feed.OpenRelay relay ->
+                match model.Pages with
+                | RelayPage page :: _ when RelayPage.isShowing relay page -> model, NoOp
+                | pages -> withPages (RelayPage (RelayPage.init relay) :: pages) [] model
+            | Feed.OpenImages (urls, index) ->
+                let page, extMsg = ImageViewer.start urls index
+                let load = match extMsg with ImageViewer.Load url -> [ LoadPicture url ] | _ -> []
+                withPages (ImagePage page :: model.Pages) load model
+            | Feed.EventInfoShown _ ->
+                withPages (InfoPage :: List.filter (isInfo >> not) model.Pages) [ fromFeed extMsg ] model
+            | Feed.EventInfoClosed ->
+                withPages (List.filter (isInfo >> not) model.Pages) [ fromFeed extMsg ] model
             | _ -> model, fromFeed extMsg
+
+        | ThreadMsg subMsg ->
+            match thread model with
+            | Some thread ->
+                let thread, extMsg = Thread.update subMsg thread
+                let pages =
+                    model.Pages
+                    |> changeTopmost asThread (fun _ ->
+                        match extMsg with
+                        | Thread.Close -> None
+                        | Thread.NoOp -> Some (ThreadPage thread))
+                withPages pages [] model
+            | None ->
+                model, NoOp
+
+        | AuthorMsg subMsg ->
+            match author model with
+            | Some page ->
+                let page, extMsg = Author.update subMsg page
+                let pages =
+                    model.Pages
+                    |> changeTopmost asAuthor (fun _ ->
+                        match extMsg with
+                        // Back on what was shown before it
+                        | Author.Close -> None
+                        | _ -> Some (AuthorPage page))
+                match extMsg with
+                | Author.NoOp
+                | Author.Close -> withPages pages [] model
+                | Author.SubscribeTo author -> withPages pages [ SubscribeToAuthor author ] model
+                | Author.ShowFeedOf author -> withPages pages [ ViewFeedOf author ] model
+                | Author.ShowNotesOf author -> withPages (NotesPage (NoteList.init (ByAuthor author)) :: pages) [] model
+            | None ->
+                model, NoOp
+
+        | NotesMsg subMsg ->
+            match notes model with
+            | Some page ->
+                let page, extMsg = NoteList.update subMsg page
+                let pages =
+                    model.Pages
+                    |> changeTopmost asNotes (fun _ ->
+                        match extMsg with
+                        | NoteList.Close -> None
+                        | _ -> Some (NotesPage page))
+                match extMsg with
+                | NoteList.Load (source, until) -> withPages pages [ LoadNotes (source, until) ] model
+                | NoteList.NoOp
+                | NoteList.Close -> withPages pages [] model
+            | None ->
+                model, NoOp
+
+        | ImageMsg subMsg ->
+            match model.Pages |> List.tryPick asImage with
+            | Some page ->
+                let page, extMsg = ImageViewer.update subMsg page
+                let pages =
+                    model.Pages
+                    |> changeTopmost asImage (fun _ ->
+                        match extMsg with
+                        | ImageViewer.Close -> None
+                        | _ -> Some (ImagePage page))
+                match extMsg with
+                | ImageViewer.Load url -> withPages pages [ LoadPicture url ] model
+                | ImageViewer.NoOp
+                | ImageViewer.Close -> withPages pages [] model
+            | None ->
+                model, NoOp
+
+        | RelayMsg subMsg ->
+            match model.Pages |> List.tryPick asRelay with
+            | Some page ->
+                let page, extMsg = RelayPage.update subMsg page
+                let pages =
+                    model.Pages
+                    |> changeTopmost asRelay (fun _ ->
+                        match extMsg with
+                        | RelayPage.Close -> None
+                        | RelayPage.NoOp | RelayPage.ShowNotesOn _ -> Some (RelayPage page))
+                match extMsg with
+                | RelayPage.ShowNotesOn relay -> withPages (NotesPage (NoteList.init (OnRelay relay)) :: pages) [] model
+                | RelayPage.NoOp | RelayPage.Close -> withPages pages [] model
+            | None ->
+                model, NoOp
 
         | Follow author ->
             let bytes = NostrService.authorIdToBytes author
-            let updatedFollowed = model.FollowedAuthors |> Set.add bytes
-            // Also notify Feed about the follow
-            let newFeed, _ = Feed.update (Feed.AuthorFollowed author) model.Feed
-            { model with FollowedAuthors = updatedFollowed; Feed = newFeed }, SubscribeToAuthor author
+            { model with FollowedAuthors = model.FollowedAuthors |> Set.add bytes }, SubscribeToAuthor author
 
         | AddToFollowed author ->
             let bytes = NostrService.authorIdToBytes author
-            let updatedFollowed = model.FollowedAuthors |> Set.add bytes
-            // Also notify Feed about the follow
-            let newFeed, _ = Feed.update (Feed.AuthorFollowed author) model.Feed
-            { model with FollowedAuthors = updatedFollowed; Feed = newFeed }, NoOp
+            { model with FollowedAuthors = model.FollowedAuthors |> Set.add bytes }, NoOp
 
         | Unfollow author ->
             let bytes = NostrService.authorIdToBytes author
-            let updatedFollowed = model.FollowedAuthors |> Set.remove bytes
-            // Also notify Feed about the unfollow
-            let newFeed, _ = Feed.update (Feed.AuthorUnfollowed author) model.Feed
-            { model with FollowedAuthors = updatedFollowed; Feed = newFeed }, NoOp
+            { model with FollowedAuthors = model.FollowedAuthors |> Set.remove bytes }, NoOp
 
         | ProfileUpdated (authorBytes, profile) ->
             // Forward to Feed's profile cache
@@ -127,11 +403,17 @@ module Home =
             { model with ComposerHeight = height }, NoOp
 
         | UpdateComposeText text ->
-            { model with ComposeText = text }, NoOp
+            // The notes it quotes that are not loaded are asked for, for their cards
+            let feed, extMsg = Feed.update (Feed.QuotesWanted (quotedIn text)) model.Feed
+            { model with ComposeText = text; Feed = feed }, fromFeed extMsg
+
+        | RemoveQuote eventId ->
+            { model with ComposeText = withoutQuote eventId model.ComposeText }, NoOp
 
         | SendNote ->
-            let text = model.ComposeText
-            if text.Trim().Length > 0 then
+            // Without the blank lines around it, as a quote leaves above itself
+            let text = model.ComposeText.Trim()
+            if text.Length > 0 then
                 let publication =
                     match model.ReplyingTo with
                     | Some parent -> PublishReply (parent, text)
@@ -220,23 +502,28 @@ module Home =
             )
         ]
 
-    // The compose box is as tall as the model says. The bar along its bottom edge resizes it:
-    // while it is dragged the box follows the pointer, and the height it ends at goes to the model.
+    // The compose box's text is as tall as the model says, and the box grows around it with what
+    // it shows besides: the note it answers, the notes it quotes. The bar along its bottom edge
+    // resizes the text:
+    // while it is dragged the text follows the pointer, and the height it ends at goes to the model.
     let private composerName = "composer"
-    let private minComposerHeight = 120.0
+    let private composerTextName = "composer-text"
+    let private minComposerHeight = 60.0
     // Of the window's height, so the feed stays in view
     let private maxComposerShare = 0.7
 
-    /// A drag of the resize bar: where the pointer and the compose box's height started
+    /// A drag of the resize bar: where the pointer and the text's height started
     type private Resize = { StartY: float; StartHeight: float }
 
     let private resizeCursor = lazy (new Cursor(StandardCursorType.SizeNorthSouth))
 
+    let private named (name: string) (controls: seq<Visual>) =
+        controls |> Seq.tryPick (function :? Border as border when border.Name = name -> Some border | _ -> None)
+
+    /// The text the bar resizes, in the compose box the bar is in
     let private composerOf (bar: Border) =
-        bar.GetVisualAncestors ()
-        |> Seq.tryPick (function
-            | :? Border as border when border.Name = composerName -> Some border
-            | _ -> None)
+        bar.GetVisualAncestors () |> named composerName
+        |> Option.bind (fun composer -> composer.GetVisualDescendants () |> named composerTextName)
 
     // In the window, so the bar moving with the box does not change it
     let private pointerY (e: PointerEventArgs) (bar: Border) =
@@ -299,12 +586,29 @@ module Home =
             )
         ]
 
-    let private composeAreaView (model: Model) (canPublish: bool) dispatch =
+    /// A note the compose box's text quotes: its short card, and a button that takes it out of the text
+    let private quotePreview (store: DomainStore) (model: Model) dispatch (eventId: EventId) : IView =
+        let quoted = model.Feed.EventCache |> Map.tryFind (EventId.toBytes eventId)
+        DockPanel.create [
+            DockPanel.children [
+                Button.create [
+                    Button.dock Dock.Right
+                    Button.verticalAlignment VerticalAlignment.Top
+                    Button.margin (Thickness(6.0, 2.0, 0.0, 0.0))
+                    Button.padding (Thickness(6.0, 0.0))
+                    Button.content "x"
+                    ToolTip.tip "Do not quote it"
+                    Button.onClick (fun _ -> dispatch (RemoveQuote eventId))
+                ]
+                Feed.shortQuoteCard (Feed.profileOf store model.Feed) quoted eventId 2
+            ]
+        ]
+
+    let private composeAreaView (store: DomainStore) (model: Model) (canPublish: bool) dispatch =
         let isReply = model.ReplyingTo.IsSome
         Border.create [
             Grid.row 0
             Border.name composerName
-            Border.height model.ComposerHeight
             Border.margin (Spacing.bottom 10.0)
             // No bottom padding: the resize bar is the bottom edge
             Border.padding (Thickness(10.0, 10.0, 10.0, 0.0))
@@ -332,19 +636,34 @@ module Home =
                                 ])
                             ]
                         ]
+                        // Under the text, the notes it quotes. Always there, hidden without any:
+                        // the text box after it keeps its place, and its caret.
+                        let quoted = quotedIn model.ComposeText
+                        StackPanel.create [
+                            StackPanel.dock Dock.Bottom
+                            StackPanel.spacing 4.0
+                            StackPanel.margin (Thickness(0.0, 6.0, 0.0, 0.0))
+                            StackPanel.isVisible (not quoted.IsEmpty)
+                            StackPanel.children [ for eventId in quoted -> quotePreview store model dispatch eventId ]
+                        ]
                         match model.ReplyingTo with
                         | Some parent -> replyBanner parent dispatch
                         | None -> ()
-                        // Fills what the box's height leaves
-                        TextBox.create [
-                            TextBox.acceptsReturn true
-                            TextBox.textWrapping TextWrapping.Wrap
-                            TextBox.verticalContentAlignment VerticalAlignment.Top
-                            TextBox.placeHolderText (if isReply then "Write your reply..." else "Type your message here...")
-                            TextBox.text model.ComposeText
-                            TextBox.onTextChanged (UpdateComposeText >> dispatch)
-                            // The compose box is created each time it opens: typing can start at once
-                            TextBox.init (fun textBox -> textBox.Loaded.Add (fun _ -> textBox.Focus () |> ignore))
+                        // As tall as the model says: the bar resizes it
+                        Border.create [
+                            Border.name composerTextName
+                            Border.height model.ComposerHeight
+                            Border.child (
+                                TextBox.create [
+                                    TextBox.acceptsReturn true
+                                    TextBox.textWrapping TextWrapping.Wrap
+                                    TextBox.verticalContentAlignment VerticalAlignment.Top
+                                    TextBox.placeHolderText (if isReply then "Write your reply..." else "Type your message here...")
+                                    TextBox.text model.ComposeText
+                                    TextBox.onTextChanged (UpdateComposeText >> dispatch)
+                                    // The compose box is created each time it opens: typing can start at once
+                                    TextBox.init (fun textBox -> textBox.Loaded.Add (fun _ -> textBox.Focus () |> ignore))
+                                ])
                         ]
                     ]
                 ]
@@ -444,32 +763,59 @@ module Home =
             )
         ]
 
-    let view (store: DomainStore) (model: Model) (canPublish: bool) dispatch : IView =
+    let private pageView (store: DomainStore) (model: Model) (appRelays: RelayConfig list) dispatch (page: Page) : IView =
+        let feedDispatch = FeedMsg >> dispatch
+        match page with
+        | ThreadPage thread -> Thread.view store model.Feed thread feedDispatch (ThreadMsg >> dispatch)
+        | AuthorPage page -> Author.view store model.Feed model.FollowedAuthors page feedDispatch (AuthorMsg >> dispatch)
+        | RelayPage page -> RelayPage.view store model.Feed appRelays page feedDispatch (RelayMsg >> dispatch)
+        | NotesPage page -> NoteList.view store model.Feed page feedDispatch (NotesMsg >> dispatch)
+        | ImagePage page -> ImageViewer.view page (ImageMsg >> dispatch)
+        | InfoPage ->
+            Feed.eventInfoView store model.Feed feedDispatch
+            |> Option.defaultWith (fun () -> TextBlock.create [] :> IView)
+
+    /// Home. `appRelays` are the relays the app connects to, from Settings, which a relay's page tells about.
+    let view (store: DomainStore) (model: Model) (canPublish: bool) (appRelays: RelayConfig list) dispatch : IView =
+        let showsFeed = model.Pages.IsEmpty
         Panel.create [
             Panel.children [
                 Grid.create [
                     Grid.margin Spacing.small
-                    // The compose box, when it is open, then the feed's header and the feed
+                    // The compose box, when it is open, then the feed's header and the feed, or
+                    // the pages in their place
                     Grid.rowDefinitions "Auto,Auto,*"
                     Grid.children [
                         // The feed comes first among the children, so opening the compose box
                         // does not recreate it and lose its scroll position
                         Border.create [
                             Grid.row 1
+                            Border.isVisible showsFeed
                             Border.child (feedHeaderView model dispatch)
                         ]
                         Border.create [
                             Grid.row 2
+                            Border.isVisible showsFeed
                             Border.child (Feed.view store model.Feed (FeedMsg >> dispatch))
                         ]
+                        // Then the pages, the first opened first: only the one on top is shown,
+                        // and those under it stay where they were, to come back to
+                        let pages = List.rev model.Pages
+                        for index, page in List.indexed pages do
+                            Border.create [
+                                Grid.row 1
+                                Grid.rowSpan 2
+                                Border.isVisible ((index = pages.Length - 1))
+                                Border.child (pageView store model appRelays dispatch page)
+                            ]
                         if model.ComposerOpen then
-                            composeAreaView model canPublish dispatch
+                            composeAreaView store model canPublish dispatch
                     ]
                 ]
 
-                // Over the feed, unless one of its dialogs covers it
-                match model.Feed.CurrentDialog with
-                | Feed.NoDialog when not model.ComposerOpen -> composeButton dispatch
+                // Over the feed or a thread, unless the compose box is open
+                match model.Pages with
+                | ([] | ThreadPage _ :: _) when not model.ComposerOpen -> composeButton dispatch
                 | _ -> ()
             ]
         ]

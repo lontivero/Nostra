@@ -210,7 +210,7 @@ module TestHelpers =
     }
 
     /// A subscription for the application
-    let appSubscription filters : Subscription = { Owner = Application; Filters = filters }
+    let appSubscription filters : Subscription = { Owner = Application; Filters = filters; Relays = [] }
 
     /// A state where the application chose these relays and they are connected
     let createConnectedState (relays: Uri list) =
@@ -645,6 +645,94 @@ type ``Subscriptions belong to the application or to an account``() =
         chosenEffects |> List.exists (function AllEoseReceived _ -> true | _ -> false) |> should equal false
         accountEffects |> List.exists (function AllEoseReceived "feed-a" -> true | _ -> false) |> should equal true
 
+    // A relay a subscription names, as a NIP-19 entity hints at, that nothing else opened
+    let hinted = Uri "wss://hinted.example.com"
+
+    let allEose effects = effects |> List.choose (function AllEoseReceived id -> Some id | _ -> None)
+
+    [<Fact>]
+    let ``A relay a subscription names is connected for it and gets only that subscription`` () =
+        let _, _, _, state = world ()
+        let searching, _ = update (Subscribe (Application, "search", anything)) state
+
+        let named, subscribeEffects = update (SubscribeOn (Application, "find", [hinted], anything)) searching
+        let _, connectedEffects = connected [hinted] named
+
+        connectEffects subscribeEffects |> should equal [hinted]
+        subscribedOn "find" searching subscribeEffects |> should equal [string chosen]
+        subscriptionIds connectedEffects |> should equal ["find"]
+
+    [<Fact>]
+    let ``Closing a subscription closes the relay only it named`` () =
+        let _, _, _, state = world ()
+        let named, _ = update (SubscribeOn (Application, "find", [hinted], anything)) state
+        let connectedState, _ = connected [hinted] named
+
+        let finalState, effects = update (Unsubscribe "find") connectedState
+
+        closedOn "find" connectedState effects |> should equal [string chosen; string hinted]
+        disconnectEffects effects |> should equal [hinted]
+        RelayPool.hasRelay hinted finalState.RelayPool |> should equal false
+
+    [<Fact>]
+    let ``A relay already open for another reason gets the subscription that names it, and stays open`` () =
+        let _, _, _, state = world ()
+
+        let named, effects = update (SubscribeOn (Application, "find", [relayA], anything)) state
+        let _, closeEffects = update (Unsubscribe "find") named
+
+        connectEffects effects |> should be Empty
+        subscribedOn "find" state effects |> should equal [string relayA; string chosen]
+        closedOn "find" named closeEffects |> should equal [string relayA; string chosen]
+        disconnectEffects closeEffects |> should be Empty
+
+    [<Fact>]
+    let ``All EOSE waits for a named relay that is still connecting`` () =
+        let _, _, _, state = world ()
+        let named, _ = update (SubscribeOn (Application, "find", [hinted], anything)) state
+
+        let fromChosen, chosenEffects = update (RelayMessageReceived (chosen, Nostra.Client.Response.RMEOSE "find")) named
+        let connectedState, _ = connected [hinted] fromChosen
+        let _, hintedEffects = update (RelayMessageReceived (hinted, Nostra.Client.Response.RMEOSE "find")) connectedState
+
+        allEose chosenEffects |> should be Empty
+        allEose hintedEffects |> should equal ["find"]
+
+    [<Fact>]
+    let ``A named relay that fails to connect is not waited for`` () =
+        let _, _, _, state = world ()
+        let named, _ = update (SubscribeOn (Application, "find", [hinted], anything)) state
+        let fromChosen, _ = update (RelayMessageReceived (chosen, Nostra.Client.Response.RMEOSE "find")) named
+
+        let _, effects = update (RelayFailed (hinted, "refused")) fromChosen
+
+        allEose effects |> should equal ["find"]
+
+    [<Fact>]
+    let ``A subscription for the relays it names only goes to them alone`` () =
+        let _, _, _, state = world ()
+
+        let named, effects = update (SubscribeOn (NamedRelaysOnly, "relay-notes", [relayA], anything)) state
+        let _, closeEffects = update (Unsubscribe "relay-notes") named
+
+        subscribedOn "relay-notes" state effects |> should equal [string relayA]
+        closedOn "relay-notes" named closeEffects |> should equal [string relayA]
+        // It is open for the account too
+        disconnectEffects closeEffects |> should be Empty
+
+    [<Fact>]
+    let ``A subscription for the relays it names only connects them and ends with their EOSE`` () =
+        let _, _, _, state = world ()
+
+        let named, effects = update (SubscribeOn (NamedRelaysOnly, "relay-notes", [hinted], anything)) state
+        let connectedState, connectedEffects = connected [hinted] named
+        let _, eoseEffects = update (RelayMessageReceived (hinted, Nostra.Client.Response.RMEOSE "relay-notes")) connectedState
+
+        connectEffects effects |> should equal [hinted]
+        subscribedOn "relay-notes" state effects |> should be Empty
+        subscriptionIds connectedEffects |> should equal ["relay-notes"]
+        allEose eoseEffects |> should equal ["relay-notes"]
+
     [<Fact>]
     let ``Publish goes to the author's relays, not to the other accounts' relays`` () =
         let secretA, _, _, state = world ()
@@ -1051,3 +1139,62 @@ type ``Publishing to chosen relays``() =
 
         finalState.Events |> List.length |> should equal 1
         effects |> List.exists (function PersistEvent _ -> true | _ -> false) |> should equal false
+
+
+type ``The app hears from Ndk in the order relays answer``() =
+
+    /// A relay that answers every subscription with a new event, then EOSE. What it sends
+    /// before Ndk listens waits for it, as it would in a socket.
+    let answering : ConnectToRelay =
+        fun _ _ -> async {
+            let gate = obj ()
+            let listener : (Result<Nostra.Client.Response.RelayMessage, string> -> unit) option ref = ref None
+            let waiting = Collections.Generic.List<Nostra.Client.Response.RelayMessage>()
+            let send message =
+                lock gate (fun () ->
+                    match listener.Value with
+                    | Some listen -> listen (Ok message)
+                    | None -> waiting.Add message)
+            return {
+                publish = fun _ -> ()
+                subscribe = fun subId _ ->
+                    send (Nostra.Client.Response.RMEvent (subId, createTestEvent DateTime.UtcNow subId))
+                    send (Nostra.Client.Response.RMEOSE subId)
+                unsubscribe = fun _ -> ()
+                startListening = fun onMessage _ -> async {
+                    lock gate (fun () ->
+                        for message in waiting do onMessage (Ok message)
+                        waiting.Clear ()
+                        listener.Value <- Some onMessage) }
+                disconnect = fun () -> async { () } } }
+
+    [<Fact>]
+    let ``An event a relay sends before EOSE reaches the app before the all-EOSE`` () =
+        let heard = Collections.Concurrent.ConcurrentQueue<string>()
+        let path = tempStorePath ()
+        let library =
+            Library.create
+                answering
+                (Path.GetDirectoryName path |> nonNull)
+                (EventStore.createFileStore path)
+                (fun subId -> heard.Enqueue $"all-eose {subId}")
+                Library.noOpSubscriptionClosedHandler
+                Threading.CancellationToken.None
+        library.AddEventListener (fun _ subId _ -> heard.Enqueue $"event {subId}") |> ignore
+        library.Connect testUri1
+        let rounds = [ for round in 1 .. 40 -> $"lookup-{round}" ]
+        for subId in rounds do
+            library.Subscribe Application subId [ Nostra.Client.Request.Filter.all ]
+
+        let deadline = DateTime.UtcNow.AddSeconds 10.0
+        while heard.Count < 2 * rounds.Length && DateTime.UtcNow < deadline do
+            Threading.Thread.Sleep 20
+
+        let lines = List.ofSeq heard
+        let position line = lines |> List.tryFindIndex ((=) line)
+        rounds
+        |> List.filter (fun subId ->
+            match position $"event {subId}", position $"all-eose {subId}" with
+            | Some event, Some allEose -> event > allEose
+            | _ -> true)
+        |> should be Empty

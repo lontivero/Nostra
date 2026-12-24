@@ -15,12 +15,14 @@ module NdkClient =
     /// Callbacks the app registers to hear from Ndk. They run on Ndk's threads.
     /// Relay URLs are the strings the app connected with.
     type Handlers = {
-        /// An event, with the account of the subscription that brought it (None: a subscription
-        /// for the app, or one the app did not make)
-        OnEvent: string -> AuthorId option -> Event -> unit
+        /// An event, with the subscription that brought it and that subscription's account
+        /// (None: a subscription for the app, or one the app did not make)
+        OnEvent: string -> SubscriptionId -> AuthorId option -> Event -> unit
         OnEose: string -> SubscriptionId -> unit
         OnAllEose: SubscriptionId -> unit
         OnNotice: string -> string -> unit
+        /// A relay ended a subscription (CLOSED), with its reason, which may be empty
+        OnSubscriptionClosed: string -> SubscriptionId -> string -> unit
         /// A relay's answer to an event published on it: accepted or not, and the relay's message.
         /// Relays that cannot be reached, or do not answer in time, count as refusing it.
         OnPublishResult: string -> EventId -> bool -> string -> unit
@@ -40,6 +42,7 @@ module NdkClient =
         Library: Library.Library
         Images: ImageCache.ImageCache
         AllEoseHandler: (SubscriptionId -> unit) ref
+        SubscriptionClosedHandler: (string -> SubscriptionId -> string -> unit) ref
         /// The account of each subscription the app made, None for the app's own. Kept once the
         /// subscription is closed: relays may still send its events for a while.
         Owners: ConcurrentDictionary<SubscriptionId, AuthorId option>
@@ -50,25 +53,32 @@ module NdkClient =
         | true, uri -> Option.ofObj uri
         | _ -> None
 
-    let create () : NdkClient =
-        // Library.create takes the all-EOSE handler up front, before the app can dispatch.
+    /// Ndk gap: RelayPool.defaultConnector has no connect timeout and waits for the close
+    /// handshake on disconnect. The core connector (3 s timeout, aborts on close) is injected.
+    let coreConnector: RelayPool.ConnectToRelay = fun uri _ -> Client.connectToRelay uri
+
+    /// A library that keeps its pictures in `cacheDir` and its events in `eventStore`
+    let createWith (connector: RelayPool.ConnectToRelay) (cacheDir: string) (eventStore: EventStore.EventStore) : NdkClient =
+        // Library.create takes the all-EOSE and CLOSED handlers up front, before the app can dispatch.
         let allEoseHandler = ref (fun (_: SubscriptionId) -> ())
-        // Ndk gap: RelayPool.defaultConnector has no connect timeout and waits for the close
-        // handshake on disconnect. The core connector (3 s timeout, aborts on close) is injected.
-        let connector: RelayPool.ConnectToRelay = fun uri _ -> Client.connectToRelay uri
-        // Ndk stores every event it receives from relays and reloads them at startup.
+        let subscriptionClosedHandler = ref (fun (_: string) (_: SubscriptionId) (_: string) -> ())
         let library =
             Library.create
                 connector
-                Library.defaultCacheDir
-                (EventStore.createFileStore Library.defaultEventsCachePath)
+                cacheDir
+                eventStore
                 (fun subscriptionId -> allEoseHandler.Value subscriptionId)
-                Library.noOpSubscriptionClosedHandler
+                (fun (uri: Uri) subscriptionId reason -> subscriptionClosedHandler.Value uri.OriginalString subscriptionId reason)
                 CancellationToken.None
         { Library = library
-          Images = ImageCache.create Library.defaultCacheDir
+          Images = ImageCache.create cacheDir
           AllEoseHandler = allEoseHandler
+          SubscriptionClosedHandler = subscriptionClosedHandler
           Owners = ConcurrentDictionary () }
+
+    /// The app's library. Ndk stores every event it receives from relays and reloads them at startup.
+    let create () : NdkClient =
+        createWith coreConnector Library.defaultCacheDir (EventStore.createFileStore Library.defaultEventsCachePath)
 
     let private subscriptionOwner (subscriptionId: SubscriptionId) (ndk: NdkClient) =
         match ndk.Owners.TryGetValue subscriptionId with
@@ -78,8 +88,9 @@ module NdkClient =
     /// Registers the app's callbacks. Call it once, before connecting or subscribing.
     let attach (handlers: Handlers) (ndk: NdkClient) =
         ndk.AllEoseHandler.Value <- handlers.OnAllEose
+        ndk.SubscriptionClosedHandler.Value <- handlers.OnSubscriptionClosed
         ndk.Library.AddEventListener (fun (uri: Uri) subscriptionId event ->
-            handlers.OnEvent uri.OriginalString (subscriptionOwner subscriptionId ndk) event)
+            handlers.OnEvent uri.OriginalString subscriptionId (subscriptionOwner subscriptionId ndk) event)
         |> ignore
         ndk.Library.AddEoseListener (fun (uri: Uri) subscriptionId ->
             handlers.OnEose uri.OriginalString subscriptionId)
@@ -112,6 +123,35 @@ module NdkClient =
             | None -> RelayPool.Application
         ndk.Owners[subscriptionId] <- account
         ndk.Library.Subscribe owner subscriptionId filters
+
+    /// How many relays a subscription names at most: a pasted code may name any number
+    let private maxNamedRelays = 8
+
+    // The relays a subscription names: valid websocket URLs, each once
+    let private namedRelays (relays: string list) =
+        relays
+        |> List.choose tryUri
+        |> List.filter (fun uri -> uri.Scheme = "wss" || uri.Scheme = "ws")
+        |> List.distinctBy RelayPool.relayKey
+        |> List.truncate maxNamedRelays
+
+    /// Like `subscribe`, and also on these relays, which Ndk connects for the subscription while
+    /// it is open if nothing else has: the relays a NIP-19 code hints at, for example. Invalid
+    /// URLs are skipped.
+    let subscribeOn (account: AuthorId option) (subscriptionId: SubscriptionId) (relays: string list) (filters: SubscriptionFilter list) (ndk: NdkClient) =
+        let owner =
+            match account with
+            | Some account -> RelayPool.Account account
+            | None -> RelayPool.Application
+        ndk.Owners[subscriptionId] <- account
+        ndk.Library.SubscribeOn owner subscriptionId (namedRelays relays) filters
+
+    /// Subscribes on these relays alone, which Ndk connects for the subscription while it is open
+    /// if nothing else has: to read the notes one relay has, for example. `account` is who the
+    /// app asks for, which the callbacks get; the subscription does not go to its relays.
+    let subscribeOnly (account: AuthorId option) (subscriptionId: SubscriptionId) (relays: string list) (filters: SubscriptionFilter list) (ndk: NdkClient) =
+        ndk.Owners[subscriptionId] <- account
+        ndk.Library.SubscribeOn RelayPool.NamedRelaysOnly subscriptionId (namedRelays relays) filters
 
     let unsubscribe (subscriptionId: SubscriptionId) (ndk: NdkClient) =
         ndk.Library.Unsubscribe subscriptionId
@@ -161,6 +201,10 @@ module NdkClient =
     let tryEvent (eventId: EventId) (ndk: NdkClient) =
         let wanted = EventId.toBytes eventId
         events ndk |> List.tryFind (fun event -> EventId.toBytes event.Id = wanted)
+
+    /// The relays an event was received from, as the URLs the app connected with
+    let seenOn (eventId: EventId) (ndk: NdkClient) =
+        ndk.Library.SeenOn eventId |> List.map _.OriginalString |> List.sort
 
     let snapshot (ndk: NdkClient) : Snapshot =
         let state = ndk.Library.GetState ()

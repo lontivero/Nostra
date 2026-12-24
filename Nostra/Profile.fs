@@ -22,7 +22,8 @@ module Profile =
 
     module Decode =
         let profile : Decoder<Profile> =
-            let commonFieldNames = ["name"; "about"; "picture"; "banner"]
+            // The others, "banner" among them, are kept in Additional
+            let commonFieldNames = ["name"; "about"; "picture"]
             // NIP-01 makes every field optional, and profiles leave fields out, set them to null
             // or give them other types. Such a field reads as "" instead of rejecting the profile.
             let commonField (get: Decode.IGetters) name =

@@ -44,6 +44,16 @@ module Styles =
         let quotedEventBackground = SolidColorBrush(Color.FromArgb(30uy, 100uy, 100uy, 255uy)) :> IBrush
         let inputBackground = SolidColorBrush(Color.FromRgb(64uy, 68uy, 75uy)) :> IBrush
 
+        // Markdown in notes: code, and the bar along a quote
+        let codeBackground = SolidColorBrush(Color.FromArgb(90uy, 0uy, 0uy, 0uy)) :> IBrush
+        let inlineCodeBackground = SolidColorBrush(Color.FromArgb(28uy, 255uy, 255uy, 255uy)) :> IBrush
+        let quoteBar = SolidColorBrush(Color.FromRgb(90uy, 94uy, 102uy)) :> IBrush
+
+        // The proof of work of a note: the color of gold
+        let proofOfWork = SolidColorBrush(Color.FromRgb(214uy, 168uy, 74uy)) :> IBrush
+        // What went wrong without being an error, such as a note a relay refused
+        let warning = SolidColorBrush(Color.FromRgb(230uy, 145uy, 56uy)) :> IBrush
+
         // Account and popup colors
         let mutedText = SolidColorBrush(Color.FromRgb(114uy, 118uy, 125uy)) :> IBrush
         let avatarPlaceholder = SolidColorBrush(Color.FromRgb(88uy, 101uy, 242uy)) :> IBrush

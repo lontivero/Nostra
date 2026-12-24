@@ -6,26 +6,15 @@ open Avalonia.Controls
 open Avalonia.FuncUI.DSL
 open Avalonia.FuncUI.Types
 open Avalonia.Layout
-open Nostra.Relay.InfoDocument
 open Styles
 
+/// The relays the app connects to, in Settings. A click on one opens its page in Home, with
+/// its information (NIP-11) and the errors the app had with it.
 module Relays =
-
-    type RelayInfoState =
-        | NotLoaded
-        | Loading
-        | Loaded of RelayInfo
-        | LoadError of string
-
-    type SelectedRelay = {
-        Url: string
-        Info: RelayInfoState
-    }
 
     type Model = {
         Relays: RelayConfig list
         NewRelayUrl: string
-        SelectedRelay: SelectedRelay option
     }
 
     type Msg =
@@ -35,35 +24,32 @@ module Relays =
         | ToggleRelay of string
         | Connect of string
         | RelayStatusChanged of string * RelayStatus
-        | ShowRelayInfo of string
-        | CloseRelayInfo
-        | RelayInfoLoaded of string * Result<RelayInfo, string>
-        | AddRelayError of string * string
+        // A relay was clicked: its page is wanted
+        | ViewRelay of string
 
     type ExternalMsg =
         | NoOp
         | ConnectToRelay of string
         | DisconnectFromRelay of string
-        | FetchRelayInfo of string
+        | OpenRelay of string
 
     let defaultRelays = [
-        { Url = "wss://relay.damus.io"; Status = RelayDisconnected; Enabled = true; Errors = [] }
-        { Url = "wss://relay.primal.net"; Status = RelayDisconnected; Enabled = true; Errors = [] }
-        { Url = "wss://nos.lol"; Status = RelayDisconnected; Enabled = true; Errors = [] }
-        { Url = "wss://relay.wasabiwallet.io"; Status = RelayDisconnected; Enabled = true; Errors = [] }
+        { Url = "wss://relay.damus.io"; Status = RelayDisconnected; Enabled = true }
+        { Url = "wss://relay.primal.net"; Status = RelayDisconnected; Enabled = true }
+        { Url = "wss://nos.lol"; Status = RelayDisconnected; Enabled = true }
+        { Url = "wss://relay.wasabiwallet.io"; Status = RelayDisconnected; Enabled = true }
     ]
 
     let init () = {
         Relays = defaultRelays
         NewRelayUrl = ""
-        SelectedRelay = None
     }
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
         | AddRelay ->
             if model.NewRelayUrl.StartsWith("wss://") || model.NewRelayUrl.StartsWith("ws://") then
-                let newRelay = { Url = model.NewRelayUrl; Status = RelayDisconnected; Enabled = true; Errors = [] }
+                let newRelay = { Url = model.NewRelayUrl; Status = RelayDisconnected; Enabled = true }
                 let exists = model.Relays |> List.exists (fun r -> r.Url = model.NewRelayUrl)
                 if exists then
                     model, NoOp
@@ -110,35 +96,10 @@ module Relays =
                     else r)
             { model with Relays = updatedRelays }, NoOp
 
-        | ShowRelayInfo url ->
-            { model with SelectedRelay = Some { Url = url; Info = Loading } }, FetchRelayInfo url
+        | ViewRelay url ->
+            model, OpenRelay url
 
-        | CloseRelayInfo ->
-            { model with SelectedRelay = None }, NoOp
-
-        | RelayInfoLoaded (url, result) ->
-            match model.SelectedRelay with
-            | Some selected when selected.Url = url ->
-                let info =
-                    match result with
-                    | Ok relayInfo -> Loaded relayInfo
-                    | Error msg -> LoadError msg
-                { model with SelectedRelay = Some { selected with Info = info } }, NoOp
-            | _ -> model, NoOp
-
-        | AddRelayError (url, errorMsg) ->
-            let newError = { Timestamp = DateTime.Now; Message = errorMsg }
-            let updatedRelays =
-                model.Relays
-                |> List.map (fun r ->
-                    if r.Url = url then
-                        // Keep only the last 100 errors
-                        let errors = (newError :: r.Errors) |> List.truncate 100
-                        { r with Errors = errors }
-                    else r)
-            { model with Relays = updatedRelays }, NoOp
-
-    let private relayItemView (relay: RelayConfig) dispatch =
+    let private relayItemView (relay: RelayConfig) (document: RelayDocument option) dispatch =
         Border.create [
             Border.margin (Thickness(0.0, 0.0, 0.0, 8.0))
             Border.padding Spacing.small
@@ -156,13 +117,14 @@ module Relays =
                             Button.onClick (fun _ -> dispatch (RemoveRelay relay.Url))
                         ]
 
-                        // Info button
+                        // Its page: its information (NIP-11) and the errors the app had with it
                         Button.create [
                             Button.dock Dock.Right
                             Button.content "Info"
                             Button.padding (Thickness(8.0, 4.0))
                             Button.margin (Thickness(5.0, 0.0, 0.0, 0.0))
-                            Button.onClick (fun _ -> dispatch (ShowRelayInfo relay.Url))
+                            ToolTip.tip "Show the relay's page"
+                            Button.onClick (fun _ -> dispatch (ViewRelay relay.Url))
                         ]
 
                         // Connect button
@@ -189,189 +151,30 @@ module Relays =
                             Button.onClick (fun _ -> dispatch (ToggleRelay relay.Url))
                         ]
 
-                        // Status and URL
-                        StackPanel.create [
-                            StackPanel.orientation Orientation.Horizontal
-                            StackPanel.verticalAlignment VerticalAlignment.Center
-                            StackPanel.children [
-                                TextBlock.create (Attrs.relayStatusDot relay.Status @ [
-                                    TextBlock.text (
-                                        match relay.Status with
-                                        | RelayConnected -> "●"
-                                        | RelayConnecting -> "◐"
-                                        | RelayDisconnected -> "○"
-                                        | RelayError _ -> "✕"
-                                    )
-                                    TextBlock.margin (Thickness(0.0, 0.0, 8.0, 0.0))
-                                ])
-                                TextBlock.create [
-                                    TextBlock.text relay.Url
-                                    TextBlock.foreground (if relay.Enabled then Colors.normalText else Colors.muted)
-                                ]
-                            ]
-                        ]
-                    ]
-                ]
-            )
-        ]
-
-    let private infoRowView (label: string) (value: string) =
-        DockPanel.create [
-            DockPanel.margin (Thickness(0.0, 4.0))
-            DockPanel.children [
-                TextBlock.create [
-                    TextBlock.dock Dock.Left
-                    TextBlock.text label
-                    TextBlock.foreground Colors.muted
-                    TextBlock.width 150.0
-                ]
-                TextBlock.create (Attrs.wrappedText @ [
-                    TextBlock.text value
-                    TextBlock.foreground Colors.normalText
-                ])
-            ]
-        ]
-
-    let private errorItemView (error: RelayError) =
-        Border.create [
-            Border.margin (Thickness(0.0, 2.0))
-            Border.padding (Thickness(8.0, 4.0))
-            Border.cornerRadius Radius.small
-            Border.background Colors.cardBackgroundAlt
-            Border.child (
-                DockPanel.create [
-                    DockPanel.children [
-                        TextBlock.create (Attrs.tinyText @ [
+                        // Status, then the relay's icon, name and address
+                        TextBlock.create (Attrs.relayStatusDot relay.Status @ [
                             TextBlock.dock Dock.Left
-                            TextBlock.text (error.Timestamp.ToString("yyyy-MM-dd HH:mm:ss"))
-                            TextBlock.width 140.0
+                            TextBlock.verticalAlignment VerticalAlignment.Center
+                            TextBlock.text (
+                                match relay.Status with
+                                | RelayConnected -> "●"
+                                | RelayConnecting -> "◐"
+                                | RelayDisconnected -> "○"
+                                | RelayError _ -> "✕"
+                            )
+                            TextBlock.margin (Thickness(0.0, 0.0, 8.0, 0.0))
                         ])
-                        TextBlock.create (Attrs.wrappedText @ [
-                            TextBlock.text error.Message
-                            TextBlock.foreground Colors.error
-                            TextBlock.fontSize FontSizes.small
-                        ])
+                        Border.create [
+                            // A relay the app does not use looks it
+                            Border.opacity (if relay.Enabled then 1.0 else 0.5)
+                            Border.child (Common.relayRow relay.Url document (fun () -> dispatch (ViewRelay relay.Url)) [])
+                        ]
                     ]
                 ]
             )
         ]
 
-    let private relayInfoView (selected: SelectedRelay) (errors: RelayError list) dispatch =
-        DockPanel.create [
-            DockPanel.lastChildFill true
-            DockPanel.children [
-                // Header with back button
-                DockPanel.create [
-                    DockPanel.dock Dock.Top
-                    DockPanel.margin (Spacing.bottom 15.0)
-                    DockPanel.children [
-                        Button.create [
-                            Button.dock Dock.Left
-                            Button.content "< Back"
-                            Button.padding (Thickness(10.0, 5.0))
-                            Button.onClick (fun _ -> dispatch CloseRelayInfo)
-                        ]
-                        TextBlock.create (Attrs.subheading @ [
-                            TextBlock.text selected.Url
-                            TextBlock.verticalAlignment VerticalAlignment.Center
-                            TextBlock.margin (Thickness(15.0, 0.0, 0.0, 0.0))
-                        ])
-                    ]
-                ]
-
-                // Content area
-                ScrollViewer.create [
-                    ScrollViewer.verticalScrollBarVisibility Primitives.ScrollBarVisibility.Auto
-                    ScrollViewer.content (
-                        StackPanel.create [
-                            StackPanel.orientation Orientation.Vertical
-                            StackPanel.spacing 10.0
-                            StackPanel.children [
-                                // Relay Info Section
-                                TextBlock.create (Attrs.subheading @ [
-                                    TextBlock.text "Relay Information (NIP-11)"
-                                    TextBlock.margin (Spacing.bottom 5.0)
-                                ])
-
-                                Border.create (Attrs.card @ [
-                                    Border.child (
-                                        match selected.Info with
-                                        | NotLoaded ->
-                                            TextBlock.create [
-                                                TextBlock.text "Not loaded"
-                                                TextBlock.foreground Colors.muted
-                                            ] :> IView
-                                        | Loading ->
-                                            TextBlock.create [
-                                                TextBlock.text "Loading..."
-                                                TextBlock.foreground Colors.muted
-                                            ] :> IView
-                                        | LoadError msg ->
-                                            TextBlock.create [
-                                                TextBlock.text $"Error: {msg}"
-                                                TextBlock.foreground Colors.error
-                                            ] :> IView
-                                        | Loaded info ->
-                                            StackPanel.create [
-                                                StackPanel.orientation Orientation.Vertical
-                                                StackPanel.children [
-                                                    infoRowView "Name:" info.Name
-                                                    infoRowView "Description:" info.Description
-                                                    infoRowView "Software:" info.Software
-                                                    infoRowView "Version:" info.Version
-                                                    infoRowView "Contact:" info.Contact
-                                                    infoRowView "Pubkey:" (if info.Pubkey.Length > 20 then info.Pubkey[..19] + "..." else info.Pubkey)
-                                                    infoRowView "Supported NIPs:" (info.SupportedNips |> List.map string |> String.concat ", ")
-
-                                                    // Limitations
-                                                    TextBlock.create [
-                                                        TextBlock.text "Limitations:"
-                                                        TextBlock.foreground Colors.muted
-                                                        TextBlock.margin (Thickness(0.0, 10.0, 0.0, 5.0))
-                                                    ]
-                                                    infoRowView "  Max Message Length:" (string info.Limitation.MaxMessageLength)
-                                                    infoRowView "  Max Subscriptions:" (string info.Limitation.MaxSubscriptions)
-                                                    infoRowView "  Max Filters:" (string info.Limitation.MaxFilters)
-                                                    infoRowView "  Max Limit:" (string info.Limitation.MaxLimit)
-                                                    infoRowView "  Auth Required:" (if info.Limitation.AuthRequired then "Yes" else "No")
-                                                    infoRowView "  Payment Required:" (if info.Limitation.PaymentRequired then "Yes" else "No")
-                                                ]
-                                            ] :> IView
-                                    )
-                                ])
-
-                                // Errors Section
-                                TextBlock.create (Attrs.subheading @ [
-                                    TextBlock.text $"Recent Errors ({List.length errors})"
-                                    TextBlock.margin (Thickness(0.0, 20.0, 0.0, 5.0))
-                                ])
-
-                                if List.isEmpty errors then
-                                    TextBlock.create [
-                                        TextBlock.text "No errors recorded"
-                                        TextBlock.foreground Colors.muted
-                                        TextBlock.fontStyle Avalonia.Media.FontStyle.Italic
-                                    ]
-                                else
-                                    Border.create (Attrs.card @ [
-                                        Border.child (
-                                            StackPanel.create [
-                                                StackPanel.orientation Orientation.Vertical
-                                                StackPanel.children [
-                                                    for error in errors do
-                                                        errorItemView error
-                                                ]
-                                            ]
-                                        )
-                                    ])
-                            ]
-                        ]
-                    )
-                ]
-            ]
-        ]
-
-    let private relayListView (model: Model) dispatch =
+    let private relayListView (model: Model) (documentOf: string -> RelayDocument option) dispatch =
         StackPanel.create [
             StackPanel.orientation Orientation.Vertical
             StackPanel.spacing 10.0
@@ -412,7 +215,7 @@ module Relays =
                             StackPanel.orientation Orientation.Vertical
                             StackPanel.children [
                                 for relay in model.Relays do
-                                    relayItemView relay dispatch
+                                    relayItemView relay (documentOf relay.Url) dispatch
                             ]
                         ]
                     )
@@ -420,14 +223,6 @@ module Relays =
             ]
         ]
 
-    let view (model: Model) dispatch =
-        match model.SelectedRelay with
-        | Some selected ->
-            let errors =
-                model.Relays
-                |> List.tryFind (fun r -> r.Url = selected.Url)
-                |> Option.map (fun r -> r.Errors)
-                |> Option.defaultValue []
-            relayInfoView selected errors dispatch :> IView
-        | None ->
-            relayListView model dispatch :> IView
+    /// The relays, each with its icon and name from its information document (`documentOf`)
+    let view (model: Model) (documentOf: string -> RelayDocument option) dispatch : IView =
+        relayListView model documentOf dispatch

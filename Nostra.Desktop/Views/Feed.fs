@@ -6,12 +6,14 @@ open Avalonia
 open Avalonia.Controls
 open Avalonia.Controls.Documents
 open Avalonia.Controls.Primitives
+open Avalonia.Controls.Shapes
 open Avalonia.FuncUI
 open Avalonia.FuncUI.DSL
 open Avalonia.Input
 open Avalonia.Layout
 open Avalonia.Media
 open Avalonia.Media.Imaging
+open Avalonia.VisualTree
 open AsyncImageLoader
 open Nostra
 open Nostra.Desktop.Infrastructure
@@ -55,7 +57,7 @@ module Feed =
         ]
 
     /// Create a profile image - uses cached bytes if available, falls back to URL
-    let private profileImage (profile: UserProfile option) (width: float) (height: float) (stretch: Stretch) =
+    let profileImage (profile: UserProfile option) (width: float) (height: float) (stretch: Stretch) =
         match profile with
         | Some p ->
             match p.PictureData, p.Picture with
@@ -67,9 +69,6 @@ module Feed =
                 Image.create []
         | None ->
             Image.create []
-
-    let private cachedImage (url: string) (width: float) (height: float) (stretch: Stretch) =
-        imageFromUrl url width height stretch
 
     /// An image downloaded in the background, in a box of fixed height. The picture arrives after
     /// the note is drawn, each time the note scrolls into view: if the box took the picture's
@@ -94,7 +93,9 @@ module Feed =
         AuthorName: string
         AuthorHandle: string
         Content: string
-        ProfileImage: string option
+        Date: string option
+        /// A picture of the post's first photo or video
+        Media: string option
     }
 
     // URL preview state - must be defined before renderContentPart
@@ -104,17 +105,38 @@ module Feed =
         | TweetPreviewLoaded of TweetData
         | PreviewNotAvailable
 
-    let private openUrlInBrowser (url: string) =
+    let openUrlInBrowser (url: string) =
         try
             let psi = ProcessStartInfo(url, UseShellExecute = true)
             Process.Start(psi) |> ignore
         with _ -> ()
 
-    // Parsed content of each note, kept while its content string is alive
-    let private parsedContent = System.Runtime.CompilerServices.ConditionalWeakTable<string, Content.ContentPart list>()
+    /// What clicks in a note's content do: a picture opens in the image viewer, with the note's
+    /// other pictures, a hashtag opens the notes tagged with it, and a mention its author's page,
+    /// looked for on the relays the mention names too. `Key` names the note, so a control reused
+    /// for another note gets its clicks.
+    type private ContentClicks = {
+        Key: string
+        OpenPicture: string -> unit
+        OpenHashtag: string -> unit
+        OpenAuthor: AuthorId -> string list -> unit }
 
-    let private contentParts (content: string) =
-        parsedContent.GetValue(content, fun content -> Content.parseContent content)
+    let private opensPicture (clicks: ContentClicks) (url: string) =
+        Common.opensOnClick $"{clicks.Key} {url}" (fun () -> clicks.OpenPicture url)
+
+    // Parsed content of each note, kept while its content string is alive: its Markdown blocks,
+    // and the content parts in them
+    let private parsedContent =
+        System.Runtime.CompilerServices.ConditionalWeakTable<string, Markdown.Block list * Content.ContentPart list>()
+
+    let private parsed (content: string) =
+        parsedContent.GetValue(content, fun content ->
+            let blocks = Markdown.parse content
+            blocks, Markdown.parts blocks)
+
+    let private contentBlocks (content: string) = fst (parsed content)
+
+    let private contentParts (content: string) = snd (parsed content)
 
     // A note's first links get a preview card, the others are shown as plain links:
     // a card per link made notes with many links thousands of pixels tall.
@@ -133,24 +155,23 @@ module Feed =
             TextBlock.textWrapping TextWrapping.Wrap
             TextBlock.fontSize FontSizes.small
             TextBlock.cursor (new Cursor(StandardCursorType.Hand))
-            TextBlock.onPointerPressed (fun _ -> openUrlInBrowser url)
+            TextBlock.onPointerPressed (fun e -> e.Handled <- true; openUrlInBrowser url)
         ]
 
-    let private singleImage (url: string) =
-        Border.create [
+    let private singleImage (click: ContentClicks) (url: string) =
+        Border.create (opensPicture click url @ [
             Border.margin (Thickness(0.0, 8.0))
             Border.cornerRadius (CornerRadius 8.0)
             Border.clipToBounds true
-            Border.cursor (new Cursor(StandardCursorType.Hand))
-            Border.onPointerPressed (fun _ -> openUrlInBrowser url)
+            ToolTip.tip "Click to see it larger"
             Border.child (imageSlot url 300.0 Stretch.Uniform)
-        ]
+        ])
 
     // Several images in a row are shown as a grid of thumbnails of fixed size, instead of one
     // under the other: a note with nine images was over 3000 pixels tall.
     let private maxGalleryImages = 9
 
-    let private imageGallery (urls: string list) =
+    let private imageGallery (click: ContentClicks) (urls: string list) =
         let columns, cellHeight = if urls.Length = 2 then 2, 200.0 else 3, 140.0
         let shown = urls |> List.truncate maxGalleryImages
         let hidden = urls.Length - shown.Length
@@ -159,14 +180,13 @@ module Feed =
             UniformGrid.margin (Thickness(0.0, 6.0))
             UniformGrid.children [
                 for index, url in List.indexed shown do
-                    Border.create [
+                    Border.create (opensPicture click url @ [
                         Border.height cellHeight
                         Border.margin (Thickness 2.0)
                         Border.cornerRadius (CornerRadius 6.0)
                         Border.clipToBounds true
                         Border.background (SolidColorBrush(Color.FromArgb(30uy, 100uy, 100uy, 120uy)))
-                        Border.cursor (new Cursor(StandardCursorType.Hand))
-                        Border.onPointerPressed (fun _ -> openUrlInBrowser url)
+                        ToolTip.tip "Click to see it larger"
                         Border.child (
                             Panel.create [
                                 Panel.children [
@@ -186,7 +206,7 @@ module Feed =
                                         ]
                                 ]
                             ])
-                    ]
+                    ])
             ]
         ]
 
@@ -198,35 +218,185 @@ module Feed =
         |> Option.map (fun name -> if name.StartsWith("@") then name else "@" + name)
         |> Option.defaultWith (fun () -> "@" + (NostrService.formatAuthorId authorId)[..12] + "...")
 
-    /// Text, hashtags and mentions that follow each other, drawn as one paragraph so hashtags and
-    /// mentions stay in the line of the text around them. The paragraph's blank start and end are
-    /// left out: the parts above and below it already set it apart. None when nothing is left.
-    let private paragraph (profileCache: Map<byte[], UserProfile>) (parts: Content.ContentPart list) : Types.IView option =
-        let lastIndex = parts.Length - 1
+    let private monospace = FontFamily("Cascadia Mono, Consolas, DejaVu Sans Mono, monospace")
+
+    // FuncUI's TextBlock.lineSpacing sets the letter spacing
+    let private lineSpacing (spacing: float) : Types.IAttr<TextBlock> =
+        Builder.AttrBuilder<TextBlock>.CreateProperty<float>(TextBlock.LineSpacingProperty, spacing, ValueNone)
+
+    // The text of notes: a little larger than the app's, with room between its lines. That room
+    // is LineSpacing: with a LineHeight, Avalonia draws links and code above the line.
+    let private noteLineSpacing = 4.0
+
+    let private noteText: Types.IAttr<TextBlock> list = [
+        TextBlock.fontSize 15.0
+        lineSpacing noteLineSpacing
+    ]
+
+    // Avalonia makes a line with a control in it taller by twice its spacing: the control is
+    // pulled up by as much, so the line is as tall as the others, and the control on its baseline
+    let private inLine = Thickness(0.0, -2.0 * noteLineSpacing, 0.0, 0.0)
+
+    let private emphasized (emphasis: Markdown.Emphasis) : Types.IAttr<Run> list = [
+        if emphasis.Bold then Run.fontWeight FontWeight.Bold
+        if emphasis.Italic then Run.fontStyle FontStyle.Italic ]
+
+    /// A Markdown link, drawn as its own text in the line of the text around it. A run of text
+    /// cannot be clicked, so the link is a control inside the text.
+    let private inlineLink (label: string) (url: string) (emphasis: Markdown.Emphasis) =
+        InlineUIContainer.create [
+            InlineUIContainer.baselineAlignment BaselineAlignment.TextBottom
+            InlineUIContainer.child (
+                TextBlock.create [
+                    TextBlock.text label
+                    TextBlock.margin inLine
+                    TextBlock.foreground Colors.link
+                    if emphasis.Bold then TextBlock.fontWeight FontWeight.Bold
+                    if emphasis.Italic then TextBlock.fontStyle FontStyle.Italic
+                    TextBlock.cursor (new Cursor(StandardCursorType.Hand))
+                    ToolTip.tip url
+                    TextBlock.onPointerPressed (fun e -> e.Handled <- true; openUrlInBrowser url)
+                ])
+        ]
+
+    /// A hashtag, drawn as a link in the line of the text around it: it opens the notes tagged
+    /// with it. FuncUI keeps the handler a control was created with: it is replaced with the tag.
+    let private inlineHashtag (clicks: ContentClicks) (tag: string) (emphasis: Markdown.Emphasis) =
+        InlineUIContainer.create [
+            InlineUIContainer.baselineAlignment BaselineAlignment.TextBottom
+            InlineUIContainer.child (
+                TextBlock.create [
+                    TextBlock.text $"#{tag}"
+                    TextBlock.margin inLine
+                    TextBlock.foreground Colors.link
+                    if emphasis.Bold then TextBlock.fontWeight FontWeight.Bold
+                    if emphasis.Italic then TextBlock.fontStyle FontStyle.Italic
+                    TextBlock.cursor (new Cursor(StandardCursorType.Hand))
+                    ToolTip.tip $"Notes tagged #{tag}"
+                    TextBlock.onPointerPressed (
+                        (fun e ->
+                            match e.Source with
+                            | :? Visual as source when e.GetCurrentPoint(source).Properties.IsLeftButtonPressed ->
+                                e.Handled <- true
+                                clicks.OpenHashtag tag
+                            | _ -> ()),
+                        SubPatchOptions.OnChangeOf $"{clicks.Key} {tag}")
+                ])
+        ]
+
+    /// A mention, drawn as a link in the line of the text around it: it opens the author's page.
+    /// FuncUI keeps the handler a control was created with: it is replaced with the mention.
+    let private inlineMention (clicks: ContentClicks) (text: string) (author: AuthorId) (relays: string list) (emphasis: Markdown.Emphasis) =
+        InlineUIContainer.create [
+            InlineUIContainer.baselineAlignment BaselineAlignment.TextBottom
+            InlineUIContainer.child (
+                TextBlock.create [
+                    TextBlock.text text
+                    TextBlock.margin inLine
+                    TextBlock.foreground Colors.link
+                    TextBlock.fontWeight (if emphasis.Bold then FontWeight.Bold else FontWeight.SemiBold)
+                    if emphasis.Italic then TextBlock.fontStyle FontStyle.Italic
+                    TextBlock.cursor (new Cursor(StandardCursorType.Hand))
+                    ToolTip.tip "View profile"
+                    TextBlock.onPointerPressed (
+                        (fun e ->
+                            match e.Source with
+                            | :? Visual as source when e.GetCurrentPoint(source).Properties.IsLeftButtonPressed ->
+                                e.Handled <- true
+                                clicks.OpenAuthor author relays
+                            | _ -> ()),
+                        SubPatchOptions.OnChangeOf $"""{clicks.Key} {AuthorId.toHex author} {String.concat " " relays}""")
+                ])
+        ]
+
+    /// Code in the text: a small rounded box in the line of the text around it. A run's
+    /// background would fill the whole line height, edge to edge.
+    let private inlineCode (code: string) =
+        InlineUIContainer.create [
+            InlineUIContainer.baselineAlignment BaselineAlignment.TextBottom
+            InlineUIContainer.child (
+                Border.create [
+                    Border.margin inLine
+                    Border.background Colors.inlineCodeBackground
+                    Border.cornerRadius (CornerRadius 4.0)
+                    Border.padding (Thickness(4.0, 2.0))
+                    Border.child (
+                        TextBlock.create [
+                            TextBlock.text code
+                            TextBlock.fontFamily monospace
+                            TextBlock.fontSize 13.0
+                            // so the box is as high above the code as below it
+                            lineSpacing 0.0
+                        ])
+                ])
+        ]
+
+    /// Text, hashtags, mentions, code and links that follow each other, drawn as one paragraph so
+    /// they stay in the line of the text around them. `style` sets the paragraph apart, for a
+    /// heading or a quote. The paragraph's blank start and end are left out: the parts above and
+    /// below it already set it apart. None when nothing is left.
+    let private paragraph
+        (profileCache: Map<byte[], UserProfile>)
+        (clicks: ContentClicks)
+        (style: Types.IAttr<TextBlock> list)
+        (inlines: Markdown.Inline list) : Types.IView option =
+        let lastIndex = inlines.Length - 1
         let runs =
-            parts
-            |> List.mapi (fun index part ->
-                match part with
-                | Content.TextPart text ->
+            inlines
+            |> List.mapi (fun index item ->
+                match item with
+                | Markdown.Part (Content.TextPart text, emphasis) ->
                     let text = if index = 0 then text.TrimStart() else text
                     let text = if index = lastIndex then text.TrimEnd() else text
                     if text.Length = 0 then None
-                    else Some (Run.create [ Run.text text ] :> Types.IView)
-                | Content.HashtagPart tag ->
-                    Some (Run.create [
-                        Run.text $"#{tag}"
-                        Run.foreground Colors.link
-                    ])
-                | Content.MentionPart (authorId, _relays) ->
-                    Some (Run.create [
-                        Run.text (mentionText profileCache authorId)
-                        Run.foreground Colors.link
-                        Run.fontWeight FontWeight.SemiBold
-                    ])
-                | _ -> None)
+                    else Some (Run.create (Run.text text :: emphasized emphasis) :> Types.IView)
+                | Markdown.Part (Content.HashtagPart tag, emphasis) ->
+                    Some (inlineHashtag clicks tag emphasis)
+                | Markdown.Part (Content.MentionPart (authorId, relays), emphasis) ->
+                    Some (inlineMention clicks (mentionText profileCache authorId) authorId relays emphasis)
+                | Markdown.Code code ->
+                    Some (inlineCode code)
+                | Markdown.Link (label, url, emphasis) ->
+                    Some (inlineLink label url emphasis)
+                | Markdown.Part _ -> None)
             |> List.choose id
         if runs.IsEmpty then None
-        else Some (TextBlock.create (Attrs.wrappedText @ [ TextBlock.inlines runs ]))
+        else Some (TextBlock.create (Attrs.wrappedText @ noteText @ style @ [ TextBlock.inlines runs ]))
+
+    /// A short card of a quoted note: its author and first lines, or that it has not arrived.
+    /// Drawn for a quote too deep to draw in full, and in the compose box for the notes it quotes.
+    let shortQuoteCard (profileOf: AuthorId -> UserProfile option) (quoted: FeedEvent option) (eventId: EventId) (lines: int) : Types.IView =
+        let heading, text =
+            match quoted with
+            | Some quoted ->
+                let author =
+                    profileOf quoted.Author
+                    |> Option.bind (fun p -> p.DisplayName |> Option.orElse p.Name)
+                    |> Option.orElse quoted.AuthorName
+                    |> Option.defaultWith (fun () -> (NostrService.formatAuthorId quoted.Author)[..15] + "...")
+                author, quoted.Content
+            | None -> "Quoted note", "Not loaded yet: " + (Shareable.encodeNote eventId)[..20] + "..."
+        Border.create (Attrs.quotedEvent @ [
+            Border.margin (Thickness(0.0, 2.0))
+            Border.child (
+                StackPanel.create [
+                    StackPanel.spacing 2.0
+                    StackPanel.children [
+                        TextBlock.create [
+                            TextBlock.text heading
+                            TextBlock.fontWeight FontWeight.SemiBold
+                            TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                        ]
+                        TextBlock.create [
+                            TextBlock.text text
+                            TextBlock.foreground (if quoted.IsSome then Colors.normalText else Colors.muted)
+                            TextBlock.textWrapping TextWrapping.Wrap
+                            TextBlock.maxLines lines
+                            TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                        ]
+                    ]
+                ])
+        ])
 
     /// Draws one part of a note. Only a note's own quotes are drawn in full, by quoteView: quotes
     /// inside a quoted note (no quoteView) are drawn as a short box, so quotes never nest more
@@ -236,11 +406,12 @@ module Feed =
         (eventCache: Map<byte[], FeedEvent>)
         (urlPreviewCache: Map<string, UrlPreview>)
         (quoteView: (FeedEvent -> Types.IView) option)
+        (click: ContentClicks)
         (part: Content.ContentPart) : Types.IView =
         match part with
         | Content.TextPart _ | Content.HashtagPart _ | Content.MentionPart _ ->
-            paragraph profileCache [ part ] |> Option.defaultWith (fun () -> TextBlock.create [])
-        | Content.ImagePart url -> singleImage url
+            paragraph profileCache click [] [ Markdown.Part (part, Markdown.plain) ] |> Option.defaultWith (fun () -> TextBlock.create [])
+        | Content.ImagePart url -> singleImage click url
         | Content.UrlPart url ->
             // Previews are requested when the note arrives (see update), never while drawing
             match urlPreviewCache |> Map.tryFind url with
@@ -253,7 +424,7 @@ module Feed =
                     Border.borderBrush (SolidColorBrush(Color.FromArgb(60uy, 150uy, 150uy, 150uy)))
                     Border.borderThickness (Thickness 1.0)
                     Border.cursor (new Cursor(StandardCursorType.Hand))
-                    Border.onPointerPressed (fun _ -> openUrlInBrowser url)
+                    Border.onPointerPressed (fun e -> e.Handled <- true; openUrlInBrowser url)
                     Border.child (
                         StackPanel.create [
                             StackPanel.orientation Orientation.Vertical
@@ -332,7 +503,7 @@ module Feed =
                     Border.borderThickness (Thickness 1.0)
                     Border.padding (Thickness 12.0)
                     Border.cursor (new Cursor(StandardCursorType.Hand))
-                    Border.onPointerPressed (fun _ -> openUrlInBrowser url)
+                    Border.onPointerPressed (fun e -> e.Handled <- true; openUrlInBrowser url)
                     Border.child (
                         StackPanel.create [
                             StackPanel.orientation Orientation.Vertical
@@ -348,38 +519,28 @@ module Feed =
                                             TextBlock.fontSize 18.0
                                             TextBlock.foreground (SolidColorBrush(Color.FromRgb(29uy, 155uy, 240uy)))
                                         ]
-                                        // Author info
+                                        // Author info. X's embed code has no profile picture:
+                                        // the author's initial stands in for it
                                         StackPanel.create [
                                             StackPanel.orientation Orientation.Horizontal
                                             StackPanel.spacing 8.0
                                             StackPanel.children [
-                                                // Profile image
-                                                match tweet.ProfileImage with
-                                                | Some imgUrl ->
-                                                    Border.create [
-                                                        Border.width 40.0
-                                                        Border.height 40.0
-                                                        Border.cornerRadius (CornerRadius 20.0)
-                                                        Border.clipToBounds true
-                                                        Border.child (cachedImage imgUrl 40.0 40.0 Stretch.UniformToFill)
-                                                    ]
-                                                | None ->
-                                                    Border.create [
-                                                        Border.width 40.0
-                                                        Border.height 40.0
-                                                        Border.cornerRadius (CornerRadius 20.0)
-                                                        Border.background (SolidColorBrush(Color.FromRgb(29uy, 155uy, 240uy)))
-                                                        Border.child (
-                                                            TextBlock.create [
-                                                                TextBlock.text (tweet.AuthorName.Substring(0, 1).ToUpper())
-                                                                TextBlock.horizontalAlignment HorizontalAlignment.Center
-                                                                TextBlock.verticalAlignment VerticalAlignment.Center
-                                                                TextBlock.fontWeight FontWeight.Bold
-                                                                TextBlock.foreground Brushes.White
-                                                            ]
-                                                        )
-                                                    ]
-                                                // Name and handle
+                                                Border.create [
+                                                    Border.width 40.0
+                                                    Border.height 40.0
+                                                    Border.cornerRadius (CornerRadius 20.0)
+                                                    Border.background (SolidColorBrush(Color.FromRgb(29uy, 155uy, 240uy)))
+                                                    Border.child (
+                                                        TextBlock.create [
+                                                            TextBlock.text (tweet.AuthorName.Trim() |> Seq.tryHead |> Option.map (string >> _.ToUpper()) |> Option.defaultValue "X")
+                                                            TextBlock.horizontalAlignment HorizontalAlignment.Center
+                                                            TextBlock.verticalAlignment VerticalAlignment.Center
+                                                            TextBlock.fontWeight FontWeight.Bold
+                                                            TextBlock.foreground Brushes.White
+                                                        ]
+                                                    )
+                                                ]
+                                                // Name, handle and date
                                                 StackPanel.create [
                                                     StackPanel.orientation Orientation.Vertical
                                                     StackPanel.verticalAlignment VerticalAlignment.Center
@@ -389,7 +550,11 @@ module Feed =
                                                             TextBlock.fontWeight FontWeight.SemiBold
                                                         ]
                                                         TextBlock.create [
-                                                            TextBlock.text tweet.AuthorHandle
+                                                            TextBlock.text (
+                                                                [ Some tweet.AuthorHandle; tweet.Date ]
+                                                                |> List.choose id
+                                                                |> List.filter (fun s -> s <> "")
+                                                                |> String.concat " · ")
                                                             TextBlock.foreground Colors.muted
                                                             TextBlock.fontSize FontSizes.small
                                                         ]
@@ -400,12 +565,24 @@ module Feed =
                                     ]
                                 ]
 
-                                // Tweet content
+                                // Tweet content (a post can be only a photo)
                                 TextBlock.create [
                                     TextBlock.text tweet.Content
+                                    TextBlock.isVisible (tweet.Content <> "")
                                     TextBlock.textWrapping TextWrapping.Wrap
-                                    TextBlock.maxLines 6
+                                    TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                                    TextBlock.maxLines 8
                                 ]
+
+                                // Its first photo or video
+                                match tweet.Media with
+                                | Some media ->
+                                    Border.create [
+                                        Border.cornerRadius (CornerRadius 8.0)
+                                        Border.clipToBounds true
+                                        Border.child (imageSlot media 240.0 Stretch.UniformToFill)
+                                    ]
+                                | None -> ()
                             ]
                         ]
                     )
@@ -434,7 +611,7 @@ module Feed =
                                     TextBlock.fontSize FontSizes.tiny
                                     TextBlock.textTrimming TextTrimming.CharacterEllipsis
                                     TextBlock.cursor (new Cursor(StandardCursorType.Hand))
-                                    TextBlock.onPointerPressed (fun _ -> openUrlInBrowser url)
+                                    TextBlock.onPointerPressed (fun e -> e.Handled <- true; openUrlInBrowser url)
                                 ]
                             ]
                         ]
@@ -446,95 +623,189 @@ module Feed =
             match eventCache |> Map.tryFind (EventId.toBytes eventId), quoteView with
             | Some quoted, Some quoteView -> quoteView quoted
             | quoted, _ ->
-                let displayText =
-                    quoted
-                    |> Option.map (fun e ->
-                        let preview = if e.Content.Length > 50 then e.Content.Substring(0, 47) + "..." else e.Content
-                        $"📝 {preview}")
-                    |> Option.defaultValue (
-                        let noteId = Shareable.encodeNote eventId
-                        "📝 " + noteId[..15] + "...")
-                Border.create [
-                    Border.background (SolidColorBrush(Color.FromArgb(30uy, 100uy, 100uy, 255uy)))
-                    Border.cornerRadius (CornerRadius 4.0)
-                    Border.padding (Thickness(6.0, 3.0))
-                    Border.margin (Thickness(0.0, 2.0))
-                    Border.child (
-                        TextBlock.create [
-                            TextBlock.text displayText
-                            TextBlock.foreground Colors.link
-                            TextBlock.textWrapping TextWrapping.Wrap
-                            TextBlock.fontSize FontSizes.small
-                        ]
-                    )
-                ]
+                // A quote too deep to draw in full, or one that has not arrived
+                let profileOf (author: AuthorId) = profileCache |> Map.tryFind (NostrService.authorIdToBytes author)
+                shortQuoteCard profileOf quoted eventId 3
 
     /// Draws the parts of a note: text, hashtags and mentions in a row become one paragraph,
     /// images in a row (with only blank text between them) become one gallery, and only the
     /// first links get a preview card.
-    let private renderParts
+    /// Draws the inline content of one block: its text as paragraphs, between its images, link
+    /// cards and quoted notes. `cardUrls` are the links still to show as a card, shared by the
+    /// note's blocks; a link shown as a card leaves it.
+    let private renderInlines
         (profileCache: Map<byte[], UserProfile>)
         (eventCache: Map<byte[], FeedEvent>)
         (urlPreviewCache: Map<string, UrlPreview>)
         (quoteView: (FeedEvent -> Types.IView) option)
-        (parts: Content.ContentPart list) : Types.IView list =
+        (click: ContentClicks)
+        (cardUrls: string list ref)
+        (style: Types.IAttr<TextBlock> list)
+        (inlines: Markdown.Inline list) : Types.IView list =
         let views = ResizeArray<Types.IView>()
         let images = ResizeArray<string>()
-        let texts = ResizeArray<Content.ContentPart>()
+        let texts = ResizeArray<Markdown.Inline>()
         let showImages () =
             match List.ofSeq images with
             | [] -> ()
-            | [ url ] -> views.Add (singleImage url)
-            | urls -> views.Add (imageGallery urls)
+            | [ url ] -> views.Add (singleImage click url)
+            | urls -> views.Add (imageGallery click urls)
             images.Clear()
         let showText () =
-            paragraph profileCache (List.ofSeq texts) |> Option.iter views.Add
+            paragraph profileCache click style (List.ofSeq texts) |> Option.iter views.Add
             texts.Clear()
         let show view =
             showImages ()
             showText ()
             views.Add view
-        let mutable cardUrls = previewCardUrls parts
-        for part in parts do
-            match part with
-            | Content.ImagePart url ->
+        for item in inlines do
+            match item with
+            | Markdown.Part (Content.ImagePart url, _) ->
                 showText ()
                 images.Add url
-            | Content.TextPart text when images.Count > 0 && System.String.IsNullOrWhiteSpace text -> ()
-            | Content.TextPart _ | Content.HashtagPart _ | Content.MentionPart _ ->
+            | Markdown.Part (Content.TextPart text, _) when images.Count > 0 && System.String.IsNullOrWhiteSpace text -> ()
+            | Markdown.Part ((Content.TextPart _ | Content.HashtagPart _ | Content.MentionPart _), _)
+            | Markdown.Code _
+            | Markdown.Link _ ->
                 showImages ()
-                texts.Add part
-            | Content.UrlPart url when not (List.contains url cardUrls) ->
+                texts.Add item
+            | Markdown.Part (Content.UrlPart url, _) when not (List.contains url cardUrls.Value) ->
                 show (plainLink url)
-            | Content.UrlPart url ->
-                cardUrls <- cardUrls |> List.filter ((<>) url)
-                show (renderContentPart profileCache eventCache urlPreviewCache quoteView part)
-            | part ->
-                show (renderContentPart profileCache eventCache urlPreviewCache quoteView part)
+            | Markdown.Part (Content.UrlPart url as part, _) ->
+                cardUrls.Value <- cardUrls.Value |> List.filter ((<>) url)
+                show (renderContentPart profileCache eventCache urlPreviewCache quoteView click part)
+            | Markdown.Part (part, _) ->
+                show (renderContentPart profileCache eventCache urlPreviewCache quoteView click part)
         showImages ()
         showText ()
         List.ofSeq views
 
+    let private headingStyle (level: int) : Types.IAttr<TextBlock> list =
+        let size = match level with 1 -> 22.0 | 2 -> 19.0 | 3 -> 17.0 | _ -> 15.0
+        [ TextBlock.fontSize size
+          TextBlock.fontWeight FontWeight.Bold ]
+
+    let private quoteStyle: Types.IAttr<TextBlock> list = [
+        TextBlock.foreground Colors.normalText
+        TextBlock.fontStyle FontStyle.Italic
+    ]
+
+    let private quoteBlock (views: Types.IView list) =
+        Border.create [
+            Border.borderBrush Colors.quoteBar
+            Border.borderThickness (Thickness(3.0, 0.0, 0.0, 0.0))
+            Border.padding (Thickness(10.0, 2.0, 0.0, 2.0))
+            Border.child (
+                StackPanel.create [
+                    StackPanel.spacing 4.0
+                    StackPanel.children views
+                ])
+        ]
+
+    let private codeBlock (code: string) =
+        Border.create [
+            Border.background Colors.codeBackground
+            Border.cornerRadius (CornerRadius 6.0)
+            Border.padding (Thickness(10.0, 8.0))
+            Border.child (
+                TextBlock.create [
+                    TextBlock.text code
+                    TextBlock.fontFamily monospace
+                    TextBlock.fontSize 13.0
+                    lineSpacing 3.0
+                    TextBlock.textWrapping TextWrapping.Wrap
+                ])
+        ]
+
+    let private rule =
+        Border.create [
+            Border.height 1.0
+            Border.margin (Thickness(0.0, 6.0))
+            Border.background Colors.quoteBar
+        ]
+
+    // Deeper list items are drawn at this depth
+    let private maxListDepth = 5
+
+    /// A list item: its bullet or number in a column of its own, so the lines of a long item
+    /// start under its text, not under its bullet. Each depth is indented, with its own bullet.
+    let private listItem (depth: int) (number: string option) (views: Types.IView list) =
+        let marker =
+            match number with
+            | Some number -> number
+            | None -> match depth % 3 with 0 -> "•" | 1 -> "◦" | _ -> "▪"
+        Grid.create [
+            Grid.columnDefinitions "Auto,*"
+            Grid.margin (Thickness(4.0 + float (min depth maxListDepth) * 22.0, 0.0, 0.0, 0.0))
+            Grid.children [
+                TextBlock.create (noteText @ [
+                    Grid.column 0
+                    TextBlock.minWidth 12.0
+                    TextBlock.margin (Thickness(0.0, 0.0, 8.0, 0.0))
+                    TextBlock.textAlignment TextAlignment.Right
+                    TextBlock.foreground Colors.normalText
+                    TextBlock.text marker
+                ])
+                StackPanel.create [
+                    Grid.column 1
+                    StackPanel.spacing 4.0
+                    StackPanel.children views
+                ]
+            ]
+        ]
+
+    // Blocks are set apart more than the parts inside one, but a list's items stay close
+    // together, and a heading stays close to what it heads
+    let private gapBetween (previous: Markdown.Block) (block: Markdown.Block) =
+        match previous, block with
+        | Markdown.ListItem _, Markdown.ListItem _ -> 3.0
+        | Markdown.Heading _, _ -> 4.0
+        | _ -> 10.0
+
+    /// Draws a note's content: its Markdown blocks, each with its text, images, link cards and
+    /// quoted notes
     let private renderContent
         (profileCache: Map<byte[], UserProfile>)
         (eventCache: Map<byte[], FeedEvent>)
         (urlPreviewCache: Map<string, UrlPreview>)
         (quoteView: (FeedEvent -> Types.IView) option)
+        (click: ContentClicks)
         (content: string) : Types.IView =
-        match renderParts profileCache eventCache urlPreviewCache quoteView (contentParts content) with
-        | [ single ] -> single
-        | views ->
-            StackPanel.create [
-                StackPanel.orientation Orientation.Vertical
-                StackPanel.spacing 4.0
-                StackPanel.children views
-            ]
-
-    // Dialog state for showing event or author info
-    type DialogState =
-        | NoDialog
-        | ShowingEventInfo of FeedEvent
-        | ShowingAuthorInfo of AuthorId * UserProfile option * IsFollowed: bool
+        let cardUrls = ref (previewCardUrls (contentParts content))
+        let render = renderInlines profileCache eventCache urlPreviewCache quoteView click cardUrls
+        let viewsOf (block: Markdown.Block) : Types.IView list =
+            match block with
+            | Markdown.Paragraph inlines -> render [] inlines
+            | Markdown.Heading (level, inlines) -> render (headingStyle level) inlines
+            | Markdown.Quote inlines -> [ quoteBlock (render quoteStyle inlines) ]
+            | Markdown.ListItem (depth, number, inlines) -> [ listItem depth number (render [] inlines) ]
+            | Markdown.CodeBlock code -> [ codeBlock code ]
+            | Markdown.Rule -> [ rule ]
+        let stack (spacing: float) (views: Types.IView list) : Types.IView =
+            match views with
+            | [ single ] -> single
+            | views ->
+                StackPanel.create [
+                    StackPanel.orientation Orientation.Vertical
+                    StackPanel.spacing spacing
+                    StackPanel.children views
+                ]
+        match contentBlocks content with
+        // A plain note is one paragraph, with its images, link cards and quoted notes
+        | [ single ] -> stack 4.0 (viewsOf single)
+        | blocks ->
+            let previous = None :: (blocks |> List.map Some) |> List.truncate blocks.Length
+            List.zip previous blocks
+            |> List.choose (fun (previous, block) ->
+                match viewsOf block, previous with
+                | [], _ -> None
+                | views, None -> Some (stack 4.0 views)
+                | views, Some previous ->
+                    Some (Border.create [
+                        Border.margin (Thickness(0.0, gapBetween previous block, 0.0, 0.0))
+                        Border.child (stack 4.0 views)
+                    ] :> Types.IView))
+            |> stack 0.0
 
     type Model = {
         Events: FeedEvent list
@@ -546,31 +817,46 @@ module Feed =
         ScrollToTopRequests: int
         EventCache: Map<byte[], FeedEvent>
         // Notes asked for because shown notes quote them. Each is asked for once, and is drawn
-        // inside the notes that quote it, not in the feed.
-        QuotedNotes: Set<byte[]>
+        // inside the notes that quote it, not in the feed. The number is how deep it is drawn:
+        // 1 for a note quoted by a shown note, 2 for a note quoted by a quoted note, up to
+        // `maxQuoteDepth`.
+        QuotedNotes: Map<byte[], int>
         ProfileCache: Map<byte[], UserProfile>
         // Authors whose profiles were asked for because they wrote a note or a note mentions
         // them. Each is asked for once, not once by each of their notes.
         RequestedProfiles: Set<byte[]>
         UrlPreviewCache: Map<string, UrlPreview>
-        FollowedAuthors: Set<byte[]>  // Track followed status separately
-        CurrentDialog: DialogState
+        // The note whose details are shown, in place of the feed or the thread
+        EventInfo: FeedEvent option
+        // What others did with each note, by note id bytes: replies, reposts, reactions, zaps
+        Interactions: Map<byte[], NoteInteractions>
     }
 
     type Msg =
         | EventReceived of FeedEvent
         | ProfileUpdated of byte[] * UserProfile
-        | EventsCached of FeedEvent list
+        // Notes for a thread: kept and counted, but not shown in the feed
+        | ThreadNotesReceived of FeedEvent list
+        | RepostReceived of NoteRepost
+        | ReactionReceived of Reaction
+        | ZapReceived of Zap
         | Clear
         // Context menu actions
         | ViewThread of FeedEvent
-        | ViewAuthor of FeedEvent
+        // Also a click on a profile picture
+        | ViewAuthor of AuthorId
         | ViewEventInfo of FeedEvent
-        | SubscribeToAuthor of AuthorId
-        | CloseDialog
-        // Profile follow status update
-        | AuthorFollowed of AuthorId
-        | AuthorUnfollowed of AuthorId
+        // A click on a picture of a note: its pictures, and the one clicked
+        | ViewImage of urls: string list * url: string
+        // A click on a hashtag in a note
+        | ViewHashtag of string
+        // A click on a relay: its page is wanted
+        | ViewRelay of string
+        // A click on a mention in a note: its author, and the relays the mention names
+        | ViewMention of AuthorId * relays: string list
+        | CloseEventInfo
+        // The relays the shown note came from, as Ndk knows them
+        | EventInfoRelaysSeen of EventId * string list
         // URL preview
         | UrlPreviewReceivedFull of url: string * preview: UrlPreview
         // Scrolling
@@ -579,15 +865,34 @@ module Feed =
         // Note actions
         | ReplyRequested of FeedEvent
         | RepostRequested of FeedEvent
+        | QuoteRequested of FeedEvent
+        // Notes the compose box quotes, for their short cards
+        | QuotesWanted of EventId list
 
     type ExternalMsg =
         | NoOp
         | RequestProfile of AuthorId
         | RequestEvents of EventId list
-        | SubscribeAuthor of AuthorId
         | RequestUrlPreview of string
         | StartReply of FeedEvent
         | RequestRepost of FeedEvent
+        // A note is to be quoted in a new note: the compose box opens with it
+        | StartQuote of FeedEvent
+        // A note was clicked: it is shown alone, with its replies
+        | OpenThread of FeedEvent
+        // "View Author": the author's page is shown in place of the feed. A mention can name
+        // relays where to look for them (an nprofile's)
+        | OpenAuthor of AuthorId * relays: string list
+        // A note's info is shown: the relays it came from are wanted
+        | EventInfoShown of FeedEvent
+        // The note's info was closed: they are not wanted anymore
+        | EventInfoClosed
+        // A picture of a note is to be shown larger, with the note's other pictures
+        | OpenImages of urls: string list * index: int
+        // The notes tagged with a hashtag are to be listed
+        | OpenHashtag of string
+        // A relay's page is to be shown: its information (NIP-11)
+        | OpenRelay of string
         | Batch of ExternalMsg list
 
     let init () = {
@@ -596,15 +901,15 @@ module Feed =
         IsAtTop = true
         ScrollToTopRequests = 0
         EventCache = Map.empty
-        QuotedNotes = Set.empty
+        QuotedNotes = Map.empty
         ProfileCache = Map.empty
         RequestedProfiles = Set.empty
         UrlPreviewCache = Map.empty
-        FollowedAuthors = Set.empty
-        CurrentDialog = NoDialog
+        EventInfo = None
+        Interactions = Map.empty
     }
 
-    /// The feed of another account: its notes, follows and dialog are dropped. The notes,
+    /// The feed of another account: its notes and the note's info it shows are dropped. The notes,
     /// profiles and link previews already loaded are kept, since they are the same for every account.
     let forAnotherAccount (model: Model) =
         { init () with
@@ -612,6 +917,7 @@ module Feed =
             ProfileCache = model.ProfileCache
             RequestedProfiles = model.RequestedProfiles
             UrlPreviewCache = model.UrlPreviewCache
+            Interactions = model.Interactions
             // The new feed starts at the top
             ScrollToTopRequests = model.ScrollToTopRequests + 1 }
 
@@ -626,83 +932,132 @@ module Feed =
             Events = model.HeldEvents @ model.Events |> List.sortByDescending _.CreatedAt
             HeldEvents = [] }
 
+    let private batch (msgs: ExternalMsg list) =
+        match msgs with
+        | [] -> NoOp
+        | [ single ] -> single
+        | many -> Batch many
+
+    // Asks once for the profiles of these authors, unless they are loaded
+    let private askProfiles (authors: AuthorId list) (model: Model) =
+        let wanted =
+            authors
+            |> List.distinctBy NostrService.authorIdToBytes
+            |> List.filter (fun author ->
+                let key = NostrService.authorIdToBytes author
+                not (model.ProfileCache.ContainsKey key || model.RequestedProfiles.Contains key))
+        { model with
+            RequestedProfiles =
+                wanted |> List.fold (fun requested author -> Set.add (NostrService.authorIdToBytes author) requested) model.RequestedProfiles },
+        wanted |> List.map RequestProfile
+
+    /// How deep quotes are drawn in full: a quoted note, and the notes it quotes. The notes one
+    /// level deeper are drawn as a short card, with their author and first lines.
+    let private maxQuoteDepth = 2
+
+    /// Asks for what a note shows, each the first time it is seen unless already loaded: the
+    /// names of its author and of the people it mentions, previews of its links, and the notes
+    /// it quotes, to draw at `quoteDepth`, down to the short cards below maxQuoteDepth. None asks
+    /// for no quotes. Notes asked for as quotes are not shown in the feed.
+    let private askForWhatItShows (quoteDepth: int option) (event: FeedEvent) (model: Model) =
+        let parts = contentParts event.Content
+        let newQuotedNotes =
+            match quoteDepth with
+            | Some depth when depth <= maxQuoteDepth + 1 ->
+                parts
+                |> List.choose (function Content.EventPart (eventId, _, _) -> Some eventId | _ -> None)
+                |> List.distinctBy EventId.toBytes
+                |> List.filter (fun eventId ->
+                    let key = EventId.toBytes eventId
+                    not (model.EventCache.ContainsKey key || model.QuotedNotes.ContainsKey key))
+                |> List.map (fun eventId -> eventId, depth)
+            | _ -> []
+        let newPreviewUrls =
+            previewCardUrls parts
+            |> List.filter (fun url -> not (model.UrlPreviewCache.ContainsKey url))
+        let model, profileRequests =
+            askProfiles
+                (event.Author :: (parts |> List.choose (function Content.MentionPart (author, _) -> Some author | _ -> None)))
+                { model with
+                    QuotedNotes =
+                        newQuotedNotes
+                        |> List.fold (fun quoted (eventId, depth) -> Map.add (EventId.toBytes eventId) depth quoted) model.QuotedNotes
+                    UrlPreviewCache = newPreviewUrls |> List.fold (fun cache url -> Map.add url PreviewPending cache) model.UrlPreviewCache }
+        model,
+        profileRequests
+        @ [ for url in newPreviewUrls do yield RequestUrlPreview url
+            if not newQuotedNotes.IsEmpty then yield RequestEvents (List.map fst newQuotedNotes) ]
+
+    // A note as the cache keeps it: with its author's name, and the relays of an earlier copy
+    let private toCache (event: FeedEvent) (model: Model) =
+        let authorName =
+            model.ProfileCache
+            |> Map.tryFind (NostrService.authorIdToBytes event.Author)
+            |> Option.bind (fun p -> p.DisplayName |> Option.orElse p.Name)
+        let relays =
+            match model.EventCache |> Map.tryFind (EventId.toBytes event.Id) with
+            | Some existing -> (existing.Relays @ event.Relays) |> List.distinct
+            | None -> event.Relays
+        { event with AuthorName = authorName; Relays = relays }
+
+    // A reply counts for the note it replies to
+    let private countReply (event: FeedEvent) (interactions: Map<byte[], NoteInteractions>) =
+        match event.ReplyTo with
+        | Some parent -> interactions |> NoteInteractions.addReply parent event.Id
+        | None -> interactions
+
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
         | EventReceived event ->
-            let authorBytes = NostrService.authorIdToBytes event.Author
             let eventBytes = EventId.toBytes event.Id
-
-            let authorName =
-                model.ProfileCache
-                |> Map.tryFind authorBytes
-                |> Option.bind (fun p -> p.DisplayName |> Option.orElse p.Name)
-
-            // Check if we already have this event and merge relay sources
-            let existingEvent = model.EventCache |> Map.tryFind eventBytes
-            let mergedRelays =
-                match existingEvent with
-                | Some existing ->
-                    (existing.Relays @ event.Relays) |> List.distinct
-                | None ->
-                    event.Relays
-
-            let eventWithAuthor = { event with AuthorName = authorName; Relays = mergedRelays }
+            let eventWithAuthor = toCache event model
 
             // Replies and quoted notes are not shown, only cached for the notes that quote them.
             // A note already shown is updated in place. Other notes are held while the feed is
             // scrolled down, and shown once it is back at the top.
             let isShown = model.Events |> List.exists (fun e -> EventId.toBytes e.Id = eventBytes)
-            let isFeedNote = event.ReplyTo.IsNone && not (model.QuotedNotes.Contains eventBytes)
+            let quotedAt = model.QuotedNotes |> Map.tryFind eventBytes
+            let isFeedNote = event.ReplyTo.IsNone && quotedAt.IsNone
             let updatedEvents, updatedHeldEvents =
                 if isShown || (isFeedNote && model.IsAtTop) then insertNote eventWithAuthor model.Events, model.HeldEvents
                 elif isFeedNote then model.Events, insertNote eventWithAuthor model.HeldEvents
                 else model.Events, model.HeldEvents
 
-            let updatedEventCache = model.EventCache |> Map.add eventBytes eventWithAuthor
+            // The notes a feed note quotes are asked for the first time it is seen, and so are
+            // the notes a quoted note quotes, to be drawn one level deeper
+            let quoteDepth = if isFeedNote then Some 1 else quotedAt |> Option.map ((+) 1)
+            let model, requests =
+                askForWhatItShows quoteDepth eventWithAuthor
+                    { model with
+                        Events = updatedEvents
+                        HeldEvents = updatedHeldEvents
+                        EventCache = model.EventCache |> Map.add eventBytes eventWithAuthor
+                        Interactions = countReply event model.Interactions }
+            model, batch requests
 
-            // The notes a feed note quotes are asked for the first time it is seen, unless cached
-            let newQuotedNotes =
-                if isFeedNote then
-                    contentParts event.Content
-                    |> List.choose (function Content.EventPart (eventId, _, _) -> Some eventId | _ -> None)
-                    |> List.distinctBy EventId.toBytes
-                    |> List.filter (fun eventId ->
-                        let key = EventId.toBytes eventId
-                        not (updatedEventCache.ContainsKey key || model.QuotedNotes.Contains key))
-                else []
+        | ThreadNotesReceived notes ->
+            notes
+            |> List.fold (fun (model, requests) note ->
+                let cached = toCache note model
+                let model, more =
+                    askForWhatItShows (Some 1) cached
+                        { model with
+                            EventCache = model.EventCache |> Map.add (EventId.toBytes note.Id) cached
+                            Interactions = countReply note model.Interactions }
+                model, requests @ more) (model, [])
+            |> fun (model, requests) -> model, batch requests
 
-            // The note shows the names of its author and of the people it mentions
-            let wantedProfiles =
-                event.Author
-                :: (contentParts event.Content
-                    |> List.choose (function Content.MentionPart (author, _) -> Some author | _ -> None))
-                |> List.distinctBy NostrService.authorIdToBytes
-                |> List.filter (fun author ->
-                    let key = NostrService.authorIdToBytes author
-                    not (model.ProfileCache.ContainsKey key || model.RequestedProfiles.Contains key))
+        | RepostReceived repost ->
+            let model, requests = askProfiles [ repost.Author ] model
+            { model with Interactions = model.Interactions |> NoteInteractions.addRepost repost }, batch requests
 
-            // Links the note shows a card for get one preview request each, the first time they are seen
-            let newPreviewUrls =
-                previewCardUrls (contentParts event.Content)
-                |> List.filter (fun url -> not (model.UrlPreviewCache.ContainsKey url))
-            let updatedPreviewCache =
-                newPreviewUrls |> List.fold (fun cache url -> Map.add url PreviewPending cache) model.UrlPreviewCache
+        | ReactionReceived reaction ->
+            let model, requests = askProfiles [ reaction.Author ] model
+            { model with Interactions = model.Interactions |> NoteInteractions.addReaction reaction }, batch requests
 
-            let externalMsg =
-                match [ for author in wantedProfiles do yield RequestProfile author
-                        for url in newPreviewUrls do yield RequestUrlPreview url
-                        if not newQuotedNotes.IsEmpty then yield RequestEvents newQuotedNotes ] with
-                | [] -> NoOp
-                | [ single ] -> single
-                | many -> Batch many
-
-            { model with
-                Events = updatedEvents
-                HeldEvents = updatedHeldEvents
-                EventCache = updatedEventCache
-                QuotedNotes = newQuotedNotes |> List.fold (fun quoted eventId -> Set.add (EventId.toBytes eventId) quoted) model.QuotedNotes
-                RequestedProfiles = wantedProfiles |> List.fold (fun requested author -> Set.add (NostrService.authorIdToBytes author) requested) model.RequestedProfiles
-                UrlPreviewCache = updatedPreviewCache }, externalMsg
+        | ZapReceived zap ->
+            let model, requests = askProfiles (Option.toList zap.Sender) model
+            { model with Interactions = model.Interactions |> NoteInteractions.addZap zap }, batch requests
 
         | ProfileUpdated (authorBytes, profile) ->
             let authorHex = NostrService.formatAuthorId profile.AuthorId
@@ -730,59 +1085,43 @@ module Feed =
                 Events = withAuthorName model.Events
                 HeldEvents = withAuthorName model.HeldEvents }, NoOp
 
-        | EventsCached events ->
-            let updatedCache =
-                events
-                |> List.fold (fun cache e ->
-                    Map.add (EventId.toBytes e.Id) e cache
-                ) model.EventCache
-            { model with EventCache = updatedCache }, NoOp
-
         | Clear ->
             { model with Events = []; HeldEvents = [] }, NoOp
 
-        | ViewThread _event ->
-            // TODO: Implement thread view navigation
-            model, NoOp
+        | ViewThread event ->
+            { model with EventInfo = None }, OpenThread event
 
-        | ViewAuthor event ->
-            let authorBytes = NostrService.authorIdToBytes event.Author
-            let profile = model.ProfileCache |> Map.tryFind authorBytes
-            let isFollowed = model.FollowedAuthors |> Set.contains authorBytes
-            { model with CurrentDialog = ShowingAuthorInfo (event.Author, profile, isFollowed) }, NoOp
+        | ViewAuthor author ->
+            model, OpenAuthor (author, [])
+
+        | ViewMention (author, relays) ->
+            model, OpenAuthor (author, relays)
 
         | ViewEventInfo event ->
-            { model with CurrentDialog = ShowingEventInfo event }, NoOp
+            { model with EventInfo = Some event }, EventInfoShown event
 
-        | SubscribeToAuthor author ->
-            { model with CurrentDialog = NoDialog }, SubscribeAuthor author
+        | ViewImage (urls, url) ->
+            model, OpenImages (urls, urls |> List.tryFindIndex ((=) url) |> Option.defaultValue 0)
 
-        | CloseDialog ->
-            { model with CurrentDialog = NoDialog }, NoOp
+        | ViewRelay relay ->
+            model, OpenRelay relay
 
-        | AuthorFollowed author ->
-            let authorBytes = NostrService.authorIdToBytes author
-            // Add to FollowedAuthors set
-            let updatedFollowed = model.FollowedAuthors |> Set.add authorBytes
-            // Also update the dialog if it's showing this author
-            let updatedDialog =
-                match model.CurrentDialog with
-                | ShowingAuthorInfo (dialogAuthor, profile, _) when NostrService.authorIdToBytes dialogAuthor = authorBytes ->
-                    ShowingAuthorInfo (dialogAuthor, profile, true)
-                | other -> other
-            { model with FollowedAuthors = updatedFollowed; CurrentDialog = updatedDialog }, NoOp
+        | ViewHashtag tag ->
+            model, OpenHashtag tag
 
-        | AuthorUnfollowed author ->
-            let authorBytes = NostrService.authorIdToBytes author
-            // Remove from FollowedAuthors set
-            let updatedFollowed = model.FollowedAuthors |> Set.remove authorBytes
-            // Also update the dialog if it's showing this author
-            let updatedDialog =
-                match model.CurrentDialog with
-                | ShowingAuthorInfo (dialogAuthor, profile, _) when NostrService.authorIdToBytes dialogAuthor = authorBytes ->
-                    ShowingAuthorInfo (dialogAuthor, profile, false)
-                | other -> other
-            { model with FollowedAuthors = updatedFollowed; CurrentDialog = updatedDialog }, NoOp
+        | EventInfoRelaysSeen (eventId, relays) ->
+            match model.EventInfo with
+            | Some event when EventId.toBytes event.Id = EventId.toBytes eventId ->
+                let relays =
+                    event.Relays @ relays
+                    |> List.filter (System.String.IsNullOrWhiteSpace >> not)
+                    |> List.distinct
+                    |> List.sort
+                { model with EventInfo = Some { event with Relays = relays } }, NoOp
+            | _ -> model, NoOp
+
+        | CloseEventInfo ->
+            { model with EventInfo = None }, EventInfoClosed
 
         | UrlPreviewReceivedFull (url, preview) ->
             let updatedCache = model.UrlPreviewCache |> Map.add url preview
@@ -801,11 +1140,37 @@ module Feed =
         | ReplyRequested event ->
             model, StartReply event
 
+        // Asked for once, as quoted notes, which keeps them out of the feed. Drawn as short cards,
+        // so the notes they quote are not asked for.
+        | QuotesWanted eventIds ->
+            let wanted =
+                eventIds
+                |> List.distinctBy EventId.toHex
+                |> List.filter (fun eventId ->
+                    let key = EventId.toBytes eventId
+                    not (model.EventCache.ContainsKey key || model.QuotedNotes.ContainsKey key))
+            if wanted.IsEmpty then model, NoOp
+            else
+                { model with
+                    QuotedNotes =
+                        wanted |> List.fold (fun quoted eventId -> Map.add (EventId.toBytes eventId) (maxQuoteDepth + 1) quoted) model.QuotedNotes },
+                RequestEvents wanted
+
+        | QuoteRequested event ->
+            model, StartQuote event
+
         | RepostRequested event ->
             model, RequestRepost event
 
-    // Only text notes can be replied to and reposted
-    let private acceptsActions (event: FeedEvent) = event.Kind = Kind.Text
+    // Only text notes can be replied to, reposted and quoted
+    let acceptsActions (event: FeedEvent) = event.Kind = Kind.Text
+
+    /// How a new note quotes a note in its text (NIP-21): an nevent with its author, its kind
+    /// and two of the relays it came from, which publishing turns into "q" and "p" tags (NIP-18)
+    let quoteReference (model: Model) (note: FeedEvent) =
+        // The cached copy has every relay it came from
+        let note = model.EventCache |> Map.tryFind (EventId.toBytes note.Id) |> Option.defaultValue note
+        "nostr:" + Shareable.encodeNevent (note.Id, List.truncate 2 note.Relays, Some note.Author, Some note.Kind)
 
     // Context menu for each event
     let private eventContextMenu (event: FeedEvent) dispatch =
@@ -820,13 +1185,17 @@ module Feed =
                         MenuItem.header "Repost"
                         MenuItem.onClick (fun _ -> dispatch (RepostRequested event))
                     ]
+                    MenuItem.create [
+                        MenuItem.header "Quote"
+                        MenuItem.onClick (fun _ -> dispatch (QuoteRequested event))
+                    ]
                 MenuItem.create [
                     MenuItem.header "View Thread"
                     MenuItem.onClick (fun _ -> dispatch (ViewThread event))
                 ]
                 MenuItem.create [
                     MenuItem.header "View Author"
-                    MenuItem.onClick (fun _ -> dispatch (ViewAuthor event))
+                    MenuItem.onClick (fun _ -> dispatch (ViewAuthor event.Author))
                 ]
                 MenuItem.create [
                     MenuItem.header "Info"
@@ -835,361 +1204,9 @@ module Feed =
             ]
         ]
 
-    // Dialog for showing event info
-    let private eventInfoDialog (event: FeedEvent) dispatch =
-        let noteId = Shareable.encodeNote event.Id
-        let neventId = Shareable.encodeNevent (event.Id, event.Relays, Some event.Author, Some event.Kind)
-        let npub = NostrService.formatAuthorId event.Author
-        let kindValue = int event.Kind
-        let kindName = event.Kind.ToString()
-
-        Border.create [
-            Border.background (SolidColorBrush(Color.FromArgb(220uy, 30uy, 30uy, 35uy)))
-            Border.padding (Thickness 20.0)
-            Border.cornerRadius (CornerRadius 10.0)
-            Border.child (
-                StackPanel.create [
-                    StackPanel.orientation Orientation.Vertical
-                    StackPanel.spacing 15.0
-                    StackPanel.width 500.0
-                    StackPanel.children [
-                        // Header
-                        DockPanel.create [
-                            DockPanel.children [
-                                TextBlock.create (Attrs.subheading @ [
-                                    TextBlock.dock Dock.Left
-                                    TextBlock.text "Event Info"
-                                ])
-                                Button.create [
-                                    Button.dock Dock.Right
-                                    Button.content "X"
-                                    Button.padding (Thickness(8.0, 4.0))
-                                    Button.onClick (fun _ -> dispatch CloseDialog)
-                                ]
-                            ]
-                        ]
-
-                        // Kind
-                        StackPanel.create [
-                            StackPanel.orientation Orientation.Vertical
-                            StackPanel.spacing 3.0
-                            StackPanel.children [
-                                TextBlock.create (Attrs.caption @ [
-                                    TextBlock.text "Kind"
-                                ])
-                                TextBlock.create [
-                                    TextBlock.text $"{kindName} ({kindValue})"
-                                    TextBlock.textWrapping TextWrapping.Wrap
-                                ]
-                            ]
-                        ]
-
-                        // Event ID (note1...)
-                        StackPanel.create [
-                            StackPanel.orientation Orientation.Vertical
-                            StackPanel.spacing 3.0
-                            StackPanel.children [
-                                TextBlock.create (Attrs.caption @ [
-                                    TextBlock.text "Event ID (note)"
-                                ])
-                                SelectableTextBlock.create [
-                                    SelectableTextBlock.text noteId
-                                    SelectableTextBlock.textWrapping TextWrapping.Wrap
-                                    SelectableTextBlock.fontSize FontSizes.small
-                                    SelectableTextBlock.fontFamily (FontFamily("Consolas, monospace"))
-                                ]
-                            ]
-                        ]
-
-                        // NIP-19 Pointer (nevent1...)
-                        StackPanel.create [
-                            StackPanel.orientation Orientation.Vertical
-                            StackPanel.spacing 3.0
-                            StackPanel.children [
-                                TextBlock.create (Attrs.caption @ [
-                                    TextBlock.text "NIP-19 Pointer (nevent)"
-                                ])
-                                SelectableTextBlock.create [
-                                    SelectableTextBlock.text neventId
-                                    SelectableTextBlock.textWrapping TextWrapping.Wrap
-                                    SelectableTextBlock.fontSize FontSizes.small
-                                    SelectableTextBlock.fontFamily (FontFamily("Consolas, monospace"))
-                                ]
-                            ]
-                        ]
-
-                        // Author npub with button
-                        StackPanel.create [
-                            StackPanel.orientation Orientation.Vertical
-                            StackPanel.spacing 3.0
-                            StackPanel.children [
-                                TextBlock.create (Attrs.caption @ [
-                                    TextBlock.text "Author"
-                                ])
-                                DockPanel.create [
-                                    DockPanel.children [
-                                        Button.create [
-                                            Button.dock Dock.Right
-                                            Button.content "View"
-                                            Button.padding (Thickness(8.0, 4.0))
-                                            Button.margin (Thickness(10.0, 0.0, 0.0, 0.0))
-                                            Button.onClick (fun _ -> dispatch (ViewAuthor event))
-                                        ]
-                                        SelectableTextBlock.create [
-                                            SelectableTextBlock.text npub
-                                            SelectableTextBlock.textWrapping TextWrapping.Wrap
-                                            SelectableTextBlock.fontSize FontSizes.small
-                                            SelectableTextBlock.fontFamily (FontFamily("Consolas, monospace"))
-                                            SelectableTextBlock.verticalAlignment VerticalAlignment.Center
-                                        ]
-                                    ]
-                                ]
-                            ]
-                        ]
-
-                        // Created At
-                        StackPanel.create [
-                            StackPanel.orientation Orientation.Vertical
-                            StackPanel.spacing 3.0
-                            StackPanel.children [
-                                TextBlock.create (Attrs.caption @ [
-                                    TextBlock.text "Created At"
-                                ])
-                                TextBlock.create [
-                                    TextBlock.text (event.CreatedAt.ToString("yyyy-MM-dd HH:mm:ss UTC"))
-                                ]
-                            ]
-                        ]
-
-                        // Relays
-                        StackPanel.create [
-                            StackPanel.orientation Orientation.Vertical
-                            StackPanel.spacing 3.0
-                            StackPanel.children [
-                                TextBlock.create (Attrs.caption @ [
-                                    TextBlock.text $"Relays ({event.Relays.Length})"
-                                ])
-                                StackPanel.create [
-                                    StackPanel.orientation Orientation.Vertical
-                                    StackPanel.spacing 2.0
-                                    StackPanel.children [
-                                        for relay in event.Relays do
-                                            TextBlock.create [
-                                                TextBlock.text relay
-                                                TextBlock.fontSize FontSizes.small
-                                                TextBlock.foreground Colors.link
-                                            ]
-                                    ]
-                                ]
-                            ]
-                        ]
-
-                        // Content
-                        StackPanel.create [
-                            StackPanel.orientation Orientation.Vertical
-                            StackPanel.spacing 3.0
-                            StackPanel.children [
-                                TextBlock.create (Attrs.caption @ [
-                                    TextBlock.text "Content"
-                                ])
-                                ScrollViewer.create [
-                                    ScrollViewer.maxHeight 100.0
-                                    ScrollViewer.content (
-                                        SelectableTextBlock.create [
-                                            SelectableTextBlock.text event.Content
-                                            SelectableTextBlock.textWrapping TextWrapping.Wrap
-                                            SelectableTextBlock.fontSize FontSizes.small
-                                        ]
-                                    )
-                                ]
-                            ]
-                        ]
-
-                        // Raw JSON
-                        StackPanel.create [
-                            StackPanel.orientation Orientation.Vertical
-                            StackPanel.spacing 3.0
-                            StackPanel.children [
-                                TextBlock.create (Attrs.caption @ [
-                                    TextBlock.text "JSON"
-                                ])
-                                ScrollViewer.create [
-                                    ScrollViewer.maxHeight 150.0
-                                    ScrollViewer.content (
-                                        SelectableTextBlock.create [
-                                            SelectableTextBlock.text event.RawJson
-                                            SelectableTextBlock.textWrapping TextWrapping.NoWrap
-                                            SelectableTextBlock.fontSize FontSizes.small
-                                            SelectableTextBlock.fontFamily (FontFamily("Consolas, monospace"))
-                                        ]
-                                    )
-                                ]
-                            ]
-                        ]
-                    ]
-                ]
-            )
-        ]
-
-    // Dialog for showing author info
-    let private authorInfoDialog (author: AuthorId) (profile: UserProfile option) (isFollowed: bool) dispatch =
-        let npub = NostrService.formatAuthorId author
-
-        Border.create [
-            Border.background (SolidColorBrush(Color.FromArgb(220uy, 30uy, 30uy, 35uy)))
-            Border.padding (Thickness 20.0)
-            Border.cornerRadius (CornerRadius 10.0)
-            Border.child (
-                StackPanel.create [
-                    StackPanel.orientation Orientation.Vertical
-                    StackPanel.spacing 15.0
-                    StackPanel.width 450.0
-                    StackPanel.children [
-                        // Header
-                        DockPanel.create [
-                            DockPanel.children [
-                                TextBlock.create (Attrs.subheading @ [
-                                    TextBlock.dock Dock.Left
-                                    TextBlock.text "Author Info"
-                                ])
-                                Button.create [
-                                    Button.dock Dock.Right
-                                    Button.content "X"
-                                    Button.padding (Thickness(8.0, 4.0))
-                                    Button.onClick (fun _ -> dispatch CloseDialog)
-                                ]
-                            ]
-                        ]
-
-                        // Profile Picture
-                        let hasPicture = profile |> Option.map (fun p -> p.PictureData.IsSome || p.Picture.IsSome) |> Option.defaultValue false
-                        if hasPicture then
-                            Border.create [
-                                Border.width 80.0
-                                Border.height 80.0
-                                Border.cornerRadius (CornerRadius 40.0)
-                                Border.clipToBounds true
-                                Border.horizontalAlignment HorizontalAlignment.Center
-                                Border.child (profileImage profile 80.0 80.0 Stretch.UniformToFill)
-                            ]
-                        else
-                            let authorBytes = NostrService.authorIdToBytes author
-                            Border.create [
-                                Border.width 80.0
-                                Border.height 80.0
-                                Border.cornerRadius (CornerRadius 40.0)
-                                Border.background (Colors.avatarFromBytes authorBytes)
-                                Border.horizontalAlignment HorizontalAlignment.Center
-                                Border.child (
-                                    TextBlock.create [
-                                        TextBlock.horizontalAlignment HorizontalAlignment.Center
-                                        TextBlock.verticalAlignment VerticalAlignment.Center
-                                        TextBlock.foreground Colors.buttonText
-                                        TextBlock.fontWeight FontWeight.Bold
-                                        TextBlock.fontSize 32.0
-                                        TextBlock.text (
-                                            profile
-                                            |> Option.bind (fun p -> p.DisplayName |> Option.orElse p.Name)
-                                            |> Option.map (fun n -> if n.Length > 0 then n.[0..0].ToUpper() else "?")
-                                            |> Option.defaultValue "?"
-                                        )
-                                    ]
-                                )
-                            ]
-
-                        // Display Name
-                        match profile |> Option.bind (fun p -> p.DisplayName |> Option.orElse p.Name) with
-                        | Some name ->
-                            StackPanel.create [
-                                StackPanel.orientation Orientation.Vertical
-                                StackPanel.spacing 3.0
-                                StackPanel.children [
-                                    TextBlock.create (Attrs.caption @ [
-                                        TextBlock.text "Name"
-                                    ])
-                                    TextBlock.create [
-                                        TextBlock.text name
-                                        TextBlock.fontSize FontSizes.medium
-                                        TextBlock.fontWeight FontWeight.SemiBold
-                                    ]
-                                ]
-                            ]
-                        | None -> ()
-
-                        // NIP-05
-                        match profile |> Option.bind _.Nip05 with
-                        | Some nip05 ->
-                            StackPanel.create [
-                                StackPanel.orientation Orientation.Vertical
-                                StackPanel.spacing 3.0
-                                StackPanel.children [
-                                    TextBlock.create (Attrs.caption @ [
-                                        TextBlock.text "NIP-05"
-                                    ])
-                                    TextBlock.create [
-                                        TextBlock.text nip05
-                                        TextBlock.foreground Colors.link
-                                    ]
-                                ]
-                            ]
-                        | None -> ()
-
-                        // NPub
-                        StackPanel.create [
-                            StackPanel.orientation Orientation.Vertical
-                            StackPanel.spacing 3.0
-                            StackPanel.children [
-                                TextBlock.create (Attrs.caption @ [
-                                    TextBlock.text "Public Key (npub)"
-                                ])
-                                SelectableTextBlock.create [
-                                    SelectableTextBlock.text npub
-                                    SelectableTextBlock.textWrapping TextWrapping.Wrap
-                                    SelectableTextBlock.fontSize FontSizes.small
-                                    SelectableTextBlock.fontFamily (FontFamily("Consolas, monospace"))
-                                ]
-                            ]
-                        ]
-
-                        // About
-                        match profile |> Option.bind (fun p -> p.About) with
-                        | Some about when not (System.String.IsNullOrWhiteSpace about) ->
-                            StackPanel.create [
-                                StackPanel.orientation Orientation.Vertical
-                                StackPanel.spacing 3.0
-                                StackPanel.children [
-                                    TextBlock.create (Attrs.caption @ [
-                                        TextBlock.text "About"
-                                    ])
-                                    ScrollViewer.create [
-                                        ScrollViewer.maxHeight 100.0
-                                        ScrollViewer.content (
-                                            TextBlock.create [
-                                                TextBlock.text about
-                                                TextBlock.textWrapping TextWrapping.Wrap
-                                            ]
-                                        )
-                                    ]
-                                ]
-                            ]
-                        | _ -> ()
-
-                        // Subscribe button
-                        Button.create (Attrs.primaryButton @ [
-                            Button.content (if isFollowed then "Already Following" else "Subscribe")
-                            Button.horizontalAlignment HorizontalAlignment.Stretch
-                            Button.padding (Thickness(12.0, 8.0))
-                            Button.isEnabled (not isFollowed)
-                            Button.onClick (fun _ -> dispatch (SubscribeToAuthor author))
-                        ])
-                    ]
-                ]
-            )
-        ]
-
     /// Everything one note of the feed shows. The feed list redraws a note only when its row
     /// changes, so the row holds the parts of the caches that the note shows.
-    type private FeedRow = {
+    type FeedRow = {
         Key: string
         Event: FeedEvent
         Author: UserProfile option
@@ -1199,31 +1216,39 @@ module Feed =
         Previews: Map<string, UrlPreview>
     }
 
-    let private feedRow (store: DomainStore) (model: Model) (event: FeedEvent) =
+    /// An author's profile: the store's, or else the feed's
+    let profileOf (store: DomainStore) (model: Model) (author: AuthorId) =
+        DomainStore.getCachedProfile author store
+        |> Option.map (fun cached ->
+            // Convert CachedProfile to UserProfile for legacy view code
+            { UserProfile.AuthorId = cached.Profile.AuthorId
+              Name = cached.Profile.Name
+              DisplayName = cached.Profile.DisplayName
+              About = cached.Profile.About
+              Picture = cached.Profile.Picture
+              PictureData = cached.PictureData
+              Nip05 = cached.Profile.Nip05 })
+        |> Option.orElse (model.ProfileCache |> Map.tryFind (NostrService.authorIdToBytes author))
+
+    let feedRow (store: DomainStore) (model: Model) (event: FeedEvent) =
         let entries (cache: Map<'key, 'value>) (keys: 'key list) =
             keys
             |> List.choose (fun key -> cache |> Map.tryFind key |> Option.map (fun value -> key, value))
             |> Map.ofList
-        // Profile from DomainStore, falling back to legacy cache
-        let profileOf (author: AuthorId) =
-            DomainStore.getCachedProfile author store
-            |> Option.map (fun cached ->
-                // Convert CachedProfile to UserProfile for legacy view code
-                { UserProfile.AuthorId = cached.Profile.AuthorId
-                  Name = cached.Profile.Name
-                  DisplayName = cached.Profile.DisplayName
-                  About = cached.Profile.About
-                  Picture = cached.Profile.Picture
-                  PictureData = cached.PictureData
-                  Nip05 = cached.Profile.Nip05 })
-            |> Option.orElse (model.ProfileCache |> Map.tryFind (NostrService.authorIdToBytes author))
+        let profileOf = profileOf store model
 
-        // The notes this one quotes are drawn inside it, so the row also carries what they show
-        let quotedNotes =
-            contentParts event.Content
+        let quotesOf (note: FeedEvent) =
+            contentParts note.Content
             |> List.choose (function
                 | Content.EventPart (eventId, _, _) -> model.EventCache |> Map.tryFind (EventId.toBytes eventId)
                 | _ -> None)
+        // The notes this one quotes are drawn inside it, and so are the notes they quote, down
+        // to maxQuoteDepth, so the row also carries what they show
+        let quotedNotes =
+            let rec down depth notes =
+                if depth > maxQuoteDepth || List.isEmpty notes then []
+                else notes @ down (depth + 1) (List.collect quotesOf notes)
+            down 1 (quotesOf event)
         let parts = contentParts event.Content @ (quotedNotes |> List.collect (fun quoted -> contentParts quoted.Content))
         let mentioned =
             parts
@@ -1250,9 +1275,9 @@ module Feed =
 
     // Rows are rebuilt on every render, so their parts are compared by reference first.
     // Profile pictures are compared by reference only: comparing their bytes is too slow.
-    let private sameEvent (a: FeedEvent) (b: FeedEvent) = obj.ReferenceEquals(a, b) || a = b
+    let sameEvent (a: FeedEvent) (b: FeedEvent) = obj.ReferenceEquals(a, b) || a = b
 
-    let private sameProfile (a: UserProfile) (b: UserProfile) =
+    let sameProfile (a: UserProfile) (b: UserProfile) =
         obj.ReferenceEquals(a, b)
         || ({ a with PictureData = None } = { b with PictureData = None }
             && match a.PictureData, b.PictureData with
@@ -1260,47 +1285,137 @@ module Feed =
                | None, None -> true
                | _ -> false)
 
-    let private sameOption same (a: 'value option) (b: 'value option) =
+    let sameOption same (a: 'value option) (b: 'value option) =
         match a, b with
         | Some x, Some y -> same x y
         | None, None -> true
         | _ -> false
 
-    let private sameEntries same (a: Map<'key, 'value>) (b: Map<'key, 'value>) =
+    let sameEntries same (a: Map<'key, 'value>) (b: Map<'key, 'value>) =
         a.Count = b.Count
         && a |> Map.forall (fun key value -> b |> Map.tryFind key |> Option.exists (same value))
 
-    let private sameRow (a: FeedRow) (b: FeedRow) =
+    let sameRow (a: FeedRow) (b: FeedRow) =
         sameEvent a.Event b.Event
         && sameOption sameProfile a.Author b.Author
         && sameEntries sameProfile a.Profiles b.Profiles
         && sameEntries sameEvent a.Events b.Events
         && sameEntries (=) a.Previews b.Previews
 
+    // Icons of a note, drawn with round strokes in a box of 16 by 16
+    // A speech bubble
+    let private replyIcon = lazy (Geometry.Parse "M 4,2.5 H 12 A 2,2 0 0 1 14,4.5 V 9 A 2,2 0 0 1 12,11 H 7.5 L 4.5,13.5 V 11 H 4 A 2,2 0 0 1 2,9 V 4.5 A 2,2 0 0 1 4,2.5 Z")
+    // Two arrows going round each other
+    let private repostIcon = lazy (Geometry.Parse "M 2.5,7.5 V 6 A 2,2 0 0 1 4.5,4 H 13 M 10.5,1.5 L 13,4 L 10.5,6.5 M 13.5,8.5 V 10 A 2,2 0 0 1 11.5,12 H 3 M 5.5,9.5 L 3,12 L 5.5,14.5")
+    // A pickaxe, as proof of work is mined: its head is a crescent, drawn filled, at the end of
+    // its handle
+    let private pickaxeIcon = lazy (Geometry.Parse "M 4.4,1.7 Q 13.6,2.4 14.3,11.6 Q 11,5 4.4,1.7 Z M 10.5,5.5 L 2,14")
+    // Two opening quotation marks, drawn filled: a dot and a tail each
+    let private quoteIcon = lazy (Geometry.Parse "M 6.5,3 Q 2.5,4.5 2.5,9.5 M 4.5,8.5 A 2,2 0 1 1 4.5,12.5 A 2,2 0 1 1 4.5,8.5 M 13.5,3 Q 9.5,4.5 9.5,9.5 M 11.5,8.5 A 2,2 0 1 1 11.5,12.5 A 2,2 0 1 1 11.5,8.5")
+
+    let private icon (geometry: Lazy<Geometry>) (brush: IBrush) (size: float) (filled: bool) =
+        Path.create [
+            Path.data geometry.Value
+            Path.width size
+            Path.height size
+            Path.stretch Stretch.Uniform
+            Path.stroke brush
+            Path.strokeThickness 1.5
+            Path.strokeLineCap PenLineCap.Round
+            Path.strokeJoin PenLineJoin.Round
+            if filled then Path.fill brush
+        ]
+
     /// The buttons under a note
     let private noteActions (event: FeedEvent) dispatch =
-        let action (label: string) (msg: Msg) =
+        let action (geometry: Lazy<Geometry>) (filled: bool) (tip: string) (msg: Msg) =
             Button.create [
-                Button.content label
-                Button.padding (Thickness(8.0, 2.0))
-                Button.fontSize FontSizes.small
+                Button.content (icon geometry Colors.muted 16.0 filled)
+                Button.padding (Thickness(8.0, 4.0))
                 Button.background Brushes.Transparent
-                Button.foreground Colors.muted
+                ToolTip.tip tip
                 Button.onClick (fun _ -> dispatch msg)
             ]
         StackPanel.create [
             StackPanel.orientation Orientation.Horizontal
             StackPanel.spacing 8.0
             StackPanel.children [
-                action "↩ Reply" (ReplyRequested event)
-                action "Repost" (RepostRequested event)
+                action replyIcon false "Reply" (ReplyRequested event)
+                action repostIcon false "Repost" (RepostRequested event)
+                action quoteIcon true "Quote" (QuoteRequested event)
             ]
         ]
 
+    /// The bits of proof of work of a note, with a pickaxe. It is always there, hidden for a note
+    /// without, so the children after it keep their place.
+    let private proofOfWorkBadge (bits: int option) =
+        StackPanel.create [
+            StackPanel.dock Dock.Right
+            StackPanel.orientation Orientation.Horizontal
+            StackPanel.spacing 3.0
+            StackPanel.margin (Thickness(8.0, 0.0, 0.0, 0.0))
+            StackPanel.verticalAlignment VerticalAlignment.Center
+            StackPanel.isVisible bits.IsSome
+            // The tooltip shows over the gap between the icon and the number too
+            StackPanel.background Brushes.Transparent
+            ToolTip.tip (bits |> Option.map (fun bits -> $"Proof of work: {bits} bits") |> Option.defaultValue "")
+            StackPanel.children [
+                icon pickaxeIcon Colors.proofOfWork 14.0 true
+                TextBlock.create (Attrs.tinyText @ [
+                    TextBlock.foreground Colors.proofOfWork
+                    TextBlock.text (bits |> Option.map string |> Option.defaultValue "")
+                ])
+            ]
+        ]
+
+    // A click on a note's card opens its thread. The links, pictures and buttons in the card
+    // mark their own presses handled, and so does the card of a note it quotes, so the card
+    // around them ignores those. A press that moves before it is released is not a click.
+    // FuncUI's handlers also see pointer events on their way down to the control pressed
+    // (the tunnel phase), before that control does: the card only acts once they come back up.
+    let private clickRadius = 6.0
+
+    // The innermost note card under the pointer
+    let private cardUnder (e: Avalonia.Interactivity.RoutedEventArgs) =
+        match e.Source with
+        | :? Visual as source ->
+            source.GetSelfAndVisualAncestors()
+            |> Seq.tryPick (function
+                | :? Border as border when border.Classes.Contains "note-card" -> Some border
+                | _ -> None)
+        | _ -> None
+
+    let private opensThreadOnClick (event: FeedEvent) dispatch : Types.IAttr<Border> list = [
+        Border.classes [ "note-card" ]
+        Border.onPointerPressed (fun e ->
+            match cardUnder e with
+            | Some card when e.Route = Avalonia.Interactivity.RoutingStrategies.Bubble && not e.Handled && e.GetCurrentPoint(card).Properties.IsLeftButtonPressed ->
+                card.Tag <- box (e.GetPosition card)
+                // The release comes back to the card wherever it happens
+                e.Pointer.Capture card
+                e.Handled <- true
+            | _ -> ())
+        Border.onPointerReleased (fun e ->
+            match cardUnder e with
+            | Some card when e.Route = Avalonia.Interactivity.RoutingStrategies.Bubble && not e.Handled ->
+                match card.Tag with
+                | :? Point as pressedAt ->
+                    card.Tag <- null
+                    e.Pointer.Capture null
+                    let releasedAt = e.GetPosition card
+                    if abs (releasedAt.X - pressedAt.X) < clickRadius && abs (releasedAt.Y - pressedAt.Y) < clickRadius then
+                        e.Handled <- true
+                        dispatch (ViewThread event)
+                | _ -> ()
+            | _ -> ())
+    ]
+
     /// A note as a card: its author's picture and name, its date, its content, the buttons under
     /// it and its context menu. The notes it quotes are drawn inside it as the same card, on the
-    /// quote background; their own quotes are drawn as a short box, so cards nest only once.
-    let rec private noteCard dispatch (row: FeedRow) (isQuote: bool) (author: UserProfile option) (event: FeedEvent) : Types.IView<Border> =
+    /// quote background, down to maxQuoteDepth; deeper quotes are drawn as a short box.
+    /// `quoteDepth` is 0 for a note, 1 for a note it quotes, and so on. `bar`, when given, is
+    /// drawn under the content in place of the buttons. A click on the card opens the note's thread.
+    let rec noteCard dispatch (row: FeedRow) (quoteDepth: int) (author: UserProfile option) (bar: Types.IView option) (event: FeedEvent) : Types.IView<Border> =
         let authorBytes = NostrService.authorIdToBytes event.Author
         let hasPicture = author |> Option.exists (fun p -> p.PictureData.IsSome || p.Picture.IsSome)
         // A quoted note's AuthorName is set once, when it arrives: its profile may be newer
@@ -1308,20 +1423,31 @@ module Feed =
             author
             |> Option.bind (fun p -> p.DisplayName |> Option.orElse p.Name)
             |> Option.orElse event.AuthorName
+        let isQuote = quoteDepth > 0
         let quoteView =
-            if isQuote then None
+            if quoteDepth >= maxQuoteDepth then None
             else
                 Some (fun (quoted: FeedEvent) ->
                     let quotedAuthor = row.Profiles |> Map.tryFind (NostrService.authorIdToBytes quoted.Author)
-                    noteCard dispatch row true quotedAuthor quoted :> Types.IView)
+                    noteCard dispatch row (quoteDepth + 1) quotedAuthor None quoted :> Types.IView)
+        let clicks =
+            let pictures =
+                contentParts event.Content
+                |> List.choose (function Content.ImagePart url -> Some url | _ -> None)
+                |> List.distinct
+            { Key = EventId.toHex event.Id
+              OpenPicture = fun url -> dispatch (ViewImage (pictures, url))
+              OpenHashtag = fun tag -> dispatch (ViewHashtag tag)
+              OpenAuthor = fun author relays -> dispatch (ViewMention (author, relays)) }
 
-        Border.create ((if isQuote then Attrs.quotedEvent else Attrs.feedEvent) @ [
+        Border.create ((if isQuote then Attrs.quotedEvent else Attrs.feedEvent) @ opensThreadOnClick event dispatch @ [
             Border.margin (Thickness(0.0, 5.0))
             Border.contextMenu (eventContextMenu event dispatch)
             Border.child (
                 DockPanel.create [
                     DockPanel.children [
-                        Border.create (Attrs.avatar @ [
+                        // A click on the picture opens the author's page, not the thread
+                        Border.create (Attrs.avatar @ Common.opensOnClick (AuthorId.toHex event.Author) (fun () -> dispatch (ViewAuthor event.Author)) @ [
                             Border.dock Dock.Left
                             Border.background (if hasPicture then Brushes.Transparent :> IBrush else Colors.avatarFromBytes authorBytes)
                             Border.margin (Thickness(0.0, 0.0, 10.0, 0.0))
@@ -1349,6 +1475,7 @@ module Feed =
                                         TextBlock.create [
                                             TextBlock.dock Dock.Left
                                             TextBlock.fontWeight FontWeight.SemiBold
+                                            TextBlock.textTrimming TextTrimming.CharacterEllipsis
                                             TextBlock.text (
                                                 name
                                                 |> Option.defaultValue (
@@ -1357,15 +1484,22 @@ module Feed =
                                                 )
                                             )
                                         ]
+                                        proofOfWorkBadge event.ProofOfWork
+                                        // How old the note is; its date on hover
                                         TextBlock.create (Attrs.tinyText @ [
-                                            TextBlock.dock Dock.Right
-                                            TextBlock.text (event.CreatedAt.ToString("MMM dd, HH:mm"))
+                                            TextBlock.margin (Thickness(8.0, 0.0, 0.0, 0.0))
+                                            TextBlock.verticalAlignment VerticalAlignment.Center
+                                            TextBlock.horizontalAlignment HorizontalAlignment.Left
+                                            Common.ageText event.CreatedAt
+                                            ToolTip.tip (Common.fullDate event.CreatedAt)
                                         ])
                                     ]
                                 ]
-                                renderContent row.Profiles row.Events row.Previews quoteView event.Content
-                                if acceptsActions event then
-                                    noteActions event dispatch
+                                renderContent row.Profiles row.Events row.Previews quoteView clicks event.Content
+                                match bar with
+                                | Some bar -> bar
+                                | None when acceptsActions event -> noteActions event dispatch
+                                | None -> ()
                             ]
                         ]
                     ]
@@ -1374,8 +1508,8 @@ module Feed =
         ])
 
     // Takes only dispatch besides the row: the feed list keeps this view from its first render
-    let private feedRowView dispatch (row: FeedRow) =
-        noteCard dispatch row false row.Author row.Event
+    let feedRowView dispatch (row: FeedRow) =
+        noteCard dispatch row 0 row.Author None row.Event
 
     // Below this offset the feed counts as being at the top
     let private topMargin = 4.0
@@ -1401,6 +1535,112 @@ module Feed =
             Button.onClick (fun _ -> dispatch ShowNewNotes)
         ])
 
+    /// The details of a note: the note as the feed draws it, then cards of what can be copied: its
+    /// ids, its author, the relays it came from and the event itself. Shown in place of the feed
+    /// or the thread until Back.
+    let eventInfoView (store: DomainStore) (model: Model) dispatch : Types.IView option =
+        model.EventInfo
+        |> Option.map (fun event ->
+            let field label value = Common.copyableField label value false
+            let kindName = if System.Enum.IsDefined event.Kind then $"{event.Kind}" else "unknown"
+            let createdAt = event.CreatedAt.ToString("yyyy-MM-dd HH:mm:ss 'UTC'")
+            // With a few of the relays only, so it stays short enough to share and its QR code readable
+            let nevent = Shareable.encodeNevent (event.Id, List.truncate 3 event.Relays, Some event.Author, Some event.Kind)
+            let row = feedRow store model event
+
+            let header =
+                DockPanel.create [
+                    DockPanel.dock Dock.Top
+                    DockPanel.margin (Spacing.bottom 6.0)
+                    DockPanel.children [
+                        Button.create [
+                            Button.dock Dock.Left
+                            Button.content "← Back"
+                            Button.margin (Thickness(0.0, 0.0, 12.0, 0.0))
+                            Button.onClick (fun _ -> dispatch CloseEventInfo)
+                        ]
+                        TextBlock.create (Attrs.subheading @ [
+                            TextBlock.verticalAlignment VerticalAlignment.Center
+                            TextBlock.text "Event Info"
+                        ])
+                    ]
+                ]
+
+            // Under the note, in place of its buttons
+            let summary =
+                TextBlock.create (Attrs.tinyText @ [
+                    TextBlock.margin (Spacing.top 4.0)
+                    TextBlock.text $"Kind {int event.Kind} ({kindName})  ·  {createdAt}"
+                ])
+
+            let noteIds =
+                let names =
+                    if event.Relays.IsEmpty then "its author and its kind"
+                    else "its author, its kind and up to 3 of the relays it was seen on"
+                Common.infoCard "Note" [] $"Its id, and a pointer to it (nevent) that also names {names}."
+                    [ Common.withQrCode nevent [
+                          field "nevent (bech32)" nevent
+                          field "note (bech32)" (Shareable.encodeNote event.Id)
+                          field "Hex" (EventId.toHex event.Id)
+                          Common.sideBySide
+                              (field $"Kind ({kindName})" (string (int event.Kind)))
+                              (field "Created at" createdAt)
+                      ] ]
+
+            let author =
+                let name = row.Author |> Option.bind (fun p -> p.DisplayName |> Option.orElse p.Name) |> Option.orElse event.AuthorName
+                Common.infoCard "Author"
+                    [ Button.create [
+                          Button.content "View author"
+                          Button.onClick (fun _ -> dispatch (ViewAuthor event.Author))
+                      ] ]
+                    (match name with
+                     | Some name -> $"The public key of {name}, who signed it."
+                     | None -> "The public key of who signed it.")
+                    [ field "npub (bech32)" (NostrService.formatAuthorId event.Author)
+                      field "Hex" (AuthorId.toHex event.Author) ]
+
+            let relays =
+                Common.infoCard $"Seen on relays ({event.Relays.Length})" []
+                    (if event.Relays.IsEmpty then
+                        "No relay has sent it yet: it was loaded from this computer. The relays are being asked for it."
+                     else
+                        "The relays that sent it. They are asked for it again while this page is open, so more can show up. A click on one shows its page.")
+                    [ for relay in event.Relays do
+                          Common.relayRow relay (DomainStore.relayDocument relay store) (fun () -> dispatch (ViewRelay relay)) [ Common.copyButton relay ] ]
+
+            let raw =
+                Common.infoCard "Event" [] "The note as its author signed it: its content, and the whole event in JSON (NIP-01)."
+                    [ field "Content" event.Content
+                      field "JSON" event.RawJson ]
+
+            let page =
+                ScrollViewer.create [
+                    ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Auto
+                    ScrollViewer.content (
+                        StackPanel.create [
+                            StackPanel.orientation Orientation.Vertical
+                            StackPanel.spacing 12.0
+                            // Room for the scroll bar
+                            StackPanel.margin (Thickness(0.0, 0.0, 16.0, 12.0))
+                            StackPanel.children [
+                                noteCard dispatch row 0 row.Author (Some summary) event
+                                noteIds
+                                author
+                                relays
+                                raw
+                            ]
+                        ]
+                    )
+                ]
+                // A new page for each note, which starts at the top
+                |> View.withKey (EventId.toHex event.Id)
+
+            DockPanel.create [
+                DockPanel.children [ header; page ]
+            ]
+            :> Types.IView)
+
     let view (store: DomainStore) (model: Model) dispatch =
         let rows =
             model.Events |> List.map (feedRow store model)
@@ -1421,43 +1661,12 @@ module Feed =
                 ScrollViewer.content (VirtualList.create _.Key sameRow (feedRowView dispatch) rows)
             ]
 
-        // Wrap in a Panel to support dialog overlay
+        // The banner of new notes goes over the notes
         Panel.create [
             Panel.children [
                 feedContent
 
                 if not model.HeldEvents.IsEmpty then
                     newNotesBanner model.HeldEvents.Length dispatch
-
-                // Dialog overlay
-                match model.CurrentDialog with
-                | NoDialog -> ()
-                | ShowingEventInfo event ->
-                    // Semi-transparent backdrop
-                    Border.create [
-                        Border.background (SolidColorBrush(Color.FromArgb(150uy, 0uy, 0uy, 0uy)))
-                        Border.child (
-                            Grid.create [
-                                Grid.horizontalAlignment HorizontalAlignment.Center
-                                Grid.verticalAlignment VerticalAlignment.Center
-                                Grid.children [
-                                    eventInfoDialog event dispatch
-                                ]
-                            ]
-                        )
-                    ]
-                | ShowingAuthorInfo (author, profile, isFollowed) ->
-                    Border.create [
-                        Border.background (SolidColorBrush(Color.FromArgb(150uy, 0uy, 0uy, 0uy)))
-                        Border.child (
-                            Grid.create [
-                                Grid.horizontalAlignment HorizontalAlignment.Center
-                                Grid.verticalAlignment VerticalAlignment.Center
-                                Grid.children [
-                                    authorInfoDialog author profile isFollowed dispatch
-                                ]
-                            ]
-                        )
-                    ]
             ]
         ]
