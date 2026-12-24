@@ -1013,12 +1013,12 @@ module App =
             let isParent (eventId: EventId) = note.ReplyTo |> Option.exists (fun parent -> EventId.toBytes parent = EventId.toBytes eventId)
             // Ndk does not pass on the events it stored when relays send them again, so what it
             // holds of the thread is read from it: what names the note or the thread's root, and
-            // the note the shown one replies to
+            // the note the shown one replies to. A comment (NIP-22) names the root in its "E" tag.
             let stored =
                 NdkClient.events model.Ndk
                 |> List.filter (fun event ->
                     isParent event.Id
-                    || Tag.findEvents event.Tags |> List.exists (fun eventId -> threadIds.Contains (EventId.toBytes eventId)))
+                    || threadReferences event.Tags |> List.exists (fun eventId -> threadIds.Contains (EventId.toBytes eventId)))
                 |> List.map (fun event ->
                     match classifyEvent "" event with
                     | NoteEvent stored -> NoteEvent { stored with Relays = NdkClient.seenOn stored.Id model.Ndk }

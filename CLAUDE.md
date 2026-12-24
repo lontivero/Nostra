@@ -186,6 +186,12 @@ zaps, reposts, reactions and the relays it came from.
   first sends what Ndk stored of the thread: Ndk does not pass on stored events when relays resend them.
 - Notes from a thread subscription go to `Feed.ThreadNotesReceived`: cached and counted, not shown
   in the feed. Reposts, reactions and zaps from any subscription go to `Feed.Interactions`.
+- Comments (NIP-22, `Kind.Comment`, 1111) show as replies: some clients (Ditto) answer notes with
+  them. "e" names the parent (`extractReplyTo`), "E" the root (`extractRoot`); relays tell `#E`
+  from `#e`, so `subscribeThread` also asks for the comments whose "E" is the thread's root, and
+  `threadReferences` reads both tags for what Ndk stored. A comment that answers no event is
+  dropped (`classifyEvent`). Comment cards have no Reply, Repost or Quote (`Feed.acceptsActions`):
+  a reply to a comment must be a comment, which the app cannot publish yet.
 - The thread reuses the feed's cards: `Feed.feedRow` and `Feed.noteCard` (its `bar` replaces the
   buttons). Counts are read-only: there is no zapping or reacting yet.
 

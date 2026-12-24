@@ -30,6 +30,8 @@ module NostrService =
     /// Marked "e" tags, ["e", <event-id>, <relay-url>, <marker>], name the parent with "reply",
     /// or with "root" when the note replies to the thread's root; a "mention" tag only
     /// references a note. Without markers (deprecated), the last "e" tag names the parent.
+    /// A comment (NIP-22) has one "e" tag, its parent, with the parent's author in place of a
+    /// marker.
     let extractReplyTo (tags: Tag list) : EventId option =
         let eventRefs =
             tags
@@ -73,7 +75,10 @@ module NostrService =
     /// What an event received from Ndk means to the app.
     /// The root of the thread a note replies in (NIP-10): the "e" tag marked "root", or, when
     /// the tags have no markers (deprecated), the first "e" tag. None for a note that is not a reply.
+    /// A comment (NIP-22) names its root with an "E" tag (an "A" or "I" tag names a root that
+    /// is not an event: then it has none here).
     let extractRoot (tags: Tag list) : EventId option =
+        let commentRoot = tags |> List.tryPick (function Tag ("E", eventId :: _) -> Some eventId | _ -> None)
         let eventRefs =
             tags
             |> List.choose (function
@@ -84,7 +89,16 @@ module NostrService =
                 eventRefs |> List.tryFind (fun (_, marker) -> marker = Some "root")
             else
                 List.tryHead eventRefs
-        root |> Option.bind (fst >> EventId.parse >> Result.toOption)
+        commentRoot
+        |> Option.orElse (root |> Option.map fst)
+        |> Option.bind (EventId.parse >> Result.toOption)
+
+    /// The events a note names as its root or parent, or mentions: its "e" tags, and a
+    /// comment's "E" tag (NIP-22)
+    let threadReferences (tags: Tag list) : EventId list =
+        tags
+        |> List.choose (function Tag (("e" | "E"), eventId :: _) -> Some eventId | _ -> None)
+        |> List.choose (EventId.parse >> Result.toOption)
 
     type NostrUpdate =
         | NoteEvent of FeedEvent
@@ -100,9 +114,10 @@ module NostrService =
     let isNote (event: Event) =
         event.Kind = Kind.Text || event.Kind = Kind.Repost
 
-    /// Whether a note can show the event when it quotes it: a note, or a highlight (NIP-84)
+    /// Whether a note can show the event when it quotes it: a note, a highlight (NIP-84) or a
+    /// comment (NIP-22)
     let isQuotable (event: Event) =
-        isNote event || event.Kind = Kind.Highlight
+        isNote event || event.Kind = Kind.Highlight || event.Kind = Kind.Comment
 
     /// Whether a note replies to another. The feed does not show replies.
     let isReply (event: Event) =
@@ -200,7 +215,7 @@ module NostrService =
         CreatedAt = event.CreatedAt
         Kind = event.Kind
         // A repost's "e" tag names the note it reposts, not a parent
-        ReplyTo = if event.Kind = Kind.Text then extractReplyTo event.Tags else None
+        ReplyTo = if event.Kind = Kind.Text || event.Kind = Kind.Comment then extractReplyTo event.Tags else None
         Relays = relays
         RawJson = Event.Encode.event event |> Encode.toString 2
         ProofOfWork = Event.proofOfWork event
@@ -218,6 +233,12 @@ module NostrService =
             RelayListEvent (event.PubKey, extractRelayList event.Tags)
         | Kind.Text ->
             NoteEvent (toFeedEvent [relayUrl] event)
+        // A comment (NIP-22) shows as a reply to the event it answers. Some clients (Ditto) answer
+        // notes with comments, although NIP-22 asks for NIP-10 replies. One that answers no event
+        // (a web page, an article by its address) has no place in a thread, nor in the feed.
+        | Kind.Comment ->
+            let item = toFeedEvent [relayUrl] event
+            if item.ReplyTo.IsSome then NoteEvent item else OtherEvent
         // Only asked for by id, as the quote of a note: its content is the highlighted text
         | Kind.Highlight ->
             NoteEvent (toFeedEvent [relayUrl] event)
@@ -252,9 +273,11 @@ module NostrService =
 
     /// Subscribes to what a thread shows of a note, and keeps the subscription open so the
     /// thread follows what arrives:
-    /// - the replies, reposts, reactions and zaps that name the note;
+    /// - the replies (comments too, NIP-22), reposts, reactions and zaps that name the note;
     /// - the replies in the rest of its thread, which name the thread's root: those deeper in
-    ///   the note's branch do not always name the note;
+    ///   the note's branch do not always name the note. Comments name the root in an "E" tag,
+    ///   which relays tell apart from "e": they are asked for by it, the note's own included,
+    ///   for when the note is the root;
     /// - the note itself, so that each relay that has it sends it and is listed as one it came
     ///   from (Ndk passes it on only once, but notes every relay that sends it);
     /// - the note it replies to, unless it is loaded, to go up the thread.
@@ -262,16 +285,20 @@ module NostrService =
     let subscribeThread (ndk: NdkClient.NdkClient) (account: AuthorId option) (relays: string list) (note: EventId) (root: EventId option) (parent: EventId option) =
         let interactions =
             Filter.all
-            |> Filter.kinds [Kind.Text; Kind.Repost; Kind.Reaction; Kind.ZapReceipt]
+            |> Filter.kinds [Kind.Text; Kind.Comment; Kind.Repost; Kind.Reaction; Kind.ZapReceipt]
             |> Filter.events [note]
         let threadReplies =
             root
             |> Option.filter (fun root -> root <> note)
             |> Option.map (fun root -> Filter.all |> Filter.notes |> Filter.events [root])
+        let threadComments =
+            Filter.all
+            |> Filter.kinds [Kind.Comment]
+            |> Filter.tags [ Tag ("E", [ EventId.toHex (root |> Option.defaultValue note) ]) ]
         let notes =
             Filter.all |> Filter.ids (note :: Option.toList parent)
         let subscriptionId = newSubscriptionId "thread"
-        NdkClient.subscribeOn account subscriptionId relays (interactions :: notes :: Option.toList threadReplies) ndk
+        NdkClient.subscribeOn account subscriptionId relays (interactions :: notes :: threadComments :: Option.toList threadReplies) ndk
         subscriptionId
 
     /// The subscription of a note's info page: the note is already shown, so what it brings is not
