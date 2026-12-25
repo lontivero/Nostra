@@ -21,6 +21,8 @@ type Kind =
     | ChannelMessage = 42
     | HideMessage = 43
     | MuteUser = 44
+    /// A comment (NIP-22): "E" names the root of its thread, "e" the event it answers
+    | Comment = 1_111
     | GitPatch = 1_617
     | GitPullRequest = 1_618
     | GitPullRequestUpdate = 1_619
