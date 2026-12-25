@@ -168,21 +168,23 @@ module Author =
         brush.GradientStops.Add(GradientStop(Color.FromRgb(bytes[3], bytes[4], bytes[5]), 1.0))
         brush
 
-    let private banner (author: AuthorId) (url: string option) : IView =
+    /// The banner of the author's profile, shown and cached as profile pictures are
+    let private banner (author: AuthorId) (choice: PictureChoice) (url: string option) : IView =
         Border.create [
             Border.height bannerHeight
             Border.cornerRadius Radius.large
             Border.clipToBounds true
             Border.background (keyColors author)
             match url with
-            | Some url ->
+            | Some url when choice <> DoNotDisplay ->
+                let source = PictureSource.ofChoice choice PictureCache.banners url
                 Border.child (
                     Image.create [
                         Image.stretch Stretch.UniformToFill
-                        Image.init (fun image -> ImageLoader.SetSource(image, url))
+                        Image.init (fun image -> ImageLoader.SetSource(image, source))
                     ]
-                    |> View.withKey $"banner:{url}")
-            | None -> ()
+                    |> View.withKey $"banner:{source}")
+            | _ -> ()
         ]
 
     // Colors.connected is too dark to read on the badge
@@ -415,7 +417,7 @@ module Author =
                             // Room for the scroll bar
                             StackPanel.margin (Thickness(0.0, 0.0, 16.0, 12.0))
                             StackPanel.children [
-                                banner model.Author (model.Details |> Option.bind _.Banner)
+                                banner model.Author feed.Pictures.ProfilePictures (model.Details |> Option.bind _.Banner)
                                 head model profile isFollowed dispatch
                                 match profile |> Option.bind _.About with
                                 | Some about when not (String.IsNullOrWhiteSpace about) ->

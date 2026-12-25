@@ -251,3 +251,51 @@ type ConnectionStats = {
     RelaysConnected: int
     ActiveSubscriptions: int
 }
+/// Whether the app shows a kind of picture, and whether it keeps on disk the pictures it downloads
+type PictureChoice =
+    | DoNotDisplay
+    /// Downloaded each time the app runs, and kept in memory until it closes
+    | Display
+    /// Kept on disk too, and read from there the next time
+    | DisplayAndCache
+
+/// The kinds of pictures Settings > Content has a choice for
+type PictureKind =
+    /// Authors' pictures, and the banners of their pages
+    | ProfilePictures
+    | NotePictures
+    /// The pictures of link previews, and of the posts on X notes link to
+    | LinkPreviewPictures
+    /// A note's picture opened in the image viewer, downloaded at its own size
+    | FullSizePictures
+
+type PictureSettings = {
+    ProfilePictures: PictureChoice
+    NotePictures: PictureChoice
+    LinkPreviewPictures: PictureChoice
+    FullSizePictures: PictureChoice
+}
+
+module PictureSettings =
+    let defaults = {
+        ProfilePictures = DisplayAndCache
+        NotePictures = Display
+        LinkPreviewPictures = Display
+        FullSizePictures = Display
+    }
+
+    let kinds = [ ProfilePictures; NotePictures; LinkPreviewPictures; FullSizePictures ]
+
+    let choiceOf (kind: PictureKind) (settings: PictureSettings) =
+        match kind with
+        | ProfilePictures -> settings.ProfilePictures
+        | NotePictures -> settings.NotePictures
+        | LinkPreviewPictures -> settings.LinkPreviewPictures
+        | FullSizePictures -> settings.FullSizePictures
+
+    let withChoice (kind: PictureKind) (choice: PictureChoice) (settings: PictureSettings) =
+        match kind with
+        | ProfilePictures -> { settings with ProfilePictures = choice }
+        | NotePictures -> { settings with NotePictures = choice }
+        | LinkPreviewPictures -> { settings with LinkPreviewPictures = choice }
+        | FullSizePictures -> { settings with FullSizePictures = choice }

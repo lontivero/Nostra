@@ -135,10 +135,10 @@ type ``State tests``() =
         let secret = SecretKey.createNewRandom ()
         let authorId = SecretKey.getPubKey secret
 
-        let newState = State.updateUser authorId (fun u -> { u with Contacts = [authorId] }) state
+        let newState = State.updateUser authorId (UserMetadata.withFollows [ AuthorId.toBytes authorId ]) state
 
         let user = State.getOrCreateUser authorId newState
-        user.Contacts |> should contain authorId
+        user.Contacts |> List.map AuthorId.toBytes |> should contain (AuthorId.toBytes authorId)
 
 
 type ``Update tests``() =
@@ -305,6 +305,16 @@ type ``EventReceived parses metadata correctly``() =
 
         // Should trigger image fetch effect
         effects |> List.exists (function FetchProfileImageEffect _ -> true | _ -> false) |> should equal true
+
+    [<Fact>]
+    let ``A profile's picture is not downloaded once downloads are turned off`` () =
+        let state, _ = update (SetProfilePictureDownloads false) (createConnectedState [testUri1])
+        let profileEvent = createProfileEvent (SecretKey.createNewRandom ()) "Alice" "Nostr enthusiast"
+
+        let newState, effects = update (EventReceived (testUri1, "profiles", profileEvent)) state
+
+        (State.getOrCreateUser profileEvent.PubKey newState).Profile.Value.Name |> should equal "Alice"
+        effects |> List.exists (function FetchProfileImageEffect _ -> true | _ -> false) |> should equal false
 
     [<Fact>]
     let ``Contacts event is parsed and stored in user metadata`` () =
@@ -924,9 +934,11 @@ type ``EventStore tests``() =
         let friend = SecretKey.createNewRandom () |> SecretKey.getPubKey
         let now = DateTime.UtcNow
 
-        // The newer profile is saved first: the newest one must win regardless of file order
+        // The newer profile comes first in the file, as it can in a file written before the store
+        // refused older profiles: the newest one must win regardless of file order
         createProfileEvent secret "New" "" |> Event.toUnsignedEvent |> signedAt now secret |> store.Save
-        createProfileEvent secret "Old" "" |> Event.toUnsignedEvent |> signedAt (now.AddHours -1.0) secret |> store.Save
+        let old = createProfileEvent secret "Old" "" |> Event.toUnsignedEvent |> signedAt (now.AddHours -1.0) secret
+        File.AppendAllText(path, Event.serialize old + "\n")
         createContactsEvent secret [friend] |> store.Save
         createRelayListEvent secret ["wss://relay.example.com"] |> store.Save
 
@@ -940,10 +952,97 @@ type ``EventStore tests``() =
                 Threading.CancellationToken.None
         let user = library.GetUsers () |> Map.find (AuthorId.toBytes author)
 
-        library.GetEvents () |> List.length |> should equal 4
+        // The old profile is left out
+        library.GetEvents () |> List.length |> should equal 3
         user.Profile.Value.Name |> should equal "New"
         user.Contacts |> List.map AuthorId.toBytes |> should equal [AuthorId.toBytes friend]
         user.Relays |> should equal [Uri "wss://relay.example.com", ReadWrite]
+
+    [<Fact>]
+    let ``Only the newest replaceable event of each author and kind is loaded`` () =
+        let path = tempStorePath ()
+        let store = EventStore.createFileStore path
+        let secret = SecretKey.createNewRandom ()
+        let other = SecretKey.createNewRandom ()
+        let now = DateTime.UtcNow
+        let profile name (createdAt: DateTime) secret =
+            createProfileEvent secret name "" |> Event.toUnsignedEvent |> signedAt createdAt secret
+
+        profile "Old" (now.AddHours -1.0) secret |> store.Save
+        profile "New" now secret |> store.Save
+        profile "Other" (now.AddHours -2.0) other |> store.Save
+        createContactsEvent secret [] |> store.Save
+        createTestEvent now "a note" |> store.Save
+        let loaded = (EventStore.createFileStore path).LoadAll ()
+
+        loaded |> List.length |> should equal 4
+        loaded |> List.filter (fun event -> event.Kind = Kind.Metadata) |> List.map _.Content
+        |> List.exists (fun content -> content.Contains "Old") |> should equal false
+
+    [<Fact>]
+    let ``Of two replaceable events made in the same second, the one with the lower id stays`` () =
+        let path = tempStorePath ()
+        let secret = SecretKey.createNewRandom ()
+        let now = DateTime.UtcNow
+        let first = createProfileEvent secret "First" "" |> Event.toUnsignedEvent |> signedAt now secret
+        let second = createProfileEvent secret "Second" "" |> Event.toUnsignedEvent |> signedAt now secret
+        Directory.CreateDirectory(Path.GetDirectoryName path |> nonNull) |> ignore
+        File.WriteAllLines(path, [ Event.serialize first; Event.serialize second ])
+
+        let loaded = (EventStore.createFileStore path).LoadAll ()
+
+        let lower = [ first; second ] |> List.minBy (fun event -> EventId.toHex event.Id)
+        loaded |> List.map _.Id |> should equal [ lower.Id ]
+
+    [<Fact>]
+    let ``A replaceable event older than the one stored is not saved`` () =
+        let path = tempStorePath ()
+        let secret = SecretKey.createNewRandom ()
+        let now = DateTime.UtcNow
+        let store = EventStore.createFileStore path
+
+        createProfileEvent secret "New" "" |> Event.toUnsignedEvent |> signedAt now secret |> store.Save
+        createProfileEvent secret "Old" "" |> Event.toUnsignedEvent |> signedAt (now.AddHours -1.0) secret |> store.Save
+
+        File.ReadAllLines path |> Array.length |> should equal 1
+
+    [<Fact>]
+    let ``The file is written again without what was replaced once that is a tenth of it`` () =
+        let secret = SecretKey.createNewRandom ()
+        let now = DateTime.UtcNow
+        let old = createProfileEvent secret "Old" "" |> Event.toUnsignedEvent |> signedAt (now.AddHours -1.0) secret
+        let current = createProfileEvent secret "New" "" |> Event.toUnsignedEvent |> signedAt now secret
+        let longNote () = createTestEvent now (String('x', 5000))
+        let linesAfterLoading (lines: string list) =
+            let path = tempStorePath ()
+            Directory.CreateDirectory(Path.GetDirectoryName path |> nonNull) |> ignore
+            File.WriteAllLines(path, lines)
+            (EventStore.createFileStore path).LoadAll () |> ignore
+            File.ReadAllLines path |> Array.toList
+
+        // The old profile is about a twentieth of this file: it stays
+        let few = [ Event.serialize old; Event.serialize current; Event.serialize (longNote ()); Event.serialize (longNote ()) ]
+        linesAfterLoading few |> should equal few
+        // Here, half: it goes. Lines that cannot be read stay.
+        linesAfterLoading [ Event.serialize old; "{\"id\":\"cut short"; Event.serialize current ]
+        |> should equal [ "{\"id\":\"cut short"; Event.serialize current ]
+
+    [<Fact>]
+    let ``A follow list keeps its keys as written and reads the public keys among them`` () =
+        let secret = SecretKey.createNewRandom ()
+        let author = SecretKey.getPubKey secret
+        let friends = List.init 3 (fun _ -> SecretKey.createNewRandom () |> SecretKey.getPubKey)
+        // Not hex, and hex that is not a point of the curve
+        let notAKey, notAPoint = "not a key", String('f', 64)
+        let follows =
+            { createContactsEvent secret friends with
+                Tags = (createContactsEvent secret friends).Tags @ [ Tag.create "p" [ notAKey ]; Tag.create "p" [ notAPoint ] ] }
+
+        let user = State.empty dummyConnector |> State.recordUserMetadata follows |> State.getOrCreateUser author
+
+        user.Follows |> List.map Nostra.Utils.toHex
+        |> should equal ((friends |> List.map AuthorId.toHex) @ [ notAPoint ])
+        user.Contacts |> List.map AuthorId.toBytes |> should equal (friends |> List.map AuthorId.toBytes)
 
 
 type ``Relay lists keep their markers``() =
@@ -1198,3 +1297,421 @@ type ``The app hears from Ndk in the order relays answer``() =
             | Some event, Some allEose -> event > allEose
             | _ -> true)
         |> should be Empty
+
+
+type ``A spam filter judges what relays send``() =
+
+    let hideAll : SpamFilter.SpamFilter = fun _ _ -> SpamFilter.Hide "spam"
+
+    let withFilter (filter: SpamFilter.SpamFilter) (state: LibraryState) =
+        update (SetSpamFilter filter) state |> fst
+
+    let passedOn effects =
+        effects |> List.exists (function NotifyEventListeners _ -> true | _ -> false)
+
+    let stored effects =
+        effects |> List.exists (function PersistEvent _ -> true | _ -> false)
+
+    let forgotten effects =
+        effects |> List.choose (function ForgetSeen id -> Some (EventId.toHex id) | _ -> None)
+
+    let noteBy (secret: SecretKey) (content: string) =
+        Event.createNote content |> Event.sign secret
+
+    /// A note whose id starts with this many zero bits, with a "nonce" tag (the id is not its hash)
+    let noteWithWork (bits: int) =
+        let note = createTestEvent DateTime.UtcNow "work"
+        let id = Array.zeroCreate<byte> 32
+        id[bits / 8] <- 0x80uy >>> (bits % 8)
+        { note with Id = EventId id; Tags = [ Tag ("nonce", [ "1"; string bits ]) ] }
+
+    [<Fact>]
+    let ``Every event is accepted until a filter is set`` () =
+        let event = createTestEvent DateTime.UtcNow "hello"
+
+        let state, effects = update (EventReceived (testUri1, "feed", event)) (createConnectedState [testUri1])
+
+        passedOn effects |> should equal true
+        state.Events |> List.length |> should equal 1
+
+    [<Fact>]
+    let ``A hidden event is kept aside with why, not passed on nor stored`` () =
+        let state = createConnectedState [testUri1] |> withFilter hideAll
+        let event = createTestEvent DateTime.UtcNow "buy now"
+
+        let newState, effects = update (EventReceived (testUri1, "feed", event)) state
+
+        passedOn effects |> should equal false
+        stored effects |> should equal false
+        newState.Events |> should be Empty
+        newState.Hidden |> List.map (fun h -> h.Reason, h.SubscriptionId) |> should equal [ "spam", "feed" ]
+        forgotten effects |> should equal [ EventId.toHex event.Id ]
+
+    [<Fact>]
+    let ``A dropped event leaves nothing behind`` () =
+        let state = createConnectedState [testUri1] |> withFilter (fun _ _ -> SpamFilter.Drop "spam")
+        let event = createTestEvent DateTime.UtcNow "buy now"
+
+        let newState, effects = update (EventReceived (testUri1, "feed", event)) state
+
+        passedOn effects |> should equal false
+        newState.Events |> should be Empty
+        newState.Hidden |> should be Empty
+        forgotten effects |> should equal [ EventId.toHex event.Id ]
+
+    [<Fact>]
+    let ``An event hidden twice is kept once`` () =
+        let state = createConnectedState [testUri1; testUri2] |> withFilter hideAll
+        let event = createTestEvent DateTime.UtcNow "buy now"
+
+        let newState, _ =
+            updateAll [ EventReceived (testUri1, "feed", event); EventReceived (testUri2, "feed", event) ] state
+
+        newState.Hidden |> List.map _.Relay |> should equal [ testUri2 ]
+
+    [<Fact>]
+    let ``The accounts' events are not judged`` () =
+        let secret = SecretKey.createNewRandom ()
+        let account = SecretKey.getPubKey secret
+        let state, _ = createConnectedState [testUri1] |> withFilter hideAll |> update (AddAccount account)
+
+        let _, effects = update (EventReceived (testUri1, "feed", noteBy secret "mine")) state
+
+        passedOn effects |> should equal true
+
+    [<Fact>]
+    let ``What a subscription asks for by id or author is not judged`` () =
+        let byId = createTestEvent DateTime.UtcNow "asked by id"
+        let authorSecret = SecretKey.createNewRandom ()
+        let byAuthor = noteBy authorSecret "asked by author"
+        let state =
+            { createConnectedState [testUri1] with
+                Subscriptions =
+                    Map.ofList [
+                        "lookup", appSubscription [ Nostra.Client.Request.Filter.all |> Nostra.Client.Request.Filter.ids [ byId.Id ] ]
+                        "author", appSubscription [ Nostra.Client.Request.Filter.all |> Nostra.Client.Request.Filter.authors [ SecretKey.getPubKey authorSecret ] ] ] }
+            |> withFilter hideAll
+
+        let _, lookupEffects = update (EventReceived (testUri1, "lookup", byId)) state
+        let _, authorEffects = update (EventReceived (testUri1, "author", byAuthor)) state
+        let _, otherEffects = update (EventReceived (testUri1, "lookup", byAuthor)) state
+
+        passedOn lookupEffects |> should equal true
+        passedOn authorEffects |> should equal true
+        passedOn otherEffects |> should equal false
+
+    [<Fact>]
+    let ``A filter that fails hides the event`` () =
+        let state = createConnectedState [testUri1] |> withFilter (fun _ _ -> failwith "broken")
+
+        let newState, effects = update (EventReceived (testUri1, "feed", createTestEvent DateTime.UtcNow "x")) state
+
+        passedOn effects |> should equal false
+        newState.Hidden |> List.map _.Reason |> should equal [ "the spam filter failed: broken" ]
+
+    [<Fact>]
+    let ``Follows are trusted, strangers need proof of work`` () =
+        let accountSecret = SecretKey.createNewRandom ()
+        let account = SecretKey.getPubKey accountSecret
+        let friendSecret = SecretKey.createNewRandom ()
+        let filter =
+            SpamFilter.ofRules [
+                SpamFilter.Rule.trustFollows
+                SpamFilter.Rule.minProofOfWork 16 |> SpamFilter.Rule.forKinds [ Kind.Text ] ]
+        let state, _ =
+            createConnectedState [testUri1]
+            |> withFilter filter
+            |> updateAll [
+                AddAccount account
+                EventReceived (testUri1, "metadata", createContactsEvent accountSecret [ SecretKey.getPubKey friendSecret ]) ]
+        let passes event = update (EventReceived (testUri1, "mentions", event)) state |> snd |> passedOn
+
+        passes (noteBy friendSecret "from a friend") |> should equal true
+        passes (createTestEvent DateTime.UtcNow "from a stranger") |> should equal false
+        passes (noteWithWork 15) |> should equal false
+        passes (noteWithWork 16) |> should equal true
+        passes (createProfileEvent (SecretKey.createNewRandom ()) "Stranger" "not a note") |> should equal true
+
+    [<Fact>]
+    let ``Mentions and content rules give their reason`` () =
+        let mentions = [ for _ in 1 .. 4 -> SecretKey.createNewRandom () |> SecretKey.getPubKey ]
+        let massMention =
+            { Event.createNote "hi" with Tags = mentions |> List.map (fun p -> Tag.create "p" [ Nostra.Utils.toHex (AuthorId.toBytes p) ]) }
+            |> Event.sign (SecretKey.createNewRandom ())
+        let filter =
+            SpamFilter.ofRules [
+                SpamFilter.Rule.maxMentions 3
+                SpamFilter.Rule.contentMatches (Text.RegularExpressions.Regex "(?i)airdrop") ]
+        let state = createConnectedState [testUri1] |> withFilter filter
+
+        let hidden, _ =
+            updateAll [
+                EventReceived (testUri1, "feed", massMention)
+                EventReceived (testUri1, "feed", createTestEvent DateTime.UtcNow "Free AIRDROP") ] state
+
+        hidden.Hidden |> List.map _.Reason |> should equal [ "content matches (?i)airdrop"; "mentions 4 authors, over 3" ]
+
+    [<Fact>]
+    let ``A hidden event is heard again when something asks for it by id`` () =
+        let spam = createTestEvent DateTime.UtcNow "buy now"
+        // A relay that answers every subscription with the same event, then EOSE
+        let relay : ConnectToRelay =
+            fun _ _ -> async {
+                let listener : (Result<Nostra.Client.Response.RelayMessage, string> -> unit) option ref = ref None
+                let waiting = Collections.Generic.List<Nostra.Client.Response.RelayMessage>()
+                let gate = obj ()
+                let send message =
+                    lock gate (fun () ->
+                        match listener.Value with
+                        | Some listen -> listen (Ok message)
+                        | None -> waiting.Add message)
+                return {
+                    publish = fun _ -> ()
+                    subscribe = fun subId _ ->
+                        send (Nostra.Client.Response.RMEvent (subId, spam))
+                        send (Nostra.Client.Response.RMEOSE subId)
+                    unsubscribe = fun _ -> ()
+                    startListening = fun onMessage _ -> async {
+                        lock gate (fun () ->
+                            for message in waiting do onMessage (Ok message)
+                            waiting.Clear ()
+                            listener.Value <- Some onMessage) }
+                    disconnect = fun () -> async { () } } }
+        let heard = Collections.Concurrent.ConcurrentQueue<string>()
+        let library =
+            Library.create relay (Path.GetTempPath ()) EventStore.noOp
+                Library.noOpAllEoseHandler Library.noOpSubscriptionClosedHandler Threading.CancellationToken.None
+        library.AddEventListener (fun _ subId _ -> heard.Enqueue subId) |> ignore
+        library.SetSpamFilter hideAll
+        library.Connect testUri1
+        let waitFor condition =
+            let deadline = DateTime.UtcNow.AddSeconds 10.0
+            while not (condition ()) && DateTime.UtcNow < deadline do
+                Threading.Thread.Sleep 20
+
+        library.Subscribe Application "feed" [ Nostra.Client.Request.Filter.all ]
+        waitFor (fun () -> not (List.isEmpty (library.GetHidden ())))
+        library.Subscribe Application "lookup" [ Nostra.Client.Request.Filter.all |> Nostra.Client.Request.Filter.ids [ spam.Id ] ]
+        waitFor (fun () -> not heard.IsEmpty)
+
+        library.GetHidden () |> List.map _.SubscriptionId |> should equal [ "feed" ]
+        List.ofSeq heard |> should equal [ "lookup" ]
+
+    [<Fact>]
+    let ``Hashtags are counted once whatever their case`` () =
+        let tagged hashtags =
+            { Event.createNote "#nostr" with Tags = hashtags |> List.map (fun t -> Tag.create "t" [ t ]) }
+            |> Event.sign (SecretKey.createNewRandom ())
+        let rule = SpamFilter.Rule.maxHashtags 2
+        let context : SpamFilter.FilterContext = { Relay = testUri1; SubscriptionId = "feed"; Accounts = []; FollowsOf = (fun _ -> []); FollowersAmongFollows = (fun _ -> 0) }
+
+        rule context (tagged [ "nostr"; "Nostr"; "art" ]) |> should equal None
+        rule context (tagged [ "nostr"; "art"; "photo" ]) |> should equal (Some (SpamFilter.Hide "has 3 hashtags, over 2"))
+
+    [<Fact>]
+    let ``Notes dated ahead of the margin are hidden`` () =
+        let now = DateTime(2026, 12, 24, 12, 0, 0, DateTimeKind.Utc)
+        let rule = SpamFilter.Rule.notFromTheFuture (fun () -> now) (TimeSpan.FromMinutes 15.0)
+        let context : SpamFilter.FilterContext = { Relay = testUri1; SubscriptionId = "feed"; Accounts = []; FollowsOf = (fun _ -> []); FollowersAmongFollows = (fun _ -> 0) }
+
+        rule context (createTestEvent (now.AddMinutes 14.0) "soon") |> should equal None
+        rule context (createTestEvent (DateTime(2030, 1, 1)) "pinned")
+        |> should equal (Some (SpamFilter.Hide "dated 2030-01-01 00:00:00Z, in the future"))
+
+
+type ``The accounts' web of trust``() =
+
+    let newAuthor () =
+        let secret = SecretKey.createNewRandom ()
+        secret, SecretKey.getPubKey secret
+
+    let followersOf (author: AuthorId) (state: LibraryState) =
+        state.FollowersAmongFollows |> Map.tryFind (AuthorId.toBytes author) |> Option.defaultValue 0
+
+    let follows (secret: SecretKey) (authors: AuthorId list) =
+        EventReceived (testUri1, "follows", createContactsEvent secret authors)
+
+    let noteBy (secret: SecretKey) =
+        Event.createNote "hello" |> Event.sign secret
+
+    let passedOn (event: Event) effects =
+        effects |> List.exists (function NotifyEventListeners (_, _, e, _) -> e.Id = event.Id | _ -> false)
+
+    [<Fact>]
+    let ``Counts how many followed authors follow each author`` () =
+        let accountSecret, account = newAuthor ()
+        let aliceSecret, alice = newAuthor ()
+        let bobSecret, bob = newAuthor ()
+        let strangerSecret, _ = newAuthor ()
+        let _, x = newAuthor ()
+        let _, y = newAuthor ()
+
+        let state, _ =
+            createConnectedState [testUri1]
+            |> updateAll [
+                AddAccount account
+                follows accountSecret [ alice; bob ]
+                follows aliceSecret [ x ]
+                follows bobSecret [ x; y; y ]
+                follows strangerSecret [ y ] ]
+
+        (followersOf x state, followersOf y state) |> should equal (2, 1)
+
+        let afterChange, _ = updateAll [ follows aliceSecret [ y ] ] state
+        (followersOf x afterChange, followersOf y afterChange) |> should equal (1, 2)
+
+        let afterUnfollow, _ = updateAll [ follows accountSecret [ alice ] ] afterChange
+        (followersOf x afterUnfollow, followersOf y afterUnfollow) |> should equal (0, 1)
+
+        let afterRemoval, _ = update (RemoveAccount account) afterUnfollow
+        afterRemoval.FollowersAmongFollows |> should be Empty
+
+    [<Fact>]
+    let ``Follow lists stored before the account is added count`` () =
+        let accountSecret, account = newAuthor ()
+        let aliceSecret, alice = newAuthor ()
+        let _, x = newAuthor ()
+
+        let state, _ =
+            createConnectedState [testUri1]
+            |> updateAll [ follows accountSecret [ alice ]; follows aliceSecret [ x ]; AddAccount account ]
+
+        followersOf x state |> should equal 1
+
+    [<Fact>]
+    let ``The web of trust rule accepts follows and their follows, and hides the rest`` () =
+        let accountSecret, account = newAuthor ()
+        let aliceSecret, alice = newAuthor ()
+        let bobSecret, bob = newAuthor ()
+        let friendOfOneSecret, friendOfOne = newAuthor ()
+        let friendOfTwoSecret, friendOfTwo = newAuthor ()
+        let strangerSecret, _ = newAuthor ()
+        let state, _ =
+            createConnectedState [testUri1]
+            |> updateAll [
+                AddAccount account
+                follows accountSecret [ alice; bob ]
+                follows aliceSecret [ friendOfOne; friendOfTwo ]
+                follows bobSecret [ friendOfTwo ] ]
+        let verdict followers (secret: SecretKey) =
+            let filtered, effects = update (EventReceived (testUri1, "thread", noteBy secret)) (update (SetSpamFilter (SpamFilter.ofRules [ SpamFilter.Rule.webOfTrust followers ])) state |> fst)
+            if effects |> List.exists (function NotifyEventListeners _ -> true | _ -> false) then "accepted"
+            else filtered.Hidden |> List.head |> _.Reason
+
+        verdict 1 aliceSecret |> should equal "accepted"
+        verdict 1 friendOfOneSecret |> should equal "accepted"
+        verdict 1 strangerSecret |> should equal "outside the web of trust: no followed author follows them"
+        verdict 2 friendOfOneSecret |> should equal "outside the web of trust: 1 followed authors follow them, under 2"
+        verdict 2 friendOfTwoSecret |> should equal "accepted"
+
+    [<Fact>]
+    let ``A note hidden before the follow lists came shows up when they do`` () =
+        let accountSecret, account = newAuthor ()
+        let aliceSecret, alice = newAuthor ()
+        let friendSecret, friend = newAuthor ()
+        let note = noteBy friendSecret
+        let state, _ =
+            createConnectedState [testUri1]
+            |> updateAll [
+                AddAccount account
+                SetSpamFilter (SpamFilter.ofRules [ SpamFilter.Rule.webOfTrust 1 ])
+                follows accountSecret [ alice ]
+                EventReceived (testUri1, "thread", note) ]
+        state.Hidden |> List.length |> should equal 1
+
+        let released, effects = update (follows aliceSecret [ friend ]) state
+
+        released.Hidden |> should be Empty
+        passedOn note effects |> should equal true
+        effects |> List.exists (function MarkSeen (uri, id) -> uri = testUri1 && id = note.Id | _ -> false) |> should equal true
+        released.Events |> List.exists (fun e -> e.Id = note.Id) |> should equal true
+
+    [<Fact>]
+    let ``A new filter judges the hidden notes again`` () =
+        let note = createTestEvent DateTime.UtcNow "hello"
+        let state, _ =
+            createConnectedState [testUri1]
+            |> updateAll [ SetSpamFilter (fun _ _ -> SpamFilter.Hide "spam"); EventReceived (testUri1, "thread", note) ]
+
+        let released, effects = update (SetSpamFilter SpamFilter.acceptAll) state
+
+        released.Hidden |> should be Empty
+        passedOn note effects |> should equal true
+
+    [<Fact>]
+    let ``Events Ndk holds can be judged again by the filter as it is now`` () =
+        let accountSecret, account = newAuthor ()
+        let aliceSecret, alice = newAuthor ()
+        let friendSecret, friend = newAuthor ()
+        let strangerNote = noteBy (SecretKey.createNewRandom ())
+        let friendNote = noteBy friendSecret
+        let ownNote = noteBy accountSecret
+        let state, _ =
+            createConnectedState [testUri1]
+            |> updateAll [
+                AddAccount account
+                SetSpamFilter (SpamFilter.ofRules [ SpamFilter.Rule.webOfTrust 1 ])
+                follows accountSecret [ alice ]
+                follows aliceSecret [ friend ] ]
+
+        [ strangerNote; friendNote; ownNote ]
+        |> List.map (fun event -> judgeHeld event state)
+        |> should equal [ SpamFilter.Hide "outside the web of trust: no followed author follows them"; SpamFilter.Accept; SpamFilter.Accept ]
+
+type ``Profile pictures are replaced, never removed``() =
+
+    let cache () = ImageCache.create (Path.Combine(Path.GetTempPath(), $"nostra-ndk-images-{Guid.NewGuid():N}"))
+    let author = AuthorId.toBytes (SecretKey.getPubKey (SecretKey.createNewRandom ()))
+
+    [<Fact>]
+    let ``A saved picture is the one at its URL only`` () =
+        let images = cache ()
+
+        ImageCache.save author "https://a.example/old.jpg" [| 1uy |] images |> should equal true
+
+        ImageCache.isCurrent author "https://a.example/old.jpg" images |> should equal true
+        ImageCache.tryLoadCurrent author "https://a.example/old.jpg" images |> should equal (Some [| 1uy |])
+        ImageCache.isCurrent author "https://a.example/new.jpg" images |> should equal false
+        ImageCache.tryLoadCurrent author "https://a.example/new.jpg" images |> should equal None
+
+    [<Fact>]
+    let ``A new picture replaces the old one`` () =
+        let images = cache ()
+        ImageCache.save author "https://a.example/old.jpg" [| 1uy |] images |> ignore
+
+        ImageCache.save author "https://a.example/new.jpg" [| 2uy; 3uy |] images |> should equal true
+
+        ImageCache.tryLoadCurrent author "https://a.example/new.jpg" images |> should equal (Some [| 2uy; 3uy |])
+        ImageCache.isCurrent author "https://a.example/old.jpg" images |> should equal false
+        Directory.GetFiles images.CacheDir |> Array.map Path.GetExtension |> Array.sort |> should equal [| ".jpg"; ".url" |]
+
+    [<Fact>]
+    let ``A picture changed since it was saved is to be downloaded, and the same picture is not`` () =
+        let images = cache ()
+        ImageCache.save author "https://a.example/old.jpg" [| 1uy |] images |> ignore
+
+        ImageCache.getStatus author "https://a.example/old.jpg" images |> should equal ImageCache.Fetched
+        ImageCache.getStatus author "https://a.example/new.jpg" images |> should equal ImageCache.NotFetched
+
+    [<Fact>]
+    let ``A picture saved before URLs were recorded is kept but is not current`` () =
+        let images = cache ()
+        File.WriteAllBytes(Path.Combine(images.CacheDir, $"{Nostra.Utils.toHex author}.jpg"), [| 9uy |])
+
+        ImageCache.tryLoad author images |> should equal (Some [| 9uy |])
+        ImageCache.tryLoadCurrent author "https://a.example/any.jpg" images |> should equal None
+        ImageCache.getStatus author "https://a.example/any.jpg" images |> should equal ImageCache.NotFetched
+
+    [<Fact>]
+    let ``Only what a crash left half written is removed when the cache opens`` () =
+        let images = cache ()
+        ImageCache.save author "https://a.example/old.jpg" [| 1uy |] images |> ignore
+        let leftover = Path.Combine(images.CacheDir, "left.jpg.0123.tmp")
+        File.WriteAllBytes(leftover, [| 0uy |])
+        File.SetLastWriteTimeUtc(leftover, DateTime.UtcNow.AddDays -1.0)
+        File.SetLastWriteTimeUtc(Path.Combine(images.CacheDir, $"{Nostra.Utils.toHex author}.jpg"), DateTime.UtcNow.AddYears -3)
+
+        let reopened = ImageCache.create images.CacheDir
+
+        File.Exists leftover |> should equal false
+        ImageCache.tryLoadCurrent author "https://a.example/old.jpg" reopened |> should equal (Some [| 1uy |])

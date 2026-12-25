@@ -24,8 +24,10 @@ module CachedProfile =
     let withPictureData (data: byte[]) (cached: CachedProfile) : CachedProfile =
         { cached with PictureData = Some data; LastUpdated = DateTime.UtcNow }
 
+    /// A newer profile. A new picture drops the bytes of the old one.
     let updateProfile (profile: Profile) (cached: CachedProfile) : CachedProfile =
-        { cached with Profile = profile; LastUpdated = DateTime.UtcNow }
+        let pictureData = if profile.Picture = cached.Profile.Picture then cached.PictureData else None
+        { cached with Profile = profile; PictureData = pictureData; LastUpdated = DateTime.UtcNow }
 
 /// A note with denormalized author name for efficient display
 type CachedNote = {

@@ -37,9 +37,13 @@ type Kind =
     | Highlight = 9_802
     | ReplaceableStart = 10_000
     | RelayList = 10_002
+    /// The Blossom servers a user keeps their files on, the one they trust most first (BUD-03)
+    | BlossomServerList = 10_063
     | UserGraspList = 10_317
     | ReplaceableEnd = 20_000
     | EphemeralStart = 20_000
+    /// What a user allows a Blossom server to do for them (BUD-11), sent to it in a header
+    | BlossomAuthorization = 24_242
     | EphemeralEnd = 30_000
     | ParameterizableReplaceableStart = 30_000
     | ParameterizableReplaceableEnd = 40_000

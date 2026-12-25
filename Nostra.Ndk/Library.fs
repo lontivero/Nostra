@@ -37,6 +37,10 @@ module SeenEvents =
 
     let count (SeenEvents seen) = seen.Count
 
+    /// Forget an event, so the next relay that sends it is passed on as if it were the first
+    let forget (eventId: EventId) (SeenEvents seen) =
+        seen.TryRemove(eventId) |> ignore
+
 
 // ============================================================================
 // EVENT STORE - Persist and load events from disk
@@ -55,13 +59,33 @@ module EventStore =
         Save = fun _ -> ()
     }
 
+    /// Whether `newer` replaces `older`, two replaceable events (NIP-01: profiles, follow lists,
+    /// relay lists...) of one author and kind: the later one does, and of two made in the same
+    /// second, the one with the lower id
+    let replaces (newer: Event) (older: Event) =
+        newer.CreatedAt > older.CreatedAt
+        || (newer.CreatedAt = older.CreatedAt && EventId.toHex newer.Id < EventId.toHex older.Id)
+
+    /// What a replaceable event replaces: its author's event of the same kind
+    let private replaceableKey (event: Event) =
+        AuthorId.toHex event.PubKey, event.Kind
+
+    /// The file is written again without the events it no longer needs when they take this
+    /// share of it or more
+    let rewriteShare = 0.1
+
     /// File store in JSON Lines format: one event per line, in NIP-01 JSON.
-    /// Saving appends a line; an event already in the file is not written again.
-    /// Lines that cannot be read (for example one cut short by a crash) are skipped.
+    /// Saving appends a line; an event already in the file is not written again, nor is a
+    /// replaceable event older than the one of its author and kind the file has.
+    /// Loading leaves out what replaceable events replaced, as well as repeated events, and
+    /// writes the file again without them once they take `rewriteShare` of it.
+    /// Lines that cannot be read (for example one cut short by a crash) are skipped, and kept.
     let createFileStore (path: string) : EventStore =
         let lockObj = obj ()
         // Ids of the events in the file, known once the file has been read
         let storedIds = HashSet<EventId>()
+        // The newest replaceable event of each author and kind in the file
+        let newest = Dictionary<string * Kind, Event>()
         let loaded = ref false
 
         let decodeLine (line: string) =
@@ -71,20 +95,58 @@ module EventStore =
                 Console.Error.WriteLine($"Skipping unreadable event in {path}: {error}")
                 None
 
+        let isNewest (event: Event) =
+            if Event.isReplaceable event then
+                match newest.TryGetValue (replaceableKey event) with
+                | true, current -> not (replaces current event)
+                | _ -> true
+            else
+                true
+
+        // Written through a temporary file, so a crash leaves the old file whole
+        let rewrite (lines: string seq) =
+            try
+                let temporary = path + ".tmp"
+                do
+                    use writer = new StreamWriter(temporary)
+                    writer.NewLine <- "\n"
+                    for line in lines do
+                        writer.WriteLine line
+                File.Move(temporary, path, true)
+            with ex ->
+                Console.Error.WriteLine($"Failed to compact the event cache: {ex.Message}")
+
         let loadEvents () =
             lock lockObj (fun () ->
                 try
-                    let seen = HashSet<EventId>()
-                    let events =
+                    let lines =
                         if File.Exists(path) then
-                            File.ReadLines(path)
-                            |> Seq.filter (String.IsNullOrWhiteSpace >> not)
-                            |> Seq.choose decodeLine
-                            |> Seq.filter (fun event -> seen.Add event.Id)
-                            |> Seq.toList
+                            File.ReadAllLines(path) |> Array.filter (String.IsNullOrWhiteSpace >> not)
                         else
-                            []
-                    storedIds.UnionWith seen
+                            [||]
+                    let seen = HashSet<EventId>()
+                    let decoded =
+                        lines
+                        |> Array.map (fun line -> line, decodeLine line)
+                        |> Array.filter (function
+                            | _, Some event -> seen.Add event.Id
+                            | _, None -> true)
+                    for _, event in decoded do
+                        match event with
+                        | Some event when Event.isReplaceable event && isNewest event ->
+                            newest[replaceableKey event] <- event
+                        | _ -> ()
+                    let kept =
+                        decoded
+                        |> Array.filter (function
+                            | _, Some event -> isNewest event
+                            | _, None -> true)
+                    let size (lines: string seq) = lines |> Seq.sumBy (fun line -> int64 line.Length)
+                    let total = size lines
+                    if float (total - size (Array.map fst kept)) >= rewriteShare * float total && total > 0L then
+                        rewrite (Array.map fst kept)
+                    let events = kept |> Array.choose snd |> Array.toList
+                    storedIds.UnionWith (events |> List.map _.Id)
                     loaded.Value <- true
                     events
                 with ex ->
@@ -96,11 +158,13 @@ module EventStore =
                 try
                     if not loaded.Value then
                         loadEvents () |> ignore
-                    if storedIds.Add event.Id then
+                    if isNewest event && storedIds.Add event.Id then
                         match Path.GetDirectoryName(path) with
                         | null | "" -> ()
                         | dir -> Directory.CreateDirectory(dir) |> ignore
                         File.AppendAllText(path, Event.serialize event + "\n")
+                        if Event.isReplaceable event then
+                            newest[replaceableKey event] <- event
                 with ex ->
                     storedIds.Remove event.Id |> ignore
                     Console.Error.WriteLine($"Failed to save event to cache: {ex.Message}"))
@@ -114,6 +178,9 @@ module EventStore =
 // ============================================================================
 // IMAGE CACHE - Fetch and cache profile images to disk
 // ============================================================================
+/// The picture of each author's profile, one file per author, named after their public key,
+/// with the URL it was downloaded from beside it. A picture is never removed: a new picture of the
+/// author replaces it. Files saved before URLs were recorded have none, and count as not current.
 module ImageCache =
     type ImageFetchStatus =
         | NotFetched
@@ -123,20 +190,41 @@ module ImageCache =
 
     type ImageCache = {
         CacheDir: string
-        Status: ConcurrentDictionary<byte[], ImageFetchStatus>
+        /// By author and URL, the downloads of this session
+        Status: ConcurrentDictionary<string, ImageFetchStatus>
     }
 
     let create (cacheDir: string) =
         Directory.CreateDirectory(cacheDir) |> ignore
-        { CacheDir = cacheDir; Status = ConcurrentDictionary<byte[], ImageFetchStatus>(HashIdentity.Structural) }
+        // What a crash left half written: not pictures, which are never removed
+        for file in Directory.GetFiles(cacheDir, "*.tmp") do
+            if DateTime.UtcNow - File.GetLastWriteTimeUtc file > TimeSpan.FromHours 1.0 then
+                try File.Delete file with _ -> ()
+        { CacheDir = cacheDir; Status = ConcurrentDictionary<string, ImageFetchStatus>() }
 
     let private getImagePath (cache: ImageCache) (authorKey: byte[]) =
         let hex = Utils.toHex authorKey
         Path.Combine(cache.CacheDir, $"{hex}.jpg")
 
+    let private getUrlPath (cache: ImageCache) (authorKey: byte[]) =
+        let hex = Utils.toHex authorKey
+        Path.Combine(cache.CacheDir, $"{hex}.url")
+
     let exists (authorKey: byte[]) (cache: ImageCache) =
         let path = getImagePath cache authorKey
         File.Exists(path)
+
+    /// The URL the author's picture was downloaded from, when it was recorded
+    let savedUrl (authorKey: byte[]) (cache: ImageCache) =
+        let path = getUrlPath cache authorKey
+        if File.Exists path then
+            try Some (File.ReadAllText path)
+            with _ -> None
+        else None
+
+    /// Whether the author's saved picture is the one at `url`
+    let isCurrent (authorKey: byte[]) (url: string) (cache: ImageCache) =
+        exists authorKey cache && savedUrl authorKey cache = Some url
 
     let tryLoad (authorKey: byte[]) (cache: ImageCache) =
         let path = getImagePath cache authorKey
@@ -145,27 +233,44 @@ module ImageCache =
             with _ -> None
         else None
 
-    let save (authorKey: byte[]) (data: byte[]) (cache: ImageCache) =
-        let path = getImagePath cache authorKey
+    /// The author's saved picture, if it is the one at `url`
+    let tryLoadCurrent (authorKey: byte[]) (url: string) (cache: ImageCache) =
+        if savedUrl authorKey cache = Some url then tryLoad authorKey cache else None
+
+    // Writes a file whole or not at all, in place of the one there
+    let private replace (path: string) (write: string -> unit) =
+        let temporary = $"{path}.{Guid.NewGuid():N}.tmp"
         try
-            File.WriteAllBytes(path, data)
+            write temporary
+            File.Move(temporary, path, true)
             true
-        with _ -> false
+        with _ ->
+            try File.Delete temporary with _ -> ()
+            false
 
-    let getStatus (authorKey: byte[]) (cache: ImageCache) =
-        match cache.Status.TryGetValue(authorKey) with
+    /// Saves the author's picture, downloaded from `url`, in place of the one saved before. The
+    /// URL is written after the picture: a picture is current only once it is whole.
+    let save (authorKey: byte[]) (url: string) (data: byte[]) (cache: ImageCache) =
+        replace (getImagePath cache authorKey) (fun path -> File.WriteAllBytes(path, data))
+        && replace (getUrlPath cache authorKey) (fun path -> File.WriteAllText(path, url))
+
+    let private statusKey (authorKey: byte[]) (url: string) = $"{Utils.toHex authorKey} {url}"
+
+    let getStatus (authorKey: byte[]) (url: string) (cache: ImageCache) =
+        match cache.Status.TryGetValue(statusKey authorKey url) with
         | true, status -> status
-        | false, _ -> if exists authorKey cache then Fetched else NotFetched
+        | false, _ -> if isCurrent authorKey url cache then Fetched else NotFetched
 
-    let setStatus (authorKey: byte[]) (status: ImageFetchStatus) (cache: ImageCache) =
-        cache.Status.[authorKey] <- status
+    let setStatus (authorKey: byte[]) (url: string) (status: ImageFetchStatus) (cache: ImageCache) =
+        cache.Status.[statusKey authorKey url] <- status
 
     let fetchAndCache (imageUrl: string) (authorKey: byte[]) (cache: ImageCache) = async {
         if String.IsNullOrEmpty(imageUrl) then
             return (false, "Empty URL")
         else
+            let setStatus status = setStatus authorKey imageUrl status cache
             try
-                setStatus authorKey Fetching cache
+                setStatus Fetching
                 use client = new HttpClient()
                 client.Timeout <- TimeSpan.FromSeconds(15.0)
                 client.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (compatible; Nostra/1.0)")
@@ -174,18 +279,18 @@ module ImageCache =
                 if response.IsSuccessStatusCode then
                     let! bytes = response.Content.ReadAsByteArrayAsync() |> Async.AwaitTask
                     if bytes.Length > 0 && bytes.Length < 5 * 1024 * 1024 then
-                        let saved = save authorKey bytes cache
-                        setStatus authorKey (if saved then Fetched else Failed) cache
+                        let saved = save authorKey imageUrl bytes cache
+                        setStatus (if saved then Fetched else Failed)
                         if saved then return (true, "")
                         else return (false, "Failed to save to disk")
                     else
-                        setStatus authorKey Failed cache
+                        setStatus Failed
                         return (false, $"Invalid size: {bytes.Length} bytes")
                 else
-                    setStatus authorKey Failed cache
+                    setStatus Failed
                     return (false, $"HTTP {int response.StatusCode}")
             with ex ->
-                setStatus authorKey Failed cache
+                setStatus Failed
                 return (false, ex.Message)
     }
 
@@ -354,6 +459,126 @@ module RelayPool =
 
 
 // ============================================================================
+// SPAM FILTER - What happens to an event a relay sends
+// ============================================================================
+module SpamFilter =
+    open System.Text.RegularExpressions
+
+    type Verdict =
+        /// Kept and passed on to the application
+        | Accept
+        /// Kept aside with the reason (see `Hidden`): neither passed on nor stored
+        | Hide of reason: string
+        /// Forgotten
+        | Drop of reason: string
+
+    /// What a filter knows besides the event
+    type FilterContext = {
+        /// The relay that sent the event
+        Relay: Uri
+        /// The subscription the event came on
+        SubscriptionId: SubscriptionId
+        Accounts: AuthorId list
+        /// The authors someone follows, as the latest follow list Ndk has of them says: none when
+        /// it has none. Ndk has the lists the application asked for.
+        FollowsOf: AuthorId -> AuthorId list
+        /// How many of the authors the accounts follow follow this author, as the follow lists
+        /// Ndk has say: the second step of the accounts' web of trust. The authors whose list Ndk
+        /// does not have count as following no one.
+        FollowersAmongFollows: AuthorId -> int
+    }
+
+    type SpamFilter = FilterContext -> Event -> Verdict
+
+    /// An event a filter hid, with where it came from and why
+    type HiddenEvent = {
+        Relay: Uri
+        SubscriptionId: SubscriptionId
+        Event: Event
+        Reason: string
+    }
+
+    /// How many hidden events are kept, the newest
+    let hiddenLimit = 500
+
+    let acceptAll : SpamFilter = fun _ _ -> Accept
+
+    /// What a rule says of an event: a verdict, or None to leave it to the next rule
+    type Rule = FilterContext -> Event -> Verdict option
+
+    /// The verdict of the first rule that has one, and Accept when none has
+    let ofRules (rules: Rule list) : SpamFilter =
+        fun context event ->
+            rules
+            |> List.tryPick (fun rule -> rule context event)
+            |> Option.defaultValue Accept
+
+    module Rule =
+        /// The rule, for events of these kinds only
+        let forKinds (kinds: Kind list) (rule: Rule) : Rule =
+            fun context event ->
+                if List.contains event.Kind kinds then rule context event else None
+
+        /// Accepts the events of the accounts and of the authors they follow
+        let trustFollows : Rule =
+            fun context event ->
+                let author = AuthorId.toBytes event.PubKey
+                let isAuthor (someone: AuthorId) = AuthorId.toBytes someone = author
+                let trusted =
+                    context.Accounts
+                    |> List.exists (fun account -> isAuthor account || context.FollowsOf account |> List.exists isAuthor)
+                if trusted then Some Accept else None
+
+        /// Accepts the events of the accounts' web of trust, and hides the others: an author
+        /// belongs to it when an account follows them, or when at least `followers` of the authors
+        /// the accounts follow do. Following costs a bot nothing; being followed by people the
+        /// accounts trust is what it cannot do for itself.
+        let webOfTrust (followers: int) : Rule =
+            fun context event ->
+                match trustFollows context event with
+                | Some verdict -> Some verdict
+                | None ->
+                    let count = context.FollowersAmongFollows event.PubKey
+                    if count >= followers then Some Accept
+                    elif count = 0 then Some (Hide "outside the web of trust: no followed author follows them")
+                    else Some (Hide $"outside the web of trust: {count} followed authors follow them, under {followers}")
+
+        /// Hides events with less proof of work (NIP-13) than this many bits
+        let minProofOfWork (bits: int) : Rule =
+            fun _ event ->
+                let work = Event.proofOfWork event |> Option.defaultValue 0
+                if work < bits then Some (Hide $"proof of work of {work} bits, under {bits}") else None
+
+        /// Hides events that tag more than this many authors
+        let maxMentions (count: int) : Rule =
+            fun _ event ->
+                let mentions = Tag.findAuthors event.Tags |> List.distinctBy AuthorId.toBytes |> List.length
+                if mentions > count then Some (Hide $"mentions {mentions} authors, over {count}") else None
+
+        /// Hides events with more than this many hashtags ("t" tags, whatever their case)
+        let maxHashtags (count: int) : Rule =
+            fun _ event ->
+                let hashtags =
+                    event.Tags
+                    |> List.choose (function Tag ("t", value :: _) -> Some (value.ToLowerInvariant()) | _ -> None)
+                    |> List.distinct
+                    |> List.length
+                if hashtags > count then Some (Hide $"has {hashtags} hashtags, over {count}") else None
+
+        /// Hides events dated more than `margin` after the clock's time: lists show the newest
+        /// first, so they would stay at the top
+        let notFromTheFuture (clock: unit -> DateTime) (margin: TimeSpan) : Rule =
+            fun _ event ->
+                if event.CreatedAt - clock () > margin then Some (Hide $"dated {event.CreatedAt:u}, in the future")
+                else None
+
+        /// Hides events whose content matches the pattern
+        let contentMatches (pattern: Regex) : Rule =
+            fun _ event ->
+                if pattern.IsMatch event.Content then Some (Hide $"content matches {pattern}") else None
+
+
+// ============================================================================
 // STATE - Pure immutable state types
 // ============================================================================
 module State =
@@ -369,16 +594,40 @@ module State =
         OnCount: Map<ListenerId, Uri -> SubscriptionId -> int -> unit>
     }
 
-    /// Complete user metadata: profile, contacts, and relays
+    /// Complete user metadata: profile, follow list, and relays
     type UserMetadata = {
         Profile: Profile option
-        Contacts: AuthorId list
+        /// The keys of the follow list's "p" tags, as written. Set with `UserMetadata.withFollows`.
+        Follows: byte[] list
+        /// `Follows` made into public keys, the first time `Contacts` is read: making one checks
+        /// that it is a point of the curve, which is slow, and most follow lists are only counted
+        /// for the web of trust, which needs no more than the bytes
+        FollowedAuthors: Lazy<AuthorId list>
         /// The user's relay list (NIP-65)
         Relays: (Uri * RelayUsage) list
     }
+    with
+        /// The authors the follow list names, those of its keys that are public keys
+        member this.Contacts = this.FollowedAuthors.Value
 
     module UserMetadata =
-        let empty = { Profile = None; Contacts = []; Relays = [] }
+        let empty = { Profile = None; Follows = []; FollowedAuthors = Lazy<_>.CreateFromValue []; Relays = [] }
+
+        let private authorOfKey (key: byte[]) =
+            match NBitcoin.Secp256k1.ECXOnlyPubKey.TryCreate key with
+            | true, author -> Some (AuthorId author)
+            | _ -> None
+
+        /// The user metadata with this follow list
+        let withFollows (follows: byte[] list) (user: UserMetadata) =
+            { user with Follows = follows; FollowedAuthors = lazy (follows |> List.choose authorOfKey) }
+
+        /// The keys a follow list's "p" tags name, read as bytes, not checked to be public keys
+        let followsOf (tags: Tag list) =
+            tags
+            |> Tag.findByKey "p"
+            |> List.filter (fun hex -> hex.Length = 64 && hex |> Seq.forall Uri.IsHexDigit)
+            |> List.map Convert.FromHexString
 
         /// Where the user reads: others publish there to reach them (their inbox)
         let readRelays (user: UserMetadata) =
@@ -423,6 +672,17 @@ module State =
         Events: Event list  // Sorted by CreatedAt descending (newer first)
         Users: Map<byte[], UserMetadata>  // User metadata keyed by author pubkey bytes
         EoseReceived: Map<SubscriptionId, Set<string>>  // Track which relays (by URI string) sent EOSE per subscription
+        /// What is done with each event a relay sends: everything is accepted until the
+        /// application sets a filter (SetSpamFilter)
+        SpamFilter: SpamFilter.SpamFilter
+        /// Whether the picture of each profile a relay sends is downloaded into the image folder.
+        /// On until the application turns it off (SetProfilePictureDownloads).
+        DownloadsProfilePictures: bool
+        /// The events the spam filter hid, newest first: at most `SpamFilter.hiddenLimit`
+        Hidden: SpamFilter.HiddenEvent list
+        /// For each author, by pubkey bytes, how many of the authors the accounts follow follow
+        /// them, as the follow lists in `Users` say. Authors no one counts for are left out.
+        FollowersAmongFollows: Map<byte[], int>
     }
 
     let emptyListeners: Listeners = {
@@ -444,6 +704,10 @@ module State =
         Events = []
         Users = Map.empty
         EoseReceived = Map.empty
+        SpamFilter = SpamFilter.acceptAll
+        DownloadsProfilePictures = true
+        Hidden = []
+        FollowersAmongFollows = Map.empty
     }
 
     /// Get or create user metadata for an author
@@ -458,6 +722,34 @@ module State =
         let updated = updater current
         { state with Users = Map.add key updated state.Users }
 
+    let isAccount (author: AuthorId) (state: LibraryState) =
+        state.Accounts |> List.exists (AuthorId.equals author)
+
+    /// The authors the accounts follow, by pubkey bytes
+    let followedByAccounts (state: LibraryState) =
+        state.Accounts
+        |> List.collect (fun account -> (getOrCreateUser account state).Follows)
+        |> Set.ofList
+
+    /// Adds `delta` to the count of each author of a follow list, counted once
+    let private countFollowers (delta: int) (follows: byte[] list) (counts: Map<byte[], int>) =
+        follows
+        |> List.distinct
+        |> List.fold (fun counts key ->
+            match (counts |> Map.tryFind key |> Option.defaultValue 0) + delta with
+            | 0 -> Map.remove key counts
+            | count -> Map.add key count counts) counts
+
+    /// Counts `FollowersAmongFollows` again from the follow lists in `Users`, for when the
+    /// accounts, or who they follow, change
+    let countFollowersAmongFollows (state: LibraryState) =
+        let counts =
+            followedByAccounts state
+            |> Seq.fold (fun counts key ->
+                let follows = state.Users |> Map.tryFind key |> Option.map _.Follows |> Option.defaultValue []
+                countFollowers 1 follows counts) Map.empty
+        { state with FollowersAmongFollows = counts }
+
     /// Record what a metadata, contacts or relay-list event says about its author.
     /// Other events, and metadata events whose content does not parse, change nothing.
     let recordUserMetadata (event: Event) (state: LibraryState) =
@@ -467,8 +759,17 @@ module State =
             | Ok profile -> updateUser event.PubKey (fun u -> { u with Profile = Some profile }) state
             | Error _ -> state
         | Kind.Contacts ->
-            let contacts = Tag.findAuthors event.Tags
-            updateUser event.PubKey (fun u -> { u with Contacts = contacts }) state
+            let follows = UserMetadata.followsOf event.Tags
+            let previous = (getOrCreateUser event.PubKey state).Follows
+            let recorded = updateUser event.PubKey (UserMetadata.withFollows follows) state
+            if isAccount event.PubKey state then
+                // Who the accounts follow changed
+                countFollowersAmongFollows recorded
+            elif (followedByAccounts state).Contains (AuthorId.toBytes event.PubKey) then
+                let counts = state.FollowersAmongFollows |> countFollowers -1 previous |> countFollowers 1 follows
+                { recorded with FollowersAmongFollows = counts }
+            else
+                recorded
         | Kind.RelayList ->
             let relays = Tag.findRelayList event.Tags
             updateUser event.PubKey (fun u -> { u with Relays = relays }) state
@@ -485,9 +786,6 @@ module State =
             | head :: tail ->
                 insert (head :: acc) tail
         insert [] events
-
-    let isAccount (author: AuthorId) (state: LibraryState) =
-        state.Accounts |> List.exists (AuthorId.equals author)
 
     /// Who events of this author are for: the author when it is an account, otherwise the application
     let ownerOf (author: AuthorId) (state: LibraryState) =
@@ -614,6 +912,15 @@ module Msg =
         /// A relay did not answer an event in time
         | PublishTimedOut of Uri * EventId
 
+        // Spam
+        /// Judge with this filter the events relays send from now on, and the hidden ones again.
+        /// Events accepted already are not judged again.
+        | SetSpamFilter of SpamFilter.SpamFilter
+
+        // Pictures
+        /// Download, or not, the picture of each profile relays send from now on
+        | SetProfilePictureDownloads of bool
+
         // Listeners
         | AddEventListener of ListenerId * (Uri -> SubscriptionId -> Event -> unit)
         | AddNoticeListener of ListenerId * (Uri -> string -> unit)
@@ -659,6 +966,8 @@ module Effect =
         | PersistEvent of Event
         /// Record an event as seen, so relays sending it are ignored
         | MarkSeen of Uri * EventId
+        /// Undo the mark an event got when a relay sent it, so the next relay that sends it is heard
+        | ForgetSeen of EventId
         | DispatchMsg of Msg.Msg
         | DispatchAfter of TimeSpan * Msg.Msg
         | FetchProfileImageEffect of AuthorId * string * string  // author, picture URL, profile name
@@ -815,6 +1124,85 @@ module Update =
                     effects @ [ ConnectToRelayEffect uri ]) (held, [])
         { state with RelayPool = finalPool }, heldEffects @ connectEffects
 
+    /// Whether a subscription asks for an event by its id or its author
+    let private asksFor (event: Event) (subscription: Subscription) =
+        let id = EventId.toBytes event.Id
+        let author = AuthorId.toBytes event.PubKey
+        subscription.Filters
+        |> List.exists (fun filter ->
+            filter.Ids |> List.exists (fun asked -> EventId.toBytes asked = id)
+            || filter.Authors |> List.exists (fun asked -> AuthorId.toBytes asked = author))
+
+    /// What the spam filter says of an event, wherever it came from. The accounts' events are
+    /// accepted without asking it. A filter that fails hides the event.
+    let private verdictOf (uri: Uri) (subId: SubscriptionId) (event: Event) (state: LibraryState) =
+        if isAccount event.PubKey state then
+            SpamFilter.Accept
+        else
+            let context : SpamFilter.FilterContext = {
+                Relay = uri
+                SubscriptionId = subId
+                Accounts = state.Accounts
+                FollowsOf = fun author -> (getOrCreateUser author state).Contacts
+                FollowersAmongFollows = fun author ->
+                    state.FollowersAmongFollows |> Map.tryFind (AuthorId.toBytes author) |> Option.defaultValue 0
+            }
+            try state.SpamFilter context event
+            with ex -> SpamFilter.Hide $"the spam filter failed: {ex.Message}"
+
+    /// What the spam filter says of an event a relay sent. Events the subscription asks for by
+    /// id or author are accepted without asking it: what the application asked for by name is
+    /// never spam.
+    let private judge (uri: Uri) (subId: SubscriptionId) (event: Event) (state: LibraryState) =
+        let asked = state.Subscriptions |> Map.tryFind subId |> Option.exists (asksFor event)
+        if not (isWebSocket uri) || asked then SpamFilter.Accept
+        else verdictOf uri subId event state
+
+    /// Where `judgeHeld` says the events it judges come from
+    let heldUri = Uri "local://held"
+
+    /// What the spam filter says now of an event Ndk holds, as if a relay sent it on a
+    /// subscription that does not ask for it by id or author. Events loaded from the store were
+    /// judged when they arrived, by the filter of that time if there was one, and relays sending
+    /// them again are ignored: an application showing them can judge them again with this.
+    let judgeHeld (event: Event) (state: LibraryState) =
+        verdictOf heldUri "" event state
+
+    /// Keeps an event the filter hid, in place of an earlier copy of it
+    let private hide (hidden: SpamFilter.HiddenEvent) (state: LibraryState) =
+        let id = EventId.toBytes hidden.Event.Id
+        let others = state.Hidden |> List.filter (fun h -> EventId.toBytes h.Event.Id <> id)
+        { state with Hidden = hidden :: others |> List.truncate SpamFilter.hiddenLimit }
+
+    /// Keeps an event a relay sent, records what it says of its author and passes it on
+    let private receive (uri: Uri) (subId: SubscriptionId) (event: Event) (state: LibraryState) =
+        // Add event to sorted list (newer first)
+        let newEvents = insertSorted event state.Events
+
+        // Update user metadata based on event kind. A new relay list of an account changes
+        // the relays kept open for it.
+        let newState = recordUserMetadata event { state with Events = newEvents }
+
+        // Fetch the profile picture of a metadata event
+        let imageFetchEffect =
+            match event.Kind with
+            | Kind.Metadata when state.DownloadsProfilePictures ->
+                (getOrCreateUser event.PubKey newState).Profile
+                |> Option.filter (fun profile -> not (String.IsNullOrEmpty profile.Picture))
+                |> Option.map (fun profile ->
+                    let name = if String.IsNullOrEmpty profile.Name then "unknown" else profile.Name
+                    FetchProfileImageEffect (event.PubKey, profile.Picture, name))
+            | _ -> None
+
+        let notifyEffect = NotifyEventListeners (uri, subId, event, state.Listeners.OnEvent)
+        // Only persist events from real relays (not from cache reload)
+        let persistEffect =
+            if isWebSocket uri then Some (PersistEvent event)
+            else None
+        let effects =
+            notifyEffect :: (imageFetchEffect |> Option.toList) @ (persistEffect |> Option.toList)
+        newState, effects
+
     let private step (msg: Msg) (state: LibraryState) : LibraryState * Effect list =
         match msg with
         // ---- Relays ----
@@ -863,13 +1251,14 @@ module Update =
         // ---- Accounts ----
         | AddAccount account ->
             if isAccount account state then state, []
-            else { state with Accounts = state.Accounts @ [account] }, []
+            else countFollowersAmongFollows { state with Accounts = state.Accounts @ [account] }, []
 
         | RemoveAccount account ->
             let owned, others = state.Subscriptions |> Map.partition (fun _ subscription -> isOwnedBy account subscription)
-            { state with
-                Accounts = state.Accounts |> List.filter (AuthorId.equals account >> not)
-                Subscriptions = others },
+            countFollowersAmongFollows
+                { state with
+                    Accounts = state.Accounts |> List.filter (AuthorId.equals account >> not)
+                    Subscriptions = others },
             closeSubscriptions owned state
 
         // ---- Relay Messages ----
@@ -923,32 +1312,16 @@ module Update =
                 stateWithEose, effects
 
         | EventReceived (uri, subId, event) ->
-            // Add event to sorted list (newer first)
-            let newEvents = insertSorted event state.Events
-
-            // Update user metadata based on event kind. A new relay list of an account changes
-            // the relays kept open for it.
-            let newState = recordUserMetadata event { state with Events = newEvents }
-
-            // Fetch the profile picture of a metadata event
-            let imageFetchEffect =
-                match event.Kind with
-                | Kind.Metadata ->
-                    (getOrCreateUser event.PubKey newState).Profile
-                    |> Option.filter (fun profile -> not (String.IsNullOrEmpty profile.Picture))
-                    |> Option.map (fun profile ->
-                        let name = if String.IsNullOrEmpty profile.Name then "unknown" else profile.Name
-                        FetchProfileImageEffect (event.PubKey, profile.Picture, name))
-                | _ -> None
-
-            let notifyEffect = NotifyEventListeners (uri, subId, event, state.Listeners.OnEvent)
-            // Only persist events from real relays (not from cache reload)
-            let persistEffect =
-                if isWebSocket uri then Some (PersistEvent event)
-                else None
-            let effects =
-                notifyEffect :: (imageFetchEffect |> Option.toList) @ (persistEffect |> Option.toList)
-            newState, effects
+            // An event filtered out is not marked seen: when a subscription asks for it by id
+            // later, the relays that send it again are heard, and it is accepted
+            match judge uri subId event state with
+            | SpamFilter.Accept ->
+                receive uri subId event state
+            | SpamFilter.Hide reason ->
+                hide { Relay = uri; SubscriptionId = subId; Event = event; Reason = reason } state,
+                [ ForgetSeen event.Id ]
+            | SpamFilter.Drop _ ->
+                state, [ ForgetSeen event.Id ]
 
         // ---- Subscriptions ----
         | Subscribe (owner, subId, filters) ->
@@ -986,6 +1359,14 @@ module Update =
                 newState, [ NotifyAckListeners (uri, eventId, false, reason, state.Listeners.OnAck) ]
             | None ->
                 state, []
+
+        // ---- Spam ----
+        | SetSpamFilter filter ->
+            { state with SpamFilter = filter }, []
+
+        // ---- Pictures ----
+        | SetProfilePictureDownloads on ->
+            { state with DownloadsProfilePictures = on }, []
 
         // ---- Listeners ----
         | AddEventListener (id, listener) ->
@@ -1129,12 +1510,38 @@ module Update =
 
                 subscribe Application "related" [] filters state
 
-    /// Pure function: (State, Msg) -> (State, Effect list). After every message the pool is
-    /// brought in line with why each relay should be open.
+    /// Judges the hidden events again when what the filter goes by changed: the filter, the
+    /// accounts or their web of trust (a follow list arrived). Those it accepts now are received
+    /// as if they had just arrived, oldest first, and marked seen again; those it drops are
+    /// forgotten. A note hidden because the follow lists were not in yet shows up once they are.
+    let private judgeHiddenAgain (before: LibraryState) (state: LibraryState) =
+        let changed =
+            not (obj.ReferenceEquals (before.SpamFilter, state.SpamFilter))
+            || not (obj.ReferenceEquals (before.Accounts, state.Accounts))
+            || not (obj.ReferenceEquals (before.FollowersAmongFollows, state.FollowersAmongFollows))
+        if not changed || List.isEmpty state.Hidden then
+            state, []
+        else
+            let verdicts =
+                state.Hidden |> List.map (fun hidden -> hidden, judge hidden.Relay hidden.SubscriptionId hidden.Event state)
+            let stillHidden =
+                verdicts |> List.choose (function hidden, SpamFilter.Hide reason -> Some { hidden with Reason = reason } | _ -> None)
+            let accepted =
+                verdicts |> List.choose (function hidden, SpamFilter.Accept -> Some hidden | _ -> None) |> List.rev
+            accepted
+            |> List.fold (fun (s, effects) hidden ->
+                let received, more = receive hidden.Relay hidden.SubscriptionId hidden.Event s
+                received, effects @ MarkSeen (hidden.Relay, hidden.Event.Id) :: more)
+                ({ state with Hidden = stillHidden }, [])
+
+    /// Pure function: (State, Msg) -> (State, Effect list). After every message the hidden
+    /// events are judged again if what the filter goes by changed, and the pool is brought in
+    /// line with why each relay should be open.
     let update (msg: Msg) (state: LibraryState) : LibraryState * Effect list =
         let newState, effects = step msg state
-        let reconciled, poolEffects = reconcile newState
-        reconciled, effects @ poolEffects
+        let judged, releaseEffects = judgeHiddenAgain state newState
+        let reconciled, poolEffects = reconcile judged
+        reconciled, effects @ releaseEffects @ poolEffects
 
 
 // ============================================================================
@@ -1241,6 +1648,9 @@ module EffectExecutor =
             | MarkSeen (uri, eventId) ->
                 SeenEvents.tryAdd uri eventId seenEvents |> ignore
 
+            | ForgetSeen eventId ->
+                SeenEvents.forget eventId seenEvents
+
             | DispatchMsg msg ->
                 dispatch msg
 
@@ -1250,7 +1660,8 @@ module EffectExecutor =
 
             | FetchProfileImageEffect (authorId, pictureUrl, _profileName) ->
                 let authorKey = AuthorId.toBytes authorId
-                let status = ImageCache.getStatus authorKey imageCache
+                // Downloaded unless the picture saved is this one already
+                let status = ImageCache.getStatus authorKey pictureUrl imageCache
                 match status with
                 | ImageCache.NotFetched ->
                     let! (_success, _error) = ImageCache.fetchAndCache pictureUrl authorKey imageCache
@@ -1274,12 +1685,10 @@ module Library =
     open EffectExecutor
     open RelayPool
 
-    type AgentMsg =
-        | ProcessMsg of Msg
-        | Query of AsyncReplyChannel<LibraryState>
-
     type Library = {
         Dispatch: Msg -> unit
+        /// The state as of the last message processed, read at once: messages dispatched just
+        /// before may not be in it yet. So are the other reads below.
         GetState: unit -> LibraryState
         GetRelayPool: unit -> RelayPool
         GetEvents: unit -> Event list
@@ -1315,6 +1724,18 @@ module Library =
         /// relay that sends it; the others are only counted here. Events loaded from the event
         /// store, or published from here, have none until a relay sends them.
         SeenOn: EventId -> Uri list
+        /// Judge the events relays send from now on with this filter (see SpamFilter). Events of
+        /// the accounts, and those a subscription asks for by id or author, are always accepted.
+        SetSpamFilter: SpamFilter.SpamFilter -> unit
+        /// Whether the picture of each profile relays send from now on is downloaded into the
+        /// image folder. On until turned off.
+        SetProfilePictureDownloads: bool -> unit
+        /// The events the spam filter hid, newest first, with why
+        GetHidden: unit -> SpamFilter.HiddenEvent list
+        /// The events of these that the spam filter accepts now, as if relays sent them on a
+        /// subscription that does not ask for them by id or author (see Update.judgeHeld): for the
+        /// events Ndk holds, which may have come before the filter or its web of trust
+        Accepted: Event list -> Event list
     }
 
     let create
@@ -1366,34 +1787,33 @@ module Library =
             | NotifyCountListeners _ | AllEoseReceived _ | SubscriptionClosed _ -> true
             | _ -> false
 
-        let agent = MailboxProcessor<AgentMsg>.Start(fun inbox ->
+        // The state as of the last message the agent processed. It is immutable, so it is read
+        // without asking the agent: a query does not wait behind the messages queued before it,
+        // like the hundreds of events relays send at startup. It is published before the effects
+        // run, so a callback about an event finds the event in it.
+        let current = ref initialState
+
+        let agent = MailboxProcessor<Msg>.Start(fun inbox ->
             let rec loop (state: LibraryState) = async {
-                let! agentMsg = inbox.Receive()
+                let! msg = inbox.Receive()
+                let newState, effects = update msg state
+                Volatile.Write(&current.contents, newState)
 
-                match agentMsg with
-                | Query reply ->
-                    reply.Reply(state)
-                    return! loop state
+                for effect in effects do
+                    let execution =
+                        executeEffect seenEvents imageCache eventStore cancellationToken inbox.Post connector onAllEose onSubscriptionClosed effect
+                    if isNotification effect then
+                        notifier.Post execution
+                    else
+                        Async.Start(execution, cancellationToken)
 
-                | ProcessMsg msg ->
-                    let newState, effects = update msg state
-
-                    let dispatch m = inbox.Post(ProcessMsg m)
-                    for effect in effects do
-                        let execution =
-                            executeEffect seenEvents imageCache eventStore cancellationToken dispatch connector onAllEose onSubscriptionClosed effect
-                        if isNotification effect then
-                            notifier.Post execution
-                        else
-                            Async.Start(execution, cancellationToken)
-
-                    return! loop newState
+                return! loop newState
             }
             loop initialState
         )
 
-        let dispatch msg = agent.Post(ProcessMsg msg)
-        let getState () = agent.PostAndReply(Query)
+        let dispatch msg = agent.Post msg
+        let getState () = Volatile.Read(&current.contents)
 
         {
             Dispatch = dispatch
@@ -1425,6 +1845,12 @@ module Library =
             Unsubscribe = fun subId -> dispatch (Unsubscribe subId)
             Publish = fun event -> dispatch (Publish event)
             PublishTo = fun uris event -> dispatch (PublishTo (uris, event))
+            SetSpamFilter = fun filter -> dispatch (SetSpamFilter filter)
+            SetProfilePictureDownloads = fun on -> dispatch (SetProfilePictureDownloads on)
+            GetHidden = fun () -> getState().Hidden
+            Accepted = fun events ->
+                let state = getState ()
+                events |> List.filter (fun event -> judgeHeld event state = SpamFilter.Accept)
             // The event store and publishing mark events seen on URIs that are not relays
             SeenOn = fun eventId -> SeenEvents.getRelays eventId seenEvents |> List.filter isWebSocket
         }

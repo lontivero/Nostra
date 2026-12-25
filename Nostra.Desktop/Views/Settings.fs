@@ -13,12 +13,16 @@ module Settings =
 
     type SettingsTab =
         | RelaysTab
+        | MediaTab
         | AccountTab
+        | ContentTab
         | AppearanceTab
 
     type Model = {
         CurrentTab: SettingsTab
         Relays: Relays.Model
+        // The account's Blossom servers, published as its kind 10063 event
+        MediaServers: MediaServers.Model
         // The nsec being typed. It is cleared as soon as it is submitted.
         SecretKeyInput: string
         // Why the last key submitted was not taken. Whether the account has a key is the
@@ -26,11 +30,14 @@ module Settings =
         KeyRefusal: string option
         // Whether the secret key is shown. It is hidden again when the tab or the account changes.
         ShowSecretKey: bool
+        // Which pictures are shown, and kept on disk. App saves them in the settings file.
+        Pictures: PictureSettings
     }
 
     type Msg =
         | SwitchTab of SettingsTab
         | RelaysMsg of Relays.Msg
+        | MediaServersMsg of MediaServers.Msg
         | UpdateSecretKeyInput of string
         | SubmitSecretKey
         | ForgetSecretKey
@@ -38,6 +45,7 @@ module Settings =
         // The app's answer to a submitted key
         | SecretKeyAccepted
         | SecretKeyRefused of reason: string
+        | ChoosePicture of PictureKind * PictureChoice
 
     type ExternalMsg =
         | NoOp
@@ -47,18 +55,24 @@ module Settings =
         | OpenRelay of string
         | SecretKeyEntered of SecretKey
         | SecretKeyForgotten
+        | PicturesChanged of PictureSettings
+        // The account's media servers changed: App publishes the list
+        | MediaServersChanged of System.Uri list * publishedAt: System.DateTime
 
-    let init () = {
+    let init (pictures: PictureSettings) = {
         CurrentTab = RelaysTab
         Relays = Relays.init ()
+        MediaServers = MediaServers.init ()
         SecretKeyInput = ""
         KeyRefusal = None
         ShowSecretKey = false
+        Pictures = pictures
     }
 
-    /// The tab for another account: what was typed or refused for the previous one is dropped
+    /// The tab for another account: what was typed or refused for the previous one is dropped, and
+    /// so is its list of media servers
     let forAnotherAccount (model: Model) =
-        { model with SecretKeyInput = ""; KeyRefusal = None; ShowSecretKey = false }
+        { model with SecretKeyInput = ""; KeyRefusal = None; ShowSecretKey = false; MediaServers = MediaServers.init () }
 
     let private tryDecodeNsec (text: string) =
         try Shareable.decodeNsec (text.Trim())
@@ -86,6 +100,11 @@ module Settings =
         | SecretKeyAccepted ->
             { model with KeyRefusal = None }, NoOp
 
+        | ChoosePicture (kind, choice) ->
+            let pictures = PictureSettings.withChoice kind choice model.Pictures
+            if pictures = model.Pictures then model, NoOp
+            else { model with Pictures = pictures }, PicturesChanged pictures
+
         | SecretKeyRefused reason ->
             { model with KeyRefusal = Some reason }, NoOp
 
@@ -98,6 +117,14 @@ module Settings =
                 | Relays.DisconnectFromRelay url -> DisconnectFromRelay url
                 | Relays.OpenRelay url -> OpenRelay url
             { model with Relays = newRelays }, externalMsg
+
+        | MediaServersMsg subMsg ->
+            let servers, extMsg = MediaServers.update subMsg model.MediaServers
+            let externalMsg =
+                match extMsg with
+                | MediaServers.NoOp -> NoOp
+                | MediaServers.ListChanged (list, publishedAt) -> MediaServersChanged (list, publishedAt)
+            { model with MediaServers = servers }, externalMsg
 
     let private tabButton (currentTab: SettingsTab) (tab: SettingsTab) (label: string) dispatch =
         let isSelected = currentTab = tab
@@ -290,6 +317,87 @@ module Settings =
             )
         ]
 
+    let private pictureChoices = [ DoNotDisplay; Display; DisplayAndCache ]
+
+    let private choiceLabel = function
+        | DoNotDisplay -> "Do not display"
+        | Display -> "Display"
+        | DisplayAndCache -> "Display and cache"
+
+    let private pictureKindText = function
+        | ProfilePictures ->
+            "Profile pictures",
+            "Authors' pictures, and the banners of their pages. Not displayed, an author shows as the first letter of their name."
+        | NotePictures ->
+            "Note pictures",
+            "The pictures in notes. Not displayed, a picture shows as its link."
+        | LinkPreviewPictures ->
+            "Link preview pictures",
+            "The pictures of the cards under links, and of the posts on X that notes link to. Not displayed, a card shows its text only."
+        | FullSizePictures ->
+            "Full-size pictures",
+            "A note's picture opened in the image viewer, downloaded at its own size. Not displayed, the viewer shows the picture as the note does."
+
+    /// Where each kind's pictures are kept when they are cached, and for how long
+    let private cacheText (kind: PictureKind) =
+        let keptFor (folder: string) =
+            $"kept {PictureCache.daysKept folder} days after they are downloaded, in {PictureCache.folderOf folder}"
+        match kind with
+        | ProfilePictures ->
+            $"Kept in {Nostra.Ndk.Library.defaultCacheDir} until the author changes their picture, which "
+            + $"replaces it. Banners are {keptFor PictureCache.banners}."
+        | NotePictures -> $"Cached pictures are {keptFor PictureCache.notes}."
+        | LinkPreviewPictures -> $"Cached pictures are {keptFor PictureCache.previews}."
+        | FullSizePictures -> $"Cached pictures are {keptFor PictureCache.fullSize}."
+
+    /// A switch with a position for each choice: buttons side by side, the one chosen colored
+    let private choiceSwitch (kind: PictureKind) (chosen: PictureChoice) dispatch : IView =
+        let last = pictureChoices.Length - 1
+        StackPanel.create [
+            StackPanel.orientation Orientation.Horizontal
+            StackPanel.children [
+                for index, choice in List.indexed pictureChoices do
+                    let isChosen = choice = chosen
+                    Button.create [
+                        Button.content (choiceLabel choice)
+                        Button.padding (Thickness(12.0, 6.0))
+                        // Rounded at the ends of the switch only
+                        Button.cornerRadius (
+                            if index = 0 then CornerRadius(6.0, 0.0, 0.0, 6.0)
+                            elif index = last then CornerRadius(0.0, 6.0, 6.0, 0.0)
+                            else CornerRadius 0.0)
+                        Button.background (if isChosen then Colors.primaryButton else Colors.cardBackground)
+                        Button.foreground (if isChosen then Colors.buttonText else Colors.normalText)
+                        Button.onClick (fun _ -> dispatch (ChoosePicture (kind, choice)))
+                    ]
+            ]
+        ]
+
+    let private contentTabView (model: Model) dispatch : IView =
+        ScrollViewer.create [
+            ScrollViewer.content (
+                StackPanel.create [
+                    StackPanel.orientation Orientation.Vertical
+                    StackPanel.spacing 12.0
+                    StackPanel.children [
+                        TextBlock.create (Attrs.subheading @ [ TextBlock.text "Pictures" ])
+                        TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [
+                            TextBlock.text (
+                                "Displayed pictures are downloaded again each time the app starts. Cached ones are kept "
+                                + "on disk, and read from there for as long as each kind says.")
+                        ])
+                        for kind in PictureSettings.kinds do
+                            let title, description = pictureKindText kind
+                            infoCard title [ choiceSwitch kind (PictureSettings.choiceOf kind model.Pictures) dispatch ] description [
+                                TextBlock.create (Attrs.tinyText @ Attrs.wrappedText @ [
+                                    TextBlock.text (cacheText kind)
+                                ])
+                            ]
+                    ]
+                ]
+            )
+        ]
+
     /// `account` is the account the app shows, `accountsFile` where accounts are saved, and
     /// `relayDocumentOf` gives the information document (NIP-11) of a relay
     let view (model: Model) (account: Account option) (accountsFile: string) (relayDocumentOf: string -> RelayDocument option) dispatch =
@@ -305,7 +413,9 @@ module Settings =
                     StackPanel.margin (Spacing.bottom 15.0)
                     StackPanel.children [
                         tabButton model.CurrentTab RelaysTab "Relays" dispatch
+                        tabButton model.CurrentTab MediaTab "Media" dispatch
                         tabButton model.CurrentTab AccountTab "Account" dispatch
+                        tabButton model.CurrentTab ContentTab "Content" dispatch
                         tabButton model.CurrentTab AppearanceTab "Appearance" dispatch
                     ]
                 ]
@@ -317,8 +427,15 @@ module Settings =
                         | RelaysTab ->
                             Relays.view model.Relays relayDocumentOf (RelaysMsg >> dispatch)
 
+                        | MediaTab ->
+                            let canPublish = account |> Option.exists _.SecretKey.IsSome
+                            MediaServers.view model.MediaServers canPublish (MediaServersMsg >> dispatch)
+
                         | AccountTab ->
                             accountTabView model account accountsFile dispatch :> IView
+
+                        | ContentTab ->
+                            contentTabView model dispatch
 
                         | AppearanceTab ->
                             StackPanel.create [

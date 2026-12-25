@@ -17,6 +17,7 @@
         <Compile Include="ProfileTests.fs" />
         <Compile Include="ProofOfWorkTests.fs" />
         <Compile Include="RelayInformationTests.fs" />
+        <Compile Include="BlossomTests.fs" />
         <Compile Include="NdkTests.fs" />
         <Content Include="TestData\nip44.vectors.json">
           <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

@@ -72,12 +72,13 @@ module Feed =
 
     /// An image downloaded in the background, in a box of fixed height. The picture arrives after
     /// the note is drawn, each time the note scrolls into view: if the box took the picture's
-    /// height, the note would grow then and the feed would jump.
-    let private imageSlot (url: string) (height: float) (stretch: Stretch) =
+    /// height, the note would grow then and the feed would jump. `source` is its URL, or says
+    /// where the picture is kept on disk (see PictureSource).
+    let private imageSlot (source: string) (height: float) (stretch: Stretch) =
         Image.create [
             Image.height height
             Image.stretch stretch
-            Image.init (fun img -> ImageLoader.SetSource(img, url))
+            Image.init (fun img -> ImageLoader.SetSource(img, source))
         ]
 
     // URL preview data
@@ -114,12 +115,13 @@ module Feed =
     /// What clicks in a note's content do: a picture opens in the image viewer, with the note's
     /// other pictures, a hashtag opens the notes tagged with it, and a mention its author's page,
     /// looked for on the relays the mention names too. `Key` names the note, so a control reused
-    /// for another note gets its clicks.
+    /// for another note gets its clicks. `Pictures` says which pictures the content shows.
     type private ContentClicks = {
         Key: string
         OpenPicture: string -> unit
         OpenHashtag: string -> unit
-        OpenAuthor: AuthorId -> string list -> unit }
+        OpenAuthor: AuthorId -> string list -> unit
+        Pictures: PictureSettings }
 
     let private opensPicture (clicks: ContentClicks) (url: string) =
         Common.opensOnClick $"{clicks.Key} {url}" (fun () -> clicks.OpenPicture url)
@@ -158,13 +160,21 @@ module Feed =
             TextBlock.onPointerPressed (fun e -> e.Handled <- true; openUrlInBrowser url)
         ]
 
+    /// What the control of a note's picture is given to load
+    let private notePicture (click: ContentClicks) (url: string) =
+        PictureSource.ofChoice click.Pictures.NotePictures PictureCache.notes url
+
+    /// What the control of a link preview's picture is given to load
+    let private previewPicture (click: ContentClicks) (url: string) =
+        PictureSource.ofChoice click.Pictures.LinkPreviewPictures PictureCache.previews url
+
     let private singleImage (click: ContentClicks) (url: string) =
         Border.create (opensPicture click url @ [
             Border.margin (Thickness(0.0, 8.0))
             Border.cornerRadius (CornerRadius 8.0)
             Border.clipToBounds true
             ToolTip.tip "Click to see it larger"
-            Border.child (imageSlot url 300.0 Stretch.Uniform)
+            Border.child (imageSlot (notePicture click url) 300.0 Stretch.Uniform)
         ])
 
     // Several images in a row are shown as a grid of thumbnails of fixed size, instead of one
@@ -190,7 +200,7 @@ module Feed =
                         Border.child (
                             Panel.create [
                                 Panel.children [
-                                    imageSlot url cellHeight Stretch.UniformToFill
+                                    imageSlot (notePicture click url) cellHeight Stretch.UniformToFill
                                     if hidden > 0 && index = shown.Length - 1 then
                                         Border.create [
                                             Border.background (SolidColorBrush(Color.FromArgb(150uy, 0uy, 0uy, 0uy)))
@@ -411,6 +421,8 @@ module Feed =
         match part with
         | Content.TextPart _ | Content.HashtagPart _ | Content.MentionPart _ ->
             paragraph profileCache click [] [ Markdown.Part (part, Markdown.plain) ] |> Option.defaultWith (fun () -> TextBlock.create [])
+        // Not shown, a picture is a link
+        | Content.ImagePart url when click.Pictures.NotePictures = DoNotDisplay -> plainLink url
         | Content.ImagePart url -> singleImage click url
         | Content.UrlPart url ->
             // Previews are requested when the note arrives (see update), never while drawing
@@ -431,13 +443,13 @@ module Feed =
                             StackPanel.children [
                                 // Preview image (if available)
                                 match data.Image with
-                                | Some imgUrl ->
+                                | Some imgUrl when click.Pictures.LinkPreviewPictures <> DoNotDisplay ->
                                     Border.create [
                                         Border.cornerRadius (CornerRadius(8.0, 8.0, 0.0, 0.0))
                                         Border.clipToBounds true
-                                        Border.child (imageSlot imgUrl 160.0 Stretch.UniformToFill)
+                                        Border.child (imageSlot (previewPicture click imgUrl) 160.0 Stretch.UniformToFill)
                                     ]
-                                | None -> ()
+                                | _ -> ()
 
                                 // Text content
                                 StackPanel.create [
@@ -576,13 +588,13 @@ module Feed =
 
                                 // Its first photo or video
                                 match tweet.Media with
-                                | Some media ->
+                                | Some media when click.Pictures.LinkPreviewPictures <> DoNotDisplay ->
                                     Border.create [
                                         Border.cornerRadius (CornerRadius 8.0)
                                         Border.clipToBounds true
-                                        Border.child (imageSlot media 240.0 Stretch.UniformToFill)
+                                        Border.child (imageSlot (previewPicture click media) 240.0 Stretch.UniformToFill)
                                     ]
-                                | None -> ()
+                                | _ -> ()
                             ]
                         ]
                     )
@@ -648,6 +660,8 @@ module Feed =
         let showImages () =
             match List.ofSeq images with
             | [] -> ()
+            // Not shown, pictures are links
+            | urls when click.Pictures.NotePictures = DoNotDisplay -> for url in urls do views.Add (plainLink url)
             | [ url ] -> views.Add (singleImage click url)
             | urls -> views.Add (imageGallery click urls)
             images.Clear()
@@ -830,6 +844,8 @@ module Feed =
         EventInfo: FeedEvent option
         // What others did with each note, by note id bytes: replies, reposts, reactions, zaps
         Interactions: Map<byte[], NoteInteractions>
+        // Which pictures are shown, and kept on disk: Settings > Content's, which App sets
+        Pictures: PictureSettings
     }
 
     type Msg =
@@ -868,6 +884,8 @@ module Feed =
         | QuoteRequested of FeedEvent
         // Notes the compose box quotes, for their short cards
         | QuotesWanted of EventId list
+        // Settings > Content changed
+        | PicturesChanged of PictureSettings
 
     type ExternalMsg =
         | NoOp
@@ -907,6 +925,7 @@ module Feed =
         UrlPreviewCache = Map.empty
         EventInfo = None
         Interactions = Map.empty
+        Pictures = PictureSettings.defaults
     }
 
     /// The feed of another account: its notes and the note's info it shows are dropped. The notes,
@@ -918,6 +937,7 @@ module Feed =
             RequestedProfiles = model.RequestedProfiles
             UrlPreviewCache = model.UrlPreviewCache
             Interactions = model.Interactions
+            Pictures = model.Pictures
             // The new feed starts at the top
             ScrollToTopRequests = model.ScrollToTopRequests + 1 }
 
@@ -1156,6 +1176,9 @@ module Feed =
                         wanted |> List.fold (fun quoted eventId -> Map.add (EventId.toBytes eventId) (maxQuoteDepth + 1) quoted) model.QuotedNotes },
                 RequestEvents wanted
 
+        | PicturesChanged pictures ->
+            { model with Pictures = pictures }, NoOp
+
         | QuoteRequested event ->
             model, StartQuote event
 
@@ -1214,9 +1237,20 @@ module Feed =
         Profiles: Map<byte[], UserProfile>
         Events: Map<byte[], FeedEvent>
         Previews: Map<string, UrlPreview>
+        Pictures: PictureSettings
     }
 
-    /// An author's profile: the store's, or else the feed's
+    /// A profile with the picture it is shown with: none when profile pictures are not shown, and
+    /// not the copy Ndk saved on disk when they are not cached (the picture loads from its URL)
+    let private withPictureShown (choice: PictureChoice) (profile: UserProfile) =
+        match choice with
+        | DisplayAndCache -> profile
+        | Display when profile.PictureData.IsNone -> profile
+        | Display -> { profile with PictureData = None }
+        | DoNotDisplay -> { profile with Picture = None; PictureData = None }
+
+    /// An author's profile: the store's, or else the feed's. Its picture is the one shown
+    /// (`withPictureShown`): every profile picture is drawn from a profile this gives.
     let profileOf (store: DomainStore) (model: Model) (author: AuthorId) =
         DomainStore.getCachedProfile author store
         |> Option.map (fun cached ->
@@ -1229,6 +1263,7 @@ module Feed =
               PictureData = cached.PictureData
               Nip05 = cached.Profile.Nip05 })
         |> Option.orElse (model.ProfileCache |> Map.tryFind (NostrService.authorIdToBytes author))
+        |> Option.map (withPictureShown model.Pictures.ProfilePictures)
 
     let feedRow (store: DomainStore) (model: Model) (event: FeedEvent) =
         let entries (cache: Map<'key, 'value>) (keys: 'key list) =
@@ -1254,6 +1289,7 @@ module Feed =
             parts
             |> List.choose (function Content.MentionPart (author, _) -> Some (NostrService.authorIdToBytes author) | _ -> None)
             |> entries model.ProfileCache
+            |> Map.map (fun _ profile -> withPictureShown model.Pictures.ProfilePictures profile)
 
         { Key = System.Convert.ToHexString(EventId.toBytes event.Id)
           Event = event
@@ -1271,7 +1307,8 @@ module Feed =
           Previews =
             parts
             |> List.choose (function Content.UrlPart url -> Some url | _ -> None)
-            |> entries model.UrlPreviewCache }
+            |> entries model.UrlPreviewCache
+          Pictures = model.Pictures }
 
     // Rows are rebuilt on every render, so their parts are compared by reference first.
     // Profile pictures are compared by reference only: comparing their bytes is too slow.
@@ -1301,6 +1338,7 @@ module Feed =
         && sameEntries sameProfile a.Profiles b.Profiles
         && sameEntries sameEvent a.Events b.Events
         && sameEntries (=) a.Previews b.Previews
+        && a.Pictures = b.Pictures
 
     // Icons of a note, drawn with round strokes in a box of 16 by 16
     // A speech bubble
@@ -1438,7 +1476,8 @@ module Feed =
             { Key = EventId.toHex event.Id
               OpenPicture = fun url -> dispatch (ViewImage (pictures, url))
               OpenHashtag = fun tag -> dispatch (ViewHashtag tag)
-              OpenAuthor = fun author relays -> dispatch (ViewMention (author, relays)) }
+              OpenAuthor = fun author relays -> dispatch (ViewMention (author, relays))
+              Pictures = row.Pictures }
 
         Border.create ((if isQuote then Attrs.quotedEvent else Attrs.feedEvent) @ opensThreadOnClick event dispatch @ [
             Border.margin (Thickness(0.0, 5.0))

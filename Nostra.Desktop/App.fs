@@ -58,6 +58,9 @@ module App =
         StatusMessage: string
         // Metadata subscriptions whose EOSE starts the events subscription: the account and its contacts
         PendingMetadataSubscriptions: Map<string, AuthorId * AuthorId list>
+        // The authors whose follow list was asked for since the account was shown, by hex: the
+        // ones it follows, for its web of trust
+        FollowListsAsked: Set<string>
         // Published events still waiting for answers, by event id (hex)
         Deliveries: Map<string, Delivery>
         // Notes to fetch together in one subscription, once the requests made close in time are in
@@ -66,6 +69,8 @@ module App =
         ProfilesToFetch: AuthorId list
         // Where the accounts are saved
         AccountsFile: string
+        // Where the settings are saved: settings.json, next to the accounts file
+        SettingsFile: string
         // The subscription of the thread shown, for the replies, reposts, reactions and zaps of its note
         ThreadSubscription: SubscriptionId option
         // The subscription of the note whose info is shown, for the relays that have it
@@ -104,15 +109,24 @@ module App =
         | FetchQueuedProfiles
         | NostrProfileReceived of AuthorId * Nostra.Profile
         | StoredProfileLoaded of AuthorId * Nostra.Profile   // From Ndk's event store
-        | ProfileImageFetched of AuthorId * byte[]
+        // A profile's picture, downloaded from the URL
+        | ProfileImageFetched of AuthorId * url: string * byte[]
         | NostrContactsReceived of AuthorId * AuthorId list
         | NostrRelayListReceived of AuthorId * string list
+        // An author's Blossom servers (kind 10063), and when they listed them
+        | NostrMediaServersReceived of AuthorId * DateTime * Uri list
+        // The relays answered the subscription of an account's metadata, or took too long (the
+        // account's key): if its list of media servers did not come, it has none
+        | AccountMetadataEnded of SubscriptionId
+        | MediaServersSearchEnded of AuthorId
         | NdkStateChanged of NdkClient.Snapshot
         | UpdateStats of (ConnectionStats -> ConnectionStats)
         // Metadata-first subscription flow
         | MetadataEoseReceived of subscriptionId: string
         // Ndk is attached: relays connect, and the saved account shown last is shown
         | StartSession
+        // Removes the cached pictures kept long enough, then again an hour later
+        | RemoveExpiredPictures
         // A note is shown as a thread, or the thread is closed
         | ThreadShown of FeedEvent
         | ThreadClosed
@@ -154,8 +168,9 @@ module App =
     let mutable failedImageUrls: Set<string> = Set.empty
     let mutable pendingImageFetches: Set<string> = Set.empty
 
-    /// The app on `ndk`, with the accounts saved in `accountsFile`. A file that cannot be read is moved
-    /// aside, so saving the accounts added next does not overwrite it.
+    /// The app on `ndk`, with the accounts saved in `accountsFile` and the settings in the
+    /// settings.json beside it. An accounts file that cannot be read is moved aside, so saving
+    /// the accounts added next does not overwrite it. Settings that cannot be read are the defaults.
     let initWith (ndk: NdkClient.NdkClient) (accountsFile: string) =
         printfn "[TRACE] App.init() starting"
         let saved, status =
@@ -168,21 +183,30 @@ module App =
                 // The status bar is not shown yet
                 eprintfn "%s" status
                 AccountStore.empty, status
+        let settingsFile = SettingsStore.pathNextTo accountsFile
+        let settings =
+            match SettingsStore.load settingsFile with
+            | Ok settings -> settings
+            | Error error ->
+                eprintfn "The settings file could not be read (%s): the settings are the defaults." error
+                SettingsStore.defaults
         { Store = DomainStore.empty
           Ndk = ndk
           Navigation = Navigation.init () |> Navigation.withSavedAccounts saved
-          Home = Home.init ()
+          Home = Home.init () |> Home.update (Home.FeedMsg (Feed.PicturesChanged settings.Pictures)) |> fst
           Notifications = Notifications.init ()
           Bookmarks = Bookmarks.init ()
           Search = Search.init ()
-          Settings = Settings.init ()
+          Settings = Settings.init settings.Pictures
           Stats = { EventsReceived = 0; EventsStored = 0; RelaysConnected = 0; ActiveSubscriptions = 0 }
           StatusMessage = status
           PendingMetadataSubscriptions = Map.empty
+          FollowListsAsked = Set.empty
           Deliveries = Map.empty
           NotesToFetch = []
           ProfilesToFetch = []
           AccountsFile = accountsFile
+          SettingsFile = settingsFile
           ThreadSubscription = None
           EventInfoSubscription = None
           AuthorSubscription = None
@@ -259,8 +283,18 @@ module App =
                   if not user.Contacts.IsEmpty then
                       NostrContactsReceived (account, user.Contacts) ]
             | None -> []
+        // Its media servers: the latest list Ndk holds, as events are newest first
+        let storedMediaServers =
+            NdkClient.events model.Ndk
+            |> List.tryFind (fun event -> event.Kind = Kind.BlossomServerList && AuthorId.equals event.PubKey account)
+            |> Option.map (fun event -> NostrMediaServersReceived (account, event.CreatedAt, Blossom.serversOf event))
+            |> Option.toList
         { model with Store = { model.Store with CurrentUser = Some account } },
-        Cmd.batch (storedAccountMsgs |> List.map Cmd.ofMsg)
+        Cmd.batch [
+            yield! (storedAccountMsgs @ storedMediaServers) |> List.map Cmd.ofMsg
+            // The relays answer at all-EOSE (AccountMetadataEnded), or not at all
+            UICmd.ofAsyncPerform (fun () -> Async.Sleep 10000) () (fun () -> MediaServersSearchEnded account)
+        ]
 
     /// Stops showing an account: Ndk closes its subscriptions (and the relays only it needed), and
     /// what the app shows for it is dropped. What is the same for every account (profiles, notes,
@@ -280,6 +314,7 @@ module App =
             Search = { model.Search with Status = (match model.Search.Status with Search.Looking _ -> Search.Idle | status -> status) }
             Settings = Settings.forAnotherAccount model.Settings
             PendingMetadataSubscriptions = Map.empty
+            FollowListsAsked = Set.empty
             ThreadSubscription = None
             EventInfoSubscription = None
             AuthorSubscription = None
@@ -332,30 +367,81 @@ module App =
                 | None -> ""
             $"{delivery.What}: accepted by {delivery.Accepted.Count} of {delivery.Relays.Count} relays{refused}"
 
-    /// Signs a publication and sends it to the connected main relays, to the relays the outbox
-    /// model picks (NIP-65), and to `extraRelays`. When it cannot be sent, `onFailure` runs.
+    /// Sends a signed event to the connected main relays, to the relays the outbox model picks
+    /// (NIP-65), and to `extraRelays`. When it cannot be sent, `onFailure` runs.
+    let private publishEvent (model: Model) (what: string) (event: Event) (extraRelays: string list) (onFailure: Cmd<Msg>) =
+        let mainRelays =
+            model.Settings.Relays.Relays
+            |> List.filter (fun relay -> relay.Status = RelayConnected)
+            |> List.map _.Url
+        let relays = mainRelays @ NdkClient.outboxRelays event model.Ndk @ extraRelays
+        match NdkClient.publishTo relays event model.Ndk with
+        | [] ->
+            Cmd.batch [ onFailure; Cmd.ofMsg (SetStatusMessage $"Cannot publish the {what.ToLower()}: no relay to send it to") ]
+        | sentTo ->
+            let delivery = { What = what; Relays = Set.ofList sentTo; Accepted = Set.empty; Refused = Set.empty; LastRefusal = None }
+            Cmd.batch [
+                Cmd.ofMsg (EventSent (event.Id, delivery))
+                // Notes are shown at once (replies only go to the feed's cache); reposts are not
+                if event.Kind = Kind.Text then
+                    Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.EventReceived (toFeedEvent [] event))))
+            ]
+
+    /// Signs a publication with the current account's key and sends it as `publishEvent` does
     let private publish (model: Model) (what: string) (publication: Publication) (extraRelays: string list) (onFailure: Cmd<Msg>) =
         match Navigation.currentAccount model.Navigation with
         | Some { SecretKey = Some secret } ->
-            let event = signPublication secret publication
-            let mainRelays =
-                model.Settings.Relays.Relays
-                |> List.filter (fun relay -> relay.Status = RelayConnected)
-                |> List.map _.Url
-            let relays = mainRelays @ NdkClient.outboxRelays event model.Ndk @ extraRelays
-            match NdkClient.publishTo relays event model.Ndk with
-            | [] ->
-                Cmd.batch [ onFailure; Cmd.ofMsg (SetStatusMessage $"Cannot publish the {what.ToLower()}: no relay to send it to") ]
-            | sentTo ->
-                let delivery = { What = what; Relays = Set.ofList sentTo; Accepted = Set.empty; Refused = Set.empty; LastRefusal = None }
-                Cmd.batch [
-                    Cmd.ofMsg (EventSent (event.Id, delivery))
-                    // Notes are shown at once (replies only go to the feed's cache); reposts are not
-                    if event.Kind = Kind.Text then
-                        Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.EventReceived (toFeedEvent [] event))))
-                ]
+            publishEvent model what (signPublication secret publication) extraRelays onFailure
         | _ ->
             Cmd.batch [ onFailure; Cmd.ofMsg (SetStatusMessage "Cannot publish: add the account's secret key in Settings > Account") ]
+
+    /// What a delivery of the account's list of media servers is called. Settings > Media shows
+    /// what the relays did with it.
+    let private mediaServersWhat = "The list of media servers"
+
+    let private toMediaServers (msg: MediaServers.Msg) =
+        SettingsMsg (Settings.MediaServersMsg msg)
+
+    /// What a delivery shows besides the status: StatusMessage is not drawn yet
+    let private deliveryShown (delivery: Delivery) =
+        if delivery.What = mediaServersWhat then
+            Cmd.ofMsg (toMediaServers (MediaServers.DeliveryChanged (deliveryStatus delivery)))
+        else
+            Cmd.none
+
+    /// A picture for the image viewer, as Settings > Content says: downloaded at its own size, and
+    /// kept on disk when full-size pictures are cached; or else the copy the note shows
+    let private loadViewerPicture (pictures: PictureSettings) (url: string) = async {
+        // Large pictures take a while to decode: not on the UI thread
+        do! Async.SwitchToThreadPool ()
+        let download () = async {
+            let! downloaded = downloadPicture url
+            return downloaded, downloaded |> Result.bind ImageViewer.decode
+        }
+        match pictures.FullSizePictures with
+        | DoNotDisplay ->
+            // The picture loader's, at most 1024 pixels on a side, which the note loaded already
+            let source = PictureSource.ofChoice pictures.NotePictures PictureCache.notes url
+            let! bitmap = AsyncImageLoader.ImageLoader.AsyncImageLoader.ProvideImageAsync source |> Async.AwaitTask
+            return
+                match bitmap with
+                | null -> Error "it could not be downloaded"
+                | bitmap -> Ok bitmap
+        | Display ->
+            let! _, picture = download ()
+            return picture
+        | DisplayAndCache ->
+            let folder = PictureCache.folderOf PictureCache.fullSize
+            // A file that is not a picture the app can show is downloaded again
+            match PictureCache.tryRead folder url |> Option.map ImageViewer.decode with
+            | Some (Ok bitmap) -> return Ok bitmap
+            | _ ->
+                let! downloaded, picture = download ()
+                match downloaded, picture with
+                | Ok bytes, Ok _ -> PictureCache.write folder url bytes
+                | _ -> ()
+                return picture
+    }
 
     let rec private handleHomeExternal (model: Model) (extMsg: Home.ExternalMsg) =
         match extMsg with
@@ -394,18 +480,33 @@ module App =
                 for event in storedNotes do
                     Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.EventReceived (toFeedEvent [] event))))
             ]
-        | Home.PublishNote content ->
-            let restoreDraft = Cmd.ofMsg (HomeMsg (Home.RestoreDraft (content, None)))
-            publish model "Note" (NewNote content) [] restoreDraft
-        | Home.PublishReply (parent, content) ->
-            let restoreDraft = Cmd.ofMsg (HomeMsg (Home.RestoreDraft (content, Some parent)))
+        | Home.PublishNote (content, media) ->
+            let restoreDraft = Cmd.ofMsg (HomeMsg (Home.RestoreDraft (content, None, media)))
+            publish model "Note" (NewNote (content, media)) [] restoreDraft
+        | Home.PublishReply (parent, content, media) ->
+            let restoreDraft = Cmd.ofMsg (HomeMsg (Home.RestoreDraft (content, Some parent, media)))
             match NdkClient.tryEvent parent.Id model.Ndk with
             | Some parentEvent ->
                 // The reply also goes where the parent was seen, so it is found next to it
                 let relayHint = parent.Relays |> List.tryHead |> Option.defaultValue ""
-                publish model "Reply" (Reply (parentEvent, relayHint, content)) parent.Relays restoreDraft
+                publish model "Reply" (Reply (parentEvent, relayHint, content, media)) parent.Relays restoreDraft
             | None ->
                 Cmd.batch [ restoreDraft; Cmd.ofMsg (SetStatusMessage "Cannot reply: the note is not available anymore") ]
+        | Home.UploadMedia (id, media) ->
+            let answer result = HomeMsg (Home.MediaUploaded (id, result))
+            let mediaServers = model.Settings.MediaServers
+            match Navigation.currentAccount model.Navigation |> Option.bind _.SecretKey, mediaServers.Servers with
+            | None, _ ->
+                Cmd.ofMsg (answer (Error "the account has no secret key here, and uploads are signed with it"))
+            | Some _, [] when mediaServers.Status = MediaServers.Searching ->
+                Cmd.ofMsg (answer (Error "the list of media servers has not come from your relays yet: try again in a moment"))
+            | Some _, [] ->
+                Cmd.ofMsg (answer (Error "there is no media server to upload it to: add one in Settings > Media"))
+            | Some secret, servers ->
+                UICmd.ofAsyncEither
+                    (fun () -> uploadMedia secret servers media.ContentType media.Bytes) ()
+                    answer
+                    (fun ex -> answer (Error ex.Message))
         | Home.Repost note ->
             match NdkClient.tryEvent note.Id model.Ndk with
             | Some noteEvent ->
@@ -432,13 +533,8 @@ module App =
         | Home.LoadNotes (author, until) -> Cmd.ofMsg (NotesWanted (author, until))
         | Home.UnwatchNotes -> Cmd.ofMsg NotesClosed
         | Home.LoadPicture url ->
-            let load url = async {
-                let! downloaded = downloadPicture url
-                // Large pictures take a while to decode: not on the UI thread
-                do! Async.SwitchToThreadPool ()
-                return downloaded |> Result.bind ImageViewer.decode
-            }
-            UICmd.ofAsyncPerform load url (fun picture -> HomeMsg (Home.ImageMsg (ImageViewer.PictureLoaded (url, picture))))
+            UICmd.ofAsyncPerform (loadViewerPicture model.Settings.Pictures) url (fun picture ->
+                HomeMsg (Home.ImageMsg (ImageViewer.PictureLoaded (url, picture))))
         | Home.RequestUrlPreview url ->
             match dispatchRef with
             | Some dispatch ->
@@ -556,6 +652,12 @@ module App =
         NdkClient.events model.Ndk
         |> List.filter (fun event ->
             event.Kind = Kind.Text && belongs event && until |> Option.forall (fun until -> event.CreatedAt <= until))
+        // What a list of an author asks for by author is not spam; the rest may have been stored
+        // before the spam filter, or before its web of trust
+        |> fun notes ->
+            match source with
+            | ByAuthor _ -> notes
+            | WithHashtag _ | OnRelay _ -> NdkClient.accepted notes model.Ndk
         |> List.truncate NoteList.pageSize
         |> List.map (fun event -> toFeedEvent (NdkClient.seenOn event.Id model.Ndk) event)
 
@@ -638,6 +740,28 @@ module App =
                 Cmd.ofMsg (SetAccountSecretKey None)
                 Cmd.ofMsg (SetStatusMessage "Secret key forgotten")
             ]
+        | Settings.PicturesChanged pictures ->
+            NdkClient.setProfilePictureDownloads (pictures.ProfilePictures = DisplayAndCache) model.Ndk
+            let saved =
+                match SettingsStore.save model.SettingsFile { Pictures = pictures } with
+                | Ok () -> Cmd.none
+                | Error error ->
+                    let status = $"The settings could not be saved: {error}"
+                    eprintfn "%s" status
+                    Cmd.ofMsg (SetStatusMessage status)
+            // The feed's copy draws the notes
+            Cmd.batch [ saved; Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.PicturesChanged pictures))) ]
+        | Settings.MediaServersChanged (servers, publishedAt) ->
+            match Navigation.currentAccount model.Navigation with
+            | Some { SecretKey = Some secret } ->
+                let event = signPublication secret (MediaServerList (servers, publishedAt))
+                // Ndk keeps what it publishes, and sends it to the relays that are not connected
+                // yet once they are: the list is not lost when it is changed offline
+                let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
+                let notSent = Cmd.ofMsg (toMediaServers (MediaServers.DeliveryChanged "Not published: there is no relay to send it to."))
+                publishEvent model mediaServersWhat event enabledRelays notSent
+            | _ ->
+                Cmd.ofMsg (toMediaServers (MediaServers.DeliveryChanged "Not published: the account has no secret key here."))
 
     /// Where a profile came from
     type private ProfileSource =
@@ -652,22 +776,31 @@ module App =
         printfn "[TRACE] Profile %A: %s (name=%s, picture=%s)"
             source (authorHex.[..7]) profile.Name (if String.IsNullOrEmpty profile.Picture then "none" else "yes")
 
-        // A picture already shown, or one Ndk downloaded earlier. The file of a profile from a
-        // relay is not read here: Ndk may be writing it right now, so it is awaited below.
-        let knownImage =
-            DomainStore.getCachedProfile author model.Store
-            |> Option.bind _.PictureData
-            |> Option.orElseWith (fun () ->
-                match source with
-                | FromStore -> NdkClient.tryLoadImage author model.Ndk
-                | FromRelay -> None)
+        // Profile pictures are read from disk only when they are cached there (Settings > Content):
+        // otherwise they load from their URLs as they are drawn
+        let caches = model.Settings.Pictures.ProfilePictures = DisplayAndCache
 
         let domainProfile = Domain.Profile.fromNostrProfile author profile
+        // A new picture drops the bytes of the old one (CachedProfile.updateProfile)
+        let withProfile = DomainStore.setProfile domainProfile model.Store
+
+        // The picture shown already, if the profile's picture is still that one, or else the one
+        // Ndk saved, if it is the profile's. The file of a profile from a relay is not read here:
+        // Ndk may be downloading its new picture right now, so it is awaited below.
+        let knownImage =
+            if not caches then None
+            else
+                DomainStore.getCachedProfile author withProfile
+                |> Option.bind _.PictureData
+                |> Option.orElseWith (fun () ->
+                    match source with
+                    | FromStore -> NdkClient.tryLoadImage author profile.Picture model.Ndk
+                    | FromRelay -> None)
+
         let newStore =
-            let store = DomainStore.setProfile domainProfile model.Store
             match knownImage with
-            | Some bytes -> DomainStore.setProfilePictureData author bytes store
-            | None -> store
+            | Some bytes -> DomainStore.setProfilePictureData author bytes withProfile
+            | None -> withProfile
 
         let userProfile = toUserProfile domainProfile knownImage
 
@@ -676,23 +809,21 @@ module App =
             model.Navigation
             |> Navigation.updateAccount author (Account.withProfile (Domain.Profile.displayName domainProfile) domainProfile.Picture)
 
-        // Update Home's Feed profile cache
-        let newHome, _ = Home.update (Home.FeedMsg (Feed.ProfileUpdated (authorBytes, userProfile))) model.Home
-
-        // Update Home's followed users if following
-        let newHome2, _ = Home.update (Home.ProfileUpdated (authorBytes, userProfile)) newHome
+        // Home passes it on to the feed's profile cache
+        let newHome, _ = Home.update (Home.ProfileUpdated (authorBytes, userProfile)) model.Home
 
         // Load the picture when it is not known yet
         match knownImage, profile.Picture, dispatchRef with
         | None, pictureUrl, Some dispatch
-            when not (String.IsNullOrEmpty pictureUrl)
+            when caches
+                 && not (String.IsNullOrEmpty pictureUrl)
                  && not (failedImageUrls.Contains pictureUrl)
                  && not (pendingImageFetches.Contains pictureUrl) ->
             pendingImageFetches <- pendingImageFetches.Add pictureUrl
             let loadImage =
                 match source with
-                // Ndk downloads the picture of every profile event it receives
-                | FromRelay -> NdkClient.awaitImage author model.Ndk
+                // Ndk downloads the picture of every profile event it receives, unless it has it
+                | FromRelay -> NdkClient.awaitImage author pictureUrl model.Ndk
                 // Ndk never downloads the pictures of stored profiles
                 | FromStore -> NdkClient.fetchImage pictureUrl author model.Ndk
             async {
@@ -700,14 +831,14 @@ module App =
                 pendingImageFetches <- pendingImageFetches.Remove pictureUrl
                 match imageData with
                 | Some bytes ->
-                    dispatch (ProfileImageFetched (author, bytes))
+                    dispatch (ProfileImageFetched (author, pictureUrl, bytes))
                 | None ->
                     printfn "[TRACE] Image fetch FAILED for %s" (authorHex.[..7])
                     failedImageUrls <- failedImageUrls.Add pictureUrl
             } |> Async.Start
         | _ -> ()
 
-        { model with Store = newStore; Home = newHome2; Navigation = newNavigation }, Cmd.none
+        { model with Store = newStore; Home = newHome; Navigation = newNavigation }, Cmd.none
 
     let private updateModel (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         match msg with
@@ -791,26 +922,22 @@ module App =
         | StoredProfileLoaded (author, profile) ->
             receiveProfile FromStore author profile model
 
-        | ProfileImageFetched (author, imageData) ->
+        | ProfileImageFetched (author, pictureUrl, imageData) ->
             let authorBytes = authorIdToBytes author
 
-            // Update DomainStore with picture data
-            let newStore = DomainStore.setProfilePictureData author imageData model.Store
-
-            // The profile is in the DomainStore: it was put there before its picture was loaded
-            match DomainStore.getProfile author newStore with
-            | Some profile ->
+            // The profile is in the DomainStore: it was put there before its picture was loaded.
+            // A picture the author replaced since then is not theirs anymore.
+            match DomainStore.getProfile author model.Store with
+            | Some profile when profile.Picture = Some pictureUrl ->
+                let newStore = DomainStore.setProfilePictureData author imageData model.Store
                 let userProfile = toUserProfile profile (Some imageData)
 
-                // Update Home's Feed profile cache
-                let newHome, _ = Home.update (Home.FeedMsg (Feed.ProfileUpdated (authorBytes, userProfile))) model.Home
+                // Home passes it on to the feed's profile cache
+                let newHome, _ = Home.update (Home.ProfileUpdated (authorBytes, userProfile)) model.Home
 
-                // Update Home's followed users if following
-                let newHome2, _ = Home.update (Home.ProfileUpdated (authorBytes, userProfile)) newHome
-
-                { model with Store = newStore; Home = newHome2 }, Cmd.none
-            | None ->
-                { model with Store = newStore }, Cmd.none
+                { model with Store = newStore; Home = newHome }, Cmd.none
+            | _ ->
+                model, Cmd.none
 
         | NdkStateChanged snapshot ->
             // Ndk holds a relay only while something needs it open, so a relay it does not hold
@@ -967,10 +1094,23 @@ module App =
                     else
                         Cmd.ofMsg (SetStatusMessage $"Loaded {contacts.Length} contacts, {storedNotesCount} stored notes. Fetching metadata for {authorsNeedingMetadata.Length} authors...")
 
+                // 6. The follow lists of the contacts, which Ndk keeps for the web of trust of the
+                //    spam filter. Each is asked for once while the account is shown. The account's
+                //    own list is left to its own subscription: Ndk passes an event on only once.
+                let followListsToAsk =
+                    contacts
+                    |> List.filter (fun contact -> not (AuthorId.equals contact author))
+                    |> List.distinctBy AuthorId.toBytes
+                    |> List.filter (fun contact -> not (model.FollowListsAsked.Contains (AuthorId.toHex contact)))
+                fetchFollowLists model.Ndk (Some author) followListsToAsk
+                let followListsAsked =
+                    followListsToAsk |> List.fold (fun asked contact -> Set.add (AuthorId.toHex contact) asked) model.FollowListsAsked
+
                 { model with
                     Store = newStore
                     Navigation = newNav
-                    PendingMetadataSubscriptions = pendingSubscriptions },
+                    PendingMetadataSubscriptions = pendingSubscriptions
+                    FollowListsAsked = followListsAsked },
                 Cmd.batch (followCmds @ storedProfileCmds @ storedNoteCmds @ [eventsCmd])
             | _ -> model, Cmd.none
 
@@ -991,6 +1131,24 @@ module App =
                 { model with Store = newStore; Navigation = newNav },
                 Cmd.ofMsg (SetStatusMessage $"Loaded {relays.Length} relays from account")
             | _ -> { model with Store = newStore }, Cmd.none
+
+        | NostrMediaServersReceived (author, publishedAt, servers) ->
+            if currentAccount model |> Option.exists (AuthorId.equals author) then
+                model, Cmd.ofMsg (toMediaServers (MediaServers.ListReceived (publishedAt, servers)))
+            else
+                model, Cmd.none
+
+        | AccountMetadataEnded subscription ->
+            match NdkClient.subscriptionOwner subscription model.Ndk, currentAccount model with
+            | Some owner, Some current when AuthorId.equals owner current ->
+                model, Cmd.ofMsg (toMediaServers MediaServers.SearchEnded)
+            | _ -> model, Cmd.none
+
+        | MediaServersSearchEnded account ->
+            if currentAccount model |> Option.exists (AuthorId.equals account) then
+                model, Cmd.ofMsg (toMediaServers MediaServers.SearchEnded)
+            else
+                model, Cmd.none
 
         | MetadataEoseReceived subscriptionId ->
             // Metadata subscription completed - now subscribe to events for those authors
@@ -1014,11 +1172,15 @@ module App =
             // Ndk does not pass on the events it stored when relays send them again, so what it
             // holds of the thread is read from it: what names the note or the thread's root, and
             // the note the shown one replies to. A comment (NIP-22) names the root in its "E" tag.
-            let stored =
-                NdkClient.events model.Ndk
+            // What names them may have been stored before the spam filter, or before its web of
+            // trust, so it goes through the filter again.
+            let parent, others = NdkClient.events model.Ndk |> List.partition (fun event -> isParent event.Id)
+            let named =
+                others
                 |> List.filter (fun event ->
-                    isParent event.Id
-                    || threadReferences event.Tags |> List.exists (fun eventId -> threadIds.Contains (EventId.toBytes eventId)))
+                    threadReferences event.Tags |> List.exists (fun eventId -> threadIds.Contains (EventId.toBytes eventId)))
+            let stored =
+                parent @ NdkClient.accepted named model.Ndk
                 |> List.map (fun event ->
                     match classifyEvent "" event with
                     | NoteEvent stored -> NoteEvent { stored with Relays = NdkClient.seenOn stored.Id model.Ndk }
@@ -1176,6 +1338,8 @@ module App =
             { model with AuthorSubscription = None }, Cmd.none
 
         | StartSession ->
+            // Before any relay connects. Ndk saves profile pictures unless told not to.
+            NdkClient.setProfilePictureDownloads (model.Settings.Pictures.ProfilePictures = DisplayAndCache) model.Ndk
             // The switcher names the other accounts after the profiles Ndk stored; the account
             // shown gets its own from showAccount
             let otherProfiles =
@@ -1189,7 +1353,17 @@ module App =
                 match model.Navigation.CurrentAccount with
                 | Some account -> showAccount account model
                 | None -> model, Cmd.none
-            shown, Cmd.batch (Cmd.ofMsg ConnectToAllRelays :: showCmd :: otherProfiles)
+            shown, Cmd.batch (Cmd.ofMsg ConnectToAllRelays :: Cmd.ofMsg RemoveExpiredPictures :: showCmd :: otherProfiles)
+
+        | RemoveExpiredPictures ->
+            // Off the UI thread. The app can stay open for days, so it looks again every hour.
+            let remove () = async {
+                do! Async.SwitchToThreadPool ()
+                let removed = PictureCache.removeExpired PictureCache.defaultFolder DateTime.UtcNow
+                if removed > 0 then printfn "[TRACE] Removed %d cached pictures kept long enough" removed
+                do! Async.Sleep (TimeSpan.FromHours 1.0)
+            }
+            model, UICmd.ofAsyncPerform remove () (fun () -> RemoveExpiredPictures)
 
         | ConnectToAllRelays ->
             // Connect to all enabled relays
@@ -1209,7 +1383,7 @@ module App =
 
         | EventSent (eventId, delivery) ->
             { model with Deliveries = model.Deliveries |> Map.add (EventId.toHex eventId) delivery },
-            Cmd.ofMsg (SetStatusMessage (deliveryStatus delivery))
+            Cmd.batch [ Cmd.ofMsg (SetStatusMessage (deliveryStatus delivery)); deliveryShown delivery ]
 
         | PublishResult (relayUrl, eventId, accepted, reason) ->
             let key = EventId.toHex eventId
@@ -1233,7 +1407,8 @@ module App =
                         model.Deliveries |> Map.remove key
                     else
                         model.Deliveries |> Map.add key answered
-                { model with Deliveries = deliveries }, Cmd.ofMsg (SetStatusMessage (deliveryStatus answered))
+                { model with Deliveries = deliveries },
+                Cmd.batch [ Cmd.ofMsg (SetStatusMessage (deliveryStatus answered)); deliveryShown answered ]
             | _ when not accepted ->
                 model, Cmd.ofMsg (SetStatusMessage $"[{relayUrl}] Error: {reason}")
             | _ ->
@@ -1325,7 +1500,7 @@ module App =
             DockPanel.background Colors.contentBackground
             DockPanel.children [
                 // Left sidebar with navigation
-                Navigation.view model.Navigation model.Stats (NavigationMsg >> dispatch)
+                Navigation.view model.Navigation model.Stats (model.Settings.Pictures.ProfilePictures <> DoNotDisplay) (NavigationMsg >> dispatch)
 
                 // Main content area, under the bar of a visit. The bar comes after the content,
                 // so the content keeps its place among the children when the bar comes and goes.
@@ -1362,6 +1537,8 @@ module App =
                 | _ -> ()
             // Asked for again only to learn which relays have it
             | _ when isEventInfoSubscription subscriptionId -> ()
+            // Follow lists for the web of trust: Ndk keeps them, the app shows nothing of them
+            | _ when isFollowListsSubscription subscriptionId -> ()
             // The author's page reads the rest from Ndk: their follow list must not be taken
             // for the account's when the page is the account's own
             | update when isAuthorPageSubscription subscriptionId ->
@@ -1377,6 +1554,7 @@ module App =
             | ProfileEvent (author, profile) -> dispatch (NostrProfileReceived (author, profile))
             | ContactsEvent (author, contacts) -> dispatch (NostrContactsReceived (author, contacts))
             | RelayListEvent (author, relays) -> dispatch (NostrRelayListReceived (author, relays))
+            | MediaServersEvent (author, publishedAt, servers) -> dispatch (NostrMediaServersReceived (author, publishedAt, servers))
             | OtherEvent -> ()
         let onEose subscriptionId =
             if isMetadataSubscription subscriptionId then
@@ -1396,6 +1574,8 @@ module App =
                     dispatch (LookupEnded subscriptionId)
                 if isNoteListSubscription subscriptionId then
                     dispatch (NotesLoadEnded subscriptionId)
+                if isAccountMetadataSubscription subscriptionId then
+                    dispatch (AccountMetadataEnded subscriptionId)
                 onEose subscriptionId
             OnNotice = fun relayUrl notice ->
                 dispatch (RelayLogged (relayUrl, { At = DateTime.UtcNow; Kind = LogNotice; Message = notice }))
@@ -1433,5 +1613,5 @@ type MainWindow() as this =
 
         Elmish.Program.mkProgram init App.update App.view
         |> Elmish.Program.withSubscription nostrSubscription
-        |> Avalonia.FuncUI.Elmish.Program.withHost this
+        |> UICmd.withBatchedHost this
         |> Elmish.Program.run
