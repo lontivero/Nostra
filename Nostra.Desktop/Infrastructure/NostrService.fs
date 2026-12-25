@@ -109,6 +109,8 @@ module NostrService =
         | ProfileEvent of AuthorId * Nostra.Profile
         | ContactsEvent of AuthorId * AuthorId list
         | RelayListEvent of AuthorId * string list
+        /// An author's Blossom servers (BUD-03), the one they trust most first, and when they listed them
+        | MediaServersEvent of AuthorId * DateTime * Uri list
         | OtherEvent
 
     let isNote (event: Event) =
@@ -231,6 +233,8 @@ module NostrService =
             ContactsEvent (event.PubKey, extractContacts event.Tags)
         | Kind.RelayList ->
             RelayListEvent (event.PubKey, extractRelayList event.Tags)
+        | Kind.BlossomServerList ->
+            MediaServersEvent (event.PubKey, event.CreatedAt, Blossom.serversOf event)
         | Kind.Text ->
             NoteEvent (toFeedEvent [relayUrl] event)
         // A comment (NIP-22) shows as a reply to the event it answers. Some clients (Ditto) answer
@@ -259,10 +263,21 @@ module NostrService =
 
     /// Subscriptions that only fetch stored events. They are closed once every relay has
     /// answered, so Ndk neither keeps them open nor replays them to relays that connect later.
-    let private oneShotPrefixes = [ "metadata-"; "search-"; "profile-"; "fetch-"; "lookup-"; "notes-" ]
+    let private oneShotPrefixes = [ "metadata-"; "search-"; "profile-"; "fetch-"; "lookup-"; "notes-"; "follows-" ]
 
     let isOneShot (subscriptionId: SubscriptionId) =
         oneShotPrefixes |> List.exists (fun (prefix: string) -> subscriptionId.StartsWith prefix)
+
+    /// The subscription of the follow lists of the authors an account follows: Ndk keeps them for
+    /// the account's web of trust (see `NdkClient.spamFilter`), and the app shows nothing of them
+    let isFollowListsSubscription (subscriptionId: SubscriptionId) =
+        subscriptionId.StartsWith "follows-"
+
+    /// Asks once for the latest follow list of each of these authors
+    let fetchFollowLists (ndk: NdkClient.NdkClient) (account: AuthorId option) (authors: AuthorId list) =
+        if not authors.IsEmpty then
+            let filter = Filter.all |> Filter.contacts |> Filter.authors authors
+            NdkClient.subscribe account (newSubscriptionId "follows") [ filter ] ndk
 
     let isMetadataSubscription (subscriptionId: SubscriptionId) =
         subscriptionId.StartsWith "metadata-"
@@ -413,23 +428,24 @@ module NostrService =
             NdkClient.subscribe account subscriptionId [profileFilter; relayListFilter] ndk
             Some subscriptionId
 
-    /// Subscribe to events only (notes) for authors. Used after metadata is loaded.
+    /// Subscribe to the notes and reposts (NIP-18) of authors, for the feed. Used after metadata
+    /// is loaded.
     let subscribeEventsOnly (ndk: NdkClient.NdkClient) (account: AuthorId option) (authors: AuthorId list) (since: DateTime) =
         if not authors.IsEmpty then
             let eventsFilter =
                 Filter.all
-                |> Filter.notes
+                |> Filter.kinds [Kind.Text; Kind.Repost]
                 |> Filter.authors authors
                 |> Filter.since since
                 |> Filter.limit 50
 
             NdkClient.subscribe account (newSubscriptionId "events") [eventsFilter] ndk
 
-    /// Subscribe to an author's notes, the notes mentioning them, and their profile
+    /// Subscribe to an author's notes and reposts, the notes mentioning them, and their profile
     let subscribeToAuthor (ndk: NdkClient.NdkClient) (account: AuthorId option) (author: AuthorId) (since: DateTime) =
         let eventsFilter =
             Filter.all
-            |> Filter.notes
+            |> Filter.kinds [Kind.Text; Kind.Repost]
             |> Filter.authors [author]
             |> Filter.since since
             |> Filter.limit 50
@@ -464,7 +480,12 @@ module NostrService =
 
             NdkClient.subscribe account (newSubscriptionId "fetch") [eventsFilter] ndk
 
-    /// Fetch account metadata (profile, contacts, relay list) for an account, as one of its subscriptions
+    /// The subscription of an account's profile, contacts, relay list and media servers
+    let isAccountMetadataSubscription (subscriptionId: SubscriptionId) =
+        subscriptionId.StartsWith "account-metadata-"
+
+    /// Fetch account metadata (profile, contacts, relay list, Blossom servers) for an account, as
+    /// one of its subscriptions
     let fetchAccountMetadata (ndk: NdkClient.NdkClient) (author: AuthorId) =
         let metadataFilter =
             Filter.all
@@ -484,10 +505,16 @@ module NostrService =
             |> Filter.authors [author]
             |> Filter.limit 1
 
+        let mediaServersFilter =
+            Filter.all
+            |> Filter.kinds [ Kind.BlossomServerList ]
+            |> Filter.authors [author]
+            |> Filter.limit 1
+
         NdkClient.subscribe
             (Some author)
             (newSubscriptionId "account-metadata")
-            [metadataFilter; contactsFilter; relayListFilter]
+            [metadataFilter; contactsFilter; relayListFilter; mediaServersFilter]
             ndk
 
     /// Fetch the relay lists of authors, which say where events reach them (NIP-65)
@@ -501,22 +528,56 @@ module NostrService =
             NdkClient.subscribe account (newSubscriptionId "fetch") [relayListFilter] ndk
 
     /// What the user publishes. Relay hints name a relay where the other note can be found, or "".
+    /// `media` are the files uploaded for a note's text.
     type Publication =
-        | NewNote of content: string
-        | Reply of parent: Event * relayHint: string * content: string
+        | NewNote of content: string * media: Blossom.BlobDescriptor list
+        | Reply of parent: Event * relayHint: string * content: string * media: Blossom.BlobDescriptor list
         | Repost of note: Event * relayHint: string
+        /// The account's Blossom servers (BUD-03), dated after the list it replaces
+        | MediaServerList of servers: Uri list * createdAt: DateTime
+
+    /// The files of `media` the text links to, each described by an "imeta" tag (NIP-92): clients
+    /// learn its type, size and, when the server said, its dimensions before they download it
+    let private withMedia (content: string) (media: Blossom.BlobDescriptor list) (event: Event.UnsignedEvent) =
+        let described =
+            media
+            |> List.filter (fun file -> content.Contains file.Url)
+            |> List.distinctBy _.Url
+            |> List.map Blossom.imetaTag
+        { event with Tags = event.Tags @ described }
 
     /// The signed event of a publication. The text of notes and replies is parsed: the profiles
     /// it mentions, the notes it quotes and its hashtags become tags.
     let signPublication (secret: SecretKey) (publication: Publication) =
         match publication with
-        | NewNote content ->
-            Event.createNote content |> Content.withReferenceTags
-        | Reply (parent, relayHint, content) ->
-            Event.createReplyEvent parent relayHint content |> Content.withReferenceTags
+        | NewNote (content, media) ->
+            Event.createNote content |> Content.withReferenceTags |> withMedia content media
+        | Reply (parent, relayHint, content, media) ->
+            Event.createReplyEvent parent relayHint content |> Content.withReferenceTags |> withMedia content media
         | Repost (note, relayHint) ->
             Event.createRepost note relayHint
+        | MediaServerList (servers, createdAt) ->
+            { Blossom.createServerListEvent servers with CreatedAt = createdAt }
         |> Event.sign secret
+
+    // One client for every upload. A large video over a slow connection takes a while.
+    let private uploadClient =
+        lazy (
+            let client = new HttpClient(Timeout = TimeSpan.FromMinutes 5.0)
+            client.DefaultRequestHeaders.Add("User-Agent", "Nostra/1.0")
+            client)
+
+    /// Uploads a file to the first of the account's media servers that takes it, in the order of
+    /// its list (BUD-03): what the server says of it, or what each server answered
+    let uploadMedia (secret: SecretKey) (servers: Uri list) (contentType: string) (bytes: byte[]) = async {
+        // Hashing and signing a large file are not for the UI thread
+        do! Async.SwitchToThreadPool ()
+        match! Blossom.uploadToFirst uploadClient.Value secret contentType bytes servers with
+        | Ok (_, descriptor) -> return Ok descriptor
+        | Error failures ->
+            let answers = failures |> List.map (fun (server, error) -> $"{server.Host} {Blossom.UploadError.describe error}")
+            return Error ("no media server took it: " + String.concat "; " answers)
+    }
 
     /// Fetch NIP-11 relay information document
     // One client for every picture, so their connections are reused

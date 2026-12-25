@@ -205,16 +205,14 @@ module Common =
         |> Option.bind _.Name
         |> Option.defaultWith (fun () -> relayHost relay)
 
-    /// A relay's icon (NIP-11), `size` pixels wide, with rounded corners. While it loads, and when
-    /// the relay has none or it cannot be read, the first letter of its name stands in
-    /// for it, on a color of the relay's own.
-    let relayIcon (relay: string) (document: RelayDocument option) (size: float) : IView =
-        let icon = document |> Option.bind RelayDocument.document |> Option.bind _.Icon
-        let host = relayHost relay
+    /// A site's icon, `size` pixels wide, with rounded corners. While it loads, and when there is
+    /// none or it cannot be read, the first letter of `name` stands in for it, on a color of the
+    /// site's own (from its `host`).
+    let siteIcon (host: string) (name: string) (icon: string option) (size: float) : IView =
         let corners = CornerRadius (size / 4.0)
         // The component keeps what it was created with: another icon needs another component
-        let letter = relayName relay document |> Seq.tryHead |> Option.map (string >> _.ToUpperInvariant()) |> Option.defaultValue "?"
-        Component.create ($"relay-icon:{size}:{host}:{icon}:{letter}", fun context ->
+        let letter = name |> Seq.tryHead |> Option.map (string >> _.ToUpperInvariant()) |> Option.defaultValue "?"
+        Component.create ($"site-icon:{size}:{host}:{icon}:{letter}", fun context ->
             let loaded = context.useState false
             Panel.create [
                 Panel.width size
@@ -248,6 +246,13 @@ module Common =
                     | None -> ()
                 ]
             ])
+
+    /// A relay's icon (NIP-11), `size` pixels wide, with rounded corners. While it loads, and when
+    /// the relay has none or it cannot be read, the first letter of its name stands in
+    /// for it, on a color of the relay's own.
+    let relayIcon (relay: string) (document: RelayDocument option) (size: float) : IView =
+        let icon = document |> Option.bind RelayDocument.document |> Option.bind _.Icon
+        siteIcon (relayHost relay) (relayName relay document) icon size
 
     /// A relay in a list: its icon, its name and its address. A click on them opens the relay's
     /// page (`openPage`). `extra` is drawn at the row's right end.

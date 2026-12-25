@@ -249,7 +249,7 @@ module Navigation =
             )
         ]
 
-    let private accountItem (account: Account) (isCurrentAccount: bool) dispatch =
+    let private accountItem (account: Account) (isCurrentAccount: bool) (showsPictures: bool) dispatch =
         Button.create [
             Button.classes ["account-item"]
             Button.horizontalAlignment HorizontalAlignment.Stretch
@@ -263,8 +263,8 @@ module Navigation =
                     StackPanel.spacing 10.0
                     StackPanel.children [
                         match account.Picture with
-                        | Some url -> avatarImage url 32.0
-                        | None -> avatarPlaceholder account.Name 32.0
+                        | Some url when showsPictures -> avatarImage url 32.0
+                        | _ -> avatarPlaceholder account.Name 32.0
                         StackPanel.create [
                             StackPanel.orientation Orientation.Vertical
                             StackPanel.verticalAlignment VerticalAlignment.Center
@@ -326,7 +326,7 @@ module Navigation =
         ]
 
     /// Opens above the current account: the accounts to switch to, and a form to add one
-    let private accountSwitcher (model: Model) dispatch =
+    let private accountSwitcher (model: Model) (showsPictures: bool) dispatch =
         Border.create [
             Border.dock Dock.Bottom
             Border.margin (Thickness(5.0))
@@ -339,14 +339,14 @@ module Navigation =
                     StackPanel.spacing 2.0
                     StackPanel.children [
                         for account in model.Accounts do
-                            accountItem account (isCurrentAccount account.PublicKey model) dispatch
+                            accountItem account (isCurrentAccount account.PublicKey model) showsPictures dispatch
                         newAccountForm model dispatch
                     ]
                 ]
             )
         ]
 
-    let private currentAccountView (model: Model) dispatch : IView =
+    let private currentAccountView (model: Model) (showsPictures: bool) dispatch : IView =
         match currentAccount model with
         | Some account ->
             Button.create [
@@ -362,8 +362,8 @@ module Navigation =
                         StackPanel.spacing 10.0
                         StackPanel.children [
                             match account.Picture with
-                            | Some url -> avatarImage url 40.0
-                            | None -> avatarPlaceholder account.Name 40.0
+                            | Some url when showsPictures -> avatarImage url 40.0
+                            | _ -> avatarPlaceholder account.Name 40.0
                             StackPanel.create [
                                 StackPanel.orientation Orientation.Vertical
                                 StackPanel.verticalAlignment VerticalAlignment.Center
@@ -450,7 +450,8 @@ module Navigation =
             ]
             :> IView)
 
-    let view (model: Model) (stats: ConnectionStats) dispatch =
+    /// `showsPictures`: whether profile pictures are shown (Settings > Content)
+    let view (model: Model) (stats: ConnectionStats) (showsPictures: bool) dispatch =
         DockPanel.create [
             DockPanel.dock Dock.Left
             DockPanel.width Dimensions.sidebarWidth
@@ -461,11 +462,11 @@ module Navigation =
                     Border.dock Dock.Bottom
                     Border.borderThickness (Thickness(0.0, 1.0, 0.0, 0.0))
                     Border.borderBrush Colors.borderColor
-                    Border.child (currentAccountView model dispatch)
+                    Border.child (currentAccountView model showsPictures dispatch)
                 ]
 
                 if model.ShowAccountSwitcher then
-                    accountSwitcher model dispatch
+                    accountSwitcher model showsPictures dispatch
 
                 // Stats panel above account
                 Border.create [

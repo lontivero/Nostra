@@ -8,7 +8,7 @@ records instead of classes, pipelines, Option/Result, companion modules next to 
 
 | Project | What it is | Depends on |
 |---|---|---|
-| `Nostra` | Protocol: keys, events, tags, filters, NIP-19 (`Shareable`, naddr included), NIP-13 proof of work (`Event.proofOfWork`), NIP-11 relay information (`RelayInformation`), note content (`Content`, `Markdown`), relay client | none |
+| `Nostra` | Protocol: keys, events, tags, filters, NIP-19 (`Shareable`, naddr included), NIP-13 proof of work (`Event.proofOfWork`), NIP-11 relay information (`RelayInformation`), note content (`Content`, `Markdown`), relay client, Blossom media servers (`Blossom`, see below) | none |
 | `Nostra.Ndk` | Relay pool, accounts, subscriptions, dedup, event store. One file: `Library.fs` | Nostra |
 | `Nostra.Desktop` | Avalonia + FuncUI Elmish client | Nostra, Nostra.Ndk |
 | `Nostra.Relay` | sqlite relay | Nostra |
@@ -33,7 +33,9 @@ F# compiles files in `.fsproj` order. A new file must be listed after everything
   `NdkClient.createWith` in a temp directory, with an offline connector (`fun _ _ -> async { return failwith "offline" }`)
   or `NdkClient.coreConnector`, and `EventStore.createFileStore` there too. Start the model with
   `App.initWith ndk accountsFile`, with the accounts file in a temp directory too: `App.init` reads
-  and writes the user's real one.
+  and writes the user's real one, and the settings.json beside it. Pictures cached on disk go to
+  `~/.local/share/nostra` (Ndk's `images`, `PictureCache.defaultFolder`): to keep a script's out
+  of it, run the script with `XDG_DATA_HOME` set to a temp directory.
 - Visual checks: an `.fsx` file can also show a view and render it to a PNG, which the Read tool
   can display.
   - Add these `#r` lines too: Avalonia.Desktop, Avalonia.Skia, Avalonia.X11 and Avalonia.Themes.Fluent.
@@ -68,6 +70,25 @@ F# compiles files in `.fsproj` order. A new file must be listed after everything
 - The pre-commit hook (`Contrib/trailing-spaces.nix`) strips trailing whitespace, refuses empty
   commits and runs `dotnet test` on the staged change.
 
+## Blossom (`Nostra/Blossom.fs`)
+
+Blossom servers keep files ("blobs") by their SHA-256 (specs: github.com/hzrd149/blossom, the BUDs).
+- A user's servers are a replaceable event, kind 10063 (`Kind.BlossomServerList`, BUD-03): "server"
+  tags in order, the most trusted first. `createServerListEvent`, `serversOf`. `parseServer` reads
+  what a user types (a host alone is https); `serverText` drops the trailing slash.
+- No account on the server: each request carries an authorization, a kind 24242 event
+  (`createAuthorization`, BUD-11) with a "t" verb, an "expiration" and, for an upload, the blob's "x"
+  hash. It goes in `Authorization: Nostr <token>`, the event's JSON in base64url without padding
+  (`authorizationHeader`), as the spec and its reference client (blossom-client-sdk) send it.
+- `upload` is BUD-02's `PUT /upload` (BUD-13's newer `PUT /<sha256>` is not used yet), with a
+  `BlobDescriptor` for an answer. `uploadToFirst` tries a list of servers in order until one takes
+  the blob. `UploadError`: `Refused` (status and X-Reason), `Unreachable`, `UnexpectedAnswer`.
+- The HTTP exchange runs in a `task`: through `Async.AwaitTask` a refused connection arrives as an
+  `AggregateException` and a timeout cancels the computation instead of being caught.
+- `imetaTag`: the NIP-92 tag a note gives a file it links to ("url", "m", "x", "size", then the
+  server's BUD-08 "nip94" fields such as "dim" and "blurhash").
+- Tests: `BlossomTests.fs`, against fake servers on localhost (`HttpListener`).
+
 ## Nostra.Ndk (`Nostra.Ndk/Library.fs`)
 
 The file is split into modules, in this order:
@@ -75,8 +96,16 @@ The file is split into modules, in this order:
 - `SeenEvents`: dedup. An event is passed on once, with the subscription id it first came on.
   Every relay that sends it is still recorded: `Library.SeenOn` lists them (events loaded from
   the store or published from here have none until a relay sends them).
-- `EventStore`: a JSONL file of events, loaded at startup.
-- `ImageCache`, `RelayPool`, `State`, `Outbox`.
+- `EventStore`: a JSONL file of events, loaded at startup. Of replaceable events (NIP-01: profiles,
+  follow lists, relay lists...) it keeps only each author's newest of each kind (`replaces`): an older
+  one is not saved, and loading leaves out the ones replaced, writing the file again without them
+  once they take a tenth of it (`rewriteShare`). Signatures are checked once, as events arrive from
+  relays (`Nostra.Client`'s `receiveMessage`), and not again when the store is loaded.
+- `ImageCache` (the picture of each profile a relay sends, unless `SetProfilePictureDownloads false`:
+  one file per author, with the URL it came from in a `.url` file beside it. A profile whose
+  picture URL differs from the saved one gets its new picture, which replaces the old file. A
+  profile picture is never removed. Files saved before URLs were recorded have none and count as
+  not current), `RelayPool`, `SpamFilter` (see below), `State`, `Outbox`.
 - `Msg` and `Effect`: the commands and the side effects.
 - `Update.update`: a pure function from `Msg` and `LibraryState` to the new state and a list of `Effect`s.
 - `EffectExecutor`: runs the effects.
@@ -92,7 +121,36 @@ Concepts:
   subscription names, and no others: a relay's notes). An account's subscriptions also
   go to its NIP-65 relays. `RemoveAccount` closes them, and drops relays nothing else needs.
 - `State.Users`: the latest profile, contacts and relay list of each author, keyed by pubkey bytes.
-- The agent is asynchronous: state read right after a dispatch may not include it yet.
+  A follow list is kept as the bytes of its keys (`UserMetadata.Follows`, set with `withFollows`),
+  and made into `AuthorId`s only when `Contacts` is read: making one checks it is a point of the
+  curve, which is slow, and the web of trust counts the bytes. Read `Contacts` only for the few
+  lists that need keys (an account's, an author page's), and compare `AuthorId`s by their bytes.
+- **Spam filter** (`SpamFilter`): every event a relay sends is judged by `State.SpamFilter`
+  (`FilterContext -> Event -> Verdict`, set with `SetSpamFilter`; `acceptAll` until then). `Accept`
+  goes on as before; `Hide` keeps it in `State.Hidden` with the reason (the newest
+  `hiddenLimit`, one copy per event, read with `Library.GetHidden`), not passed on nor stored;
+  `Drop` forgets it. A filtered event is not left marked seen (`ForgetSeen`), so a later
+  subscription asking for it by id hears it. Not judged: the accounts' events, events a
+  subscription asks for by id or author, and events not from a relay. A filter that throws hides
+  the event. `ofRules` makes a filter from `Rule`s (the first verdict wins): `trustFollows`,
+  `webOfTrust`, `notFromTheFuture`, `maxHashtags`, `minProofOfWork`, `maxMentions`,
+  `contentMatches`, `forKinds`. The Desktop app sets `NdkClient.spamFilter`.
+  - Web of trust: `State.FollowersAmongFollows` counts, for each author, how many of the authors
+    the accounts follow follow them, from the follow lists in `Users` (counted again when the
+    accounts or their lists change, kept up to date as the others' lists arrive). The app has to
+    ask for those lists. `webOfTrust n` accepts the accounts, their follows and the authors `n` of
+    their follows follow, and hides the rest.
+  - When the filter, the accounts or the counts change, `update` judges the hidden events again
+    (`judgeHiddenAgain`): those accepted now are received as if they had just arrived.
+  - Events loaded from the store were judged when they arrived, by the filter of that time if
+    any, and relays sending them again are ignored. `judgeHeld` (`Library.Accepted`,
+    `NdkClient.accepted`) judges them by the filter as it is now: the app does it for what it
+    shows of them unasked for by id or author (a thread's stored replies, a hashtag's or a
+    relay's stored notes).
+- The agent is asynchronous: state read right after a dispatch may not include it yet. The agent
+  publishes its state after each message, and the reads (`GetState`, `GetEvents`, `GetUsers`,
+  `Accepted`...) return that copy at once, without waiting for the messages queued before them:
+  the UI thread used to wait behind hundreds of relay events at startup.
 - Callbacks (events, EOSE, all-EOSE, notices, publish answers) go through one queue (`notifier`)
   and arrive in the order the agent produced them: an event a relay sent before its EOSE reaches
   the app before the all-EOSE. Ndk's other effects still run concurrently.
@@ -110,6 +168,18 @@ wiring in `MainWindow`. Folders, in compile order:
   Linux, next to Ndk's `events.jsonl`): each account's public key and nsec, and the account shown last.
   Names and pictures come from the stored profiles. Written whole through a temporary file created
   with mode 0600; a file that cannot be read is moved aside (`setAside`) rather than overwritten.
+- `Infrastructure/SettingsStore.fs`: the settings file, `settings.json` next to the accounts file
+  (`pathNextTo`): Settings > Content's choice for each kind of picture. Written when a choice
+  changes; a setting it lacks, or a value the app does not know, keeps its default.
+- `Infrastructure/PictureCache.fs`: `PictureCache`, the pictures kept on disk, a folder for each
+  kind under `~/.local/share/nostra/pictures`, each file named after the SHA-256 of its URL; and
+  `PictureSource`, what a picture control is given to load: its URL, or `cachedIn folder url` for
+  one kept on disk. `ScaledImageLoader` (one for every picture) reads that folder first, and
+  writes what it downloads there. A file is removed some days after it was downloaded
+  (`keptFor`: note pictures 15 days, the others 7; reading it does not keep it longer) by
+  `removeExpired`, which App's `RemoveExpiredPictures` runs at `StartSession` and every hour after.
+- `Infrastructure/ClipboardMedia.fs`: what a paste in the compose box uploads (see Media servers):
+  `tryRead` a clipboard, `paste` in a text box.
 - `Infrastructure/DomainStore.fs`: central store of profiles, notes, contacts and bookmarks, changed through `StoreMsg`,
   and of relays' information documents (`relayDocument`, `setRelayDocument`, keyed by
   `RelayInformation.normalizeUrl`: `DocumentLoading`, `DocumentLoaded` with its JSON, `DocumentFailed`),
@@ -118,16 +188,18 @@ wiring in `MainWindow`. Folders, in compile order:
   `Owners` maps each subscription id to its account. `watch` polls a relay snapshot every second.
   Ndk takes its all-EOSE and CLOSED callbacks when it is created (`createWith`), so they go through
   references (`AllEoseHandler`, `SubscriptionClosedHandler`) that `attach` sets.
-  `seenOn` gives the relays a note came from. `subscribeOn` also sends a subscription to the
+  `createWith` sets the app's spam filter (`spamFilter`: follows trusted; others' notes and comments hidden
+  when dated over 15 min ahead, with over 30 mentions or 20 hashtags, or by an author none of the
+  account's follows follows). Nothing shows hidden notes yet. `seenOn` gives the relays a note came from. `subscribeOn` also sends a subscription to the
   relays it names (up to 8), which Ndk connects for it, and `subscribeOnly` sends it to them alone.
 - `Infrastructure/NostrService.fs`: filters and subscriptions (`fetchAccountMetadata`,
   `subscribeMetadataOnly`, `subscribeEventsOnly`, `subscribeThread`, `subscribeSeenOn`,
-  `subscribeAuthorPage`, `subscribeNoteList`, `subscribeLookup`, `fetchProfiles`, `fetchEvents`; `noteFilter`, `hasHashtag`, and for
+  `subscribeAuthorPage`, `subscribeNoteList`, `subscribeLookup`, `fetchProfiles`, `fetchEvents`, `fetchFollowLists`; `noteFilter`, `hasHashtag`, and for
   an naddr `addressFilter` and `isAt`),
   `classifyEvent`, NIP-10 `extractReplyTo`/`extractRoot`, reactions, reposts and zap receipts
   (`zapOf`, `bolt11Sats`), signing `Publication`s, NIP-05, relay information documents
   (`fetchRelayDocument`, NIP-11; some relays refuse a request without a User-Agent), URL previews and full-size pictures
-  for the image viewer (`downloadPicture`).
+  for the image viewer (`downloadPicture`), and uploads to the account's media servers (`uploadMedia`).
   - A link to a post on X (`tweetId`) is read with X's oEmbed API (publish.x.com/oembed): x.com's
     pages have their meta tags only for the crawlers X knows. Its picture is X's media preview
     (jf.x.com/images/media-preview/<id>), asked for only when the post has a pic.x.com link. The
@@ -145,8 +217,9 @@ wiring in `MainWindow`. Folders, in compile order:
     `ageText` is a TextBlock's text saying how old a note is (`age`: now, 1m, 17h, 2d, 3w, 9mo, 1y),
     used in place of `TextBlock.text`: one timer brings every age on screen up to date. `fullDate`
     is the local date and time shown on hover.
-    `relayIcon` draws a relay's NIP-11 icon (the first letter of its name on a color of its own while
-    it loads or when it has none), and `relayRow` a relay as its icon, name and address, which opens
+    `siteIcon` draws a site's icon, the first letter of its name on a color of its own while it
+    loads or when it has none. `relayIcon` passes it a relay's NIP-11 icon; a media server's row
+    passes its favicon. `relayRow` draws a relay as its icon, name and address, which opens
     its page on a click, with extra controls on its right. Every list of relays uses it.
   - A note card's header has its author, its age, and its proof of work (`FeedEvent.ProofOfWork`,
     a pickaxe and the bits) when it has a "nonce" tag. Reply, Repost and Quote are icons, drawn as paths.
@@ -166,6 +239,7 @@ wiring in `MainWindow`. Folders, in compile order:
     corner opens it (`ComposerOpen`). It then sits at the top of the feed.
   - It opens by itself for a reply, a quote or a failed publish (`RestoreDraft`), and closes on send
     or cancel. What is sent is trimmed.
+  - A picture or video pasted in it is uploaded to the account's media servers (see Media servers).
   - Quote (`Feed.StartQuote`) adds the note's nevent (`Feed.quoteReference`, with its author, kind
     and 2 relays) under the text, after an empty line where the caret starts. Publishing turns each
     note the text quotes into a "q" tag and a "p" tag for its author (`Content.referenceTags`).
@@ -273,10 +347,12 @@ on a note opens its thread over the page.
 **Image viewer** (`ImageViewer.fs`). A click on a picture of a note (alone or in a gallery, in any
 note card) sends `Feed.ViewImage` with the note's pictures, and Home puts an `ImagePage` on top.
 Link preview cards still open the browser.
-- App downloads the picture at its full size (`Home.LoadPicture`, `NostrService.downloadPicture`,
-  up to 50 MB) and decodes it off the UI thread (`ImageViewer.decode`, at most 8192 pixels on a
-  side): the feed's pictures are made smaller to 1024 by `ScaledImageLoader`, too small to read
-  text. Pictures loaded stay in the page's model while it is open; ◀ and ▶ go through the note's.
+- App downloads the picture at its full size (`Home.LoadPicture`, `loadViewerPicture`,
+  `NostrService.downloadPicture`, up to 50 MB) and decodes it off the UI thread (`ImageViewer.decode`,
+  at most 8192 pixels on a side): the feed's pictures are made smaller to 1024 by
+  `ScaledImageLoader`, too small to read text. With full-size pictures not displayed (see Pictures),
+  it shows the loader's copy, the note's. Pictures loaded stay in the page's model while it is
+  open; ◀ and ▶ go through the note's.
 - `ZoomableImage` is a control of its own (a class, as Avalonia needs): the wheel zooms around the
   pointer, a drag moves the picture, a double click fits it or shows it at its own size. It
   starts fitted, never enlarged past its own size, and refits when resized until it is zoomed or
@@ -284,6 +360,59 @@ Link preview cards still open the browser.
 - The toolbar's −, +, Fit and 1:1 reach the control through `ZoomRequest`, a numbered request
   (like the feed's `ScrollToTopRequests`). The control ignores the request it was created with,
   so a request made for one picture does not apply to the next.
+
+**Pictures** (Settings > Content). Each kind of picture (`PictureKind`: profile pictures with
+authors' banners, note pictures, link preview pictures with X posts' pictures, full-size pictures)
+has a `PictureChoice`: `DoNotDisplay`, `Display` (downloaded each run, kept in memory) or
+`DisplayAndCache` (kept on disk too). Profile pictures default to cached, the others to `Display`.
+They are saved in settings.json (`SettingsStore`).
+- `Settings.Model.Pictures` holds them. A change (`ChoosePicture`) makes App save the file, tell
+  Ndk whether to download profile pictures (`NdkClient.setProfilePictureDownloads`, also at
+  `StartSession`, before relays connect) and send `Feed.PicturesChanged`.
+- `Feed.Model.Pictures` is the copy the views draw from: every page view has the feed's model. Each
+  `FeedRow` carries it (`sameRow` compares it, so a change redraws every note), and so do a note's
+  `ContentClicks`. `Navigation.view` takes whether profile pictures are shown.
+- Not displayed: a note's picture is a link (`plainLink`), a preview card has no picture, an author
+  is the first letter of their name. `Feed.profileOf` gives every profile drawn with the picture it
+  is shown with (`withPictureShown`): none, or, when not cached, no `PictureData` (the picture loads
+  from its URL).
+- Profile pictures are cached by Ndk, by author (Ndk's `images`); App reads them (`receiveProfile`)
+  only when they are cached, and only the one at the profile's URL (`NdkClient.tryLoadImage`,
+  `awaitImage`). A profile picture drawn from its URL is never cached: Ndk's file is the cached
+  copy. A profile with a new picture drops the bytes of the old one (`CachedProfile.updateProfile`),
+  and `ProfileImageFetched` carries its URL, so a late answer for an old picture is ignored.
+  Banners are cached by the loader (`PictureCache.banners`), for a week.
+- The loader's memory cache is keyed by source, so a picture whose choice changes between
+  `Display` and `DisplayAndCache` is downloaded again.
+
+**Media servers** (Settings > Media, `MediaServers.fs`). The Blossom servers the account uploads
+its pictures and videos to, the default one first. The list is the account's kind 10063 event
+(BUD-03) on its relays, not a setting of the app's: other clients go by the same list, and a server
+needs no login, as each upload is signed (see Blossom).
+- App fetches it with the account's profile (`fetchAccountMetadata`), and `showAccount` sends the one
+  Ndk stored (`NdkClient.events`) as `NostrMediaServersReceived`. Settings gets it as `ListReceived`,
+  which keeps the newest version only: relays may send older ones.
+- `ListStatus`: `Searching` until a list arrives, every relay answered the account-metadata
+  subscription (`AccountMetadataEnded`, at all-EOSE, by `NdkClient.subscriptionOwner`) or 10 s went
+  by (`MediaServersSearchEnded`); then `Known`. The list cannot change while `Searching`: the list
+  published would replace the account's own, still on its way.
+- Each change (Add, "Make default" puts a server first, ✕) is published at once (`ListChanged`,
+  then Settings' `MediaServersChanged`). The page dates the change (`publicationTime`: whole
+  seconds, a second after the list it replaces) and takes it as known at once, so two quick changes
+  cannot be dated the same second, which relays break by the lower id. App sends it to the app's
+  enabled relays too, connected or not: Ndk keeps it, and sends it when they connect. What the relays
+  did with it shows under the list (`DeliveryChanged`, from the deliveries of `mediaServersWhat`).
+- Without the account's secret key, the list is shown and its buttons hidden.
+- **Pasting in the compose box.** Its `PastingFromClipboard` is handled by `ClipboardMedia.paste`:
+  the box itself pastes nothing but text. `tryRead` takes the first picture or video among the files
+  copied (a file manager also copies their paths as text), else text when there is some (pasted
+  then, raised as a `TextInput` event), else a picture as copied (image/png, jpeg, gif, webp) or a
+  bitmap, saved as PNG. At most 100 MB (`maxBytes`).
+- Home's `MediaPasted` adds an `Upload` and sends `UploadMedia`; App's `uploadMedia` tries the
+  servers in order (`Blossom.uploadToFirst`, off the UI thread) and answers `MediaUploaded`. The
+  file's address goes at the end of the text, on a line of its own; a failure stays under the text,
+  with its reason, until dismissed. "Send" waits for the uploads. A note or reply gives each
+  uploaded file its text links to an `imeta` tag (`Publication`'s `media`, kept by `RestoreDraft`).
 
 **Relays' pages** (`RelayPage.fs`). A click on a relay, wherever relays are listed (Settings >
 Relays, its Info button too, an author's relay list, a thread's Relays tab, a note's Info page),
@@ -339,10 +468,13 @@ to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App 
    shows a welcome screen instead of the feed, and the switcher starts open.
 1. `StartSession` (sent once Ndk is attached) connects the relays, names the other accounts after
    their stored profiles, and calls `showAccount` on the account shown last, which runs
-   `NdkClient.addAccount` and `fetchAccountMetadata`, then sends the stored profile, contacts and relay list.
+   `NdkClient.addAccount` and `fetchAccountMetadata`, then sends the stored profile, contacts, relay list
+   and media servers.
 2. When the current account's contacts arrive, `NostrContactsReceived` runs `subscribeMetadataOnly`
-   for them. The subscription is recorded in `PendingMetadataSubscriptions`.
-3. Its EOSE (`MetadataEoseReceived`) starts `subscribeEventsOnly` for the notes.
+   for them. The subscription is recorded in `PendingMetadataSubscriptions`. It also asks for
+   their follow lists (`fetchFollowLists`, ids prefixed "follows-", once per author while the
+   account is shown: `FollowListsAsked`), which Ndk keeps for the web of trust; the app drops them.
+3. Its EOSE (`MetadataEoseReceived`) starts `subscribeEventsOnly` for the notes and reposts (kinds 1 and 6).
 4. Missing notes and profiles are batched: `QueueNoteFetches` and `QueueProfileFetches`, then the
    `FetchQueued*` messages after 300 ms.
 
@@ -370,6 +502,12 @@ to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App 
   cannot access this object"), and Elmish then drops the model that update returned, so the state
   change is lost.
 - `App.Model` is `[<ReferenceEquality>]`, so FuncUI's re-render check is cheap. Don't change it to value equality.
+- The view is drawn once for a run of messages (`UICmd.withBatchedHost`, in place of FuncUI's
+  `Program.withHost`): Elmish hands every model to the view, and startup's hundreds of messages
+  drew it hundreds of times. The first model is drawn at once, later ones by a job posted at
+  `Background` priority, after the messages waiting on the UI thread (`Default`) and input. Work
+  posted at a higher priority right after a message runs before the view shows it: a control the
+  message creates does not exist yet.
 - FuncUI only runs a control's init when the control is created. Use `View.withKey` to force a new
   control, for example for an avatar whose URL changes.
 - A FuncUI `Component` keeps the render function it was created with, so values it closes over
@@ -378,6 +516,10 @@ to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App 
 - The feed scrolls to the top when `Feed.Model.ScrollToTopRequests` increases.
 - A feed row is drawn again only when it changes (`Feed.sameRow`): what changes with time alone,
   like a note's age, has to update its control itself (see `Common.ageText`).
+- `VirtualList` (the feed, threads, lists of notes) keeps one item per row key, holding the row in
+  a FuncUI `State`. A changed row is set on its item, and the item's `Component` draws it again
+  over its controls. Replacing the item in the collection made the panel build new controls, and
+  their pictures blinked while they loaded again (a thread's note did, each time a relay sent it).
 - FuncUI matches children by position. A conditional child placed before others shifts them, and
   any whose control type changes is recreated. For the feed, that means its scroll position is lost.
   Put conditional children last, and position them with `Grid.row` (see `Home.view`).

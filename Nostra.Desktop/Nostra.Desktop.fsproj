@@ -18,10 +18,13 @@
         <!-- Infrastructure layer - persistence, services, state -->
         <Compile Include="Infrastructure\Types.fs" />
         <Compile Include="Infrastructure\AccountStore.fs" />
+        <Compile Include="Infrastructure\SettingsStore.fs" />
         <Compile Include="Infrastructure\DomainStore.fs" />
         <Compile Include="Infrastructure\NdkClient.fs" />
         <Compile Include="Infrastructure\NostrService.fs" />
+        <Compile Include="Infrastructure\PictureCache.fs" />
         <Compile Include="Infrastructure\ScaledImageLoader.fs" />
+        <Compile Include="Infrastructure\ClipboardMedia.fs" />
 
         <!-- Views layer - UI components -->
         <Compile Include="Views\Styles.fs" />
@@ -36,6 +39,7 @@
         <Compile Include="Views\ImageViewer.fs" />
         <Compile Include="Views\Navigation.fs" />
         <Compile Include="Views\Relays.fs" />
+        <Compile Include="Views\MediaServers.fs" />
         <Compile Include="Views\Settings.fs" />
         <Compile Include="Views\Notifications.fs" />
         <Compile Include="Views\Bookmarks.fs" />

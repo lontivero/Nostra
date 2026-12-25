@@ -57,7 +57,30 @@ module NdkClient =
     /// handshake on disconnect. The core connector (3 s timeout, aborts on close) is injected.
     let coreConnector: RelayPool.ConnectToRelay = fun uri _ -> Client.connectToRelay uri
 
-    /// A library that keeps its pictures in `cacheDir` and its events in `eventStore`
+    /// The app's spam filter. Ndk does not judge the account's events or what a subscription asks
+    /// for by id or author (the feed, an author's page). The account and the authors it follows
+    /// are trusted. Other notes, and comments (NIP-22, which threads show as replies), are hidden
+    /// when they are:
+    /// - dated more than 15 minutes ahead (strfry's default limit): they would stay at the top;
+    /// - mentioning more than 30 authors: replies deep in a thread mention its people, but rarely
+    ///   that many;
+    /// - tagged with more than 20 hashtags;
+    /// - by an author none of the authors the account follows follows (web of trust): the app
+    ///   asks for their follow lists (`NostrService.fetchFollowLists`). A note hidden before
+    ///   they arrive shows up when they do.
+    let spamFilter : SpamFilter.SpamFilter =
+        let forNotes = SpamFilter.Rule.forKinds [ Kind.Text; Kind.Comment ]
+        SpamFilter.ofRules [
+            SpamFilter.Rule.trustFollows
+            SpamFilter.Rule.notFromTheFuture (fun () -> DateTime.UtcNow) (TimeSpan.FromMinutes 15.0)
+            |> forNotes
+            SpamFilter.Rule.maxMentions 30 |> forNotes
+            SpamFilter.Rule.maxHashtags 20 |> forNotes
+            SpamFilter.Rule.webOfTrust 1 |> forNotes
+        ]
+
+    /// A library that keeps its pictures in `cacheDir` and its events in `eventStore`, and
+    /// judges what relays send with `spamFilter`
     let createWith (connector: RelayPool.ConnectToRelay) (cacheDir: string) (eventStore: EventStore.EventStore) : NdkClient =
         // Library.create takes the all-EOSE and CLOSED handlers up front, before the app can dispatch.
         let allEoseHandler = ref (fun (_: SubscriptionId) -> ())
@@ -70,6 +93,8 @@ module NdkClient =
                 (fun subscriptionId -> allEoseHandler.Value subscriptionId)
                 (fun (uri: Uri) subscriptionId reason -> subscriptionClosedHandler.Value uri.OriginalString subscriptionId reason)
                 CancellationToken.None
+        // Before anything is connected, so that no event comes unjudged
+        library.SetSpamFilter spamFilter
         { Library = library
           Images = ImageCache.create cacheDir
           AllEoseHandler = allEoseHandler
@@ -80,7 +105,8 @@ module NdkClient =
     let create () : NdkClient =
         createWith coreConnector Library.defaultCacheDir (EventStore.createFileStore Library.defaultEventsCachePath)
 
-    let private subscriptionOwner (subscriptionId: SubscriptionId) (ndk: NdkClient) =
+    /// The account a subscription the app made is for (None: the app's own, or not the app's)
+    let subscriptionOwner (subscriptionId: SubscriptionId) (ndk: NdkClient) =
         match ndk.Owners.TryGetValue subscriptionId with
         | true, owner -> owner
         | _ -> None
@@ -198,6 +224,12 @@ module NdkClient =
     /// so the app reads stored data from here and from `users`.
     let events (ndk: NdkClient) = ndk.Library.GetEvents ()
 
+    /// The events of these that the spam filter accepts now. Ndk holds events that came before
+    /// the filter, or before the web of trust it goes by: what the app shows of them unasked for
+    /// by id or author (a thread's replies, a hashtag's notes) goes through this.
+    let accepted (events: Event list) (ndk: NdkClient) =
+        if events.IsEmpty then [] else ndk.Library.Accepted events
+
     let tryEvent (eventId: EventId) (ndk: NdkClient) =
         let wanted = EventId.toBytes eventId
         events ndk |> List.tryFind (fun event -> EventId.toBytes event.Id = wanted)
@@ -237,29 +269,38 @@ module NdkClient =
             | RelayPool.Connected -> RelayConnected
             | RelayPool.Failed error -> RelayError error)
 
-    let tryLoadImage (author: AuthorId) (ndk: NdkClient) =
-        ImageCache.tryLoad (AuthorId.toBytes author) ndk.Images
+    /// The author's picture saved in Ndk's image folder, if it is the one at `pictureUrl`: an
+    /// older picture of theirs is not it
+    let tryLoadImage (author: AuthorId) (pictureUrl: string) (ndk: NdkClient) =
+        ImageCache.tryLoadCurrent (AuthorId.toBytes author) pictureUrl ndk.Images
 
-    /// Ndk downloads the picture of every profile it receives but does not say when it is done
-    /// (Ndk gap), so its image folder is polled for up to 20 s. A file is read only once its size
-    /// has stopped changing, so a picture still being written is not picked up.
-    let awaitImage (author: AuthorId) (ndk: NdkClient) =
-        let rec poll attempt (previousLength: int option) = async {
-            match tryLoadImage author ndk with
-            | Some bytes when Some bytes.Length = previousLength -> return Some bytes
-            | loaded when attempt < 40 ->
+    /// Ndk downloads the picture of every profile it receives, unless it has it already or was
+    /// told not to (`setProfilePictureDownloads`), but does not say when it is done (Ndk gap), so
+    /// its image folder is polled for up to 20 s until it holds the picture at `pictureUrl`. Ndk
+    /// records a picture's URL once the picture is written whole.
+    let awaitImage (author: AuthorId) (pictureUrl: string) (ndk: NdkClient) =
+        let rec poll attempt = async {
+            match tryLoadImage author pictureUrl ndk with
+            | Some bytes -> return Some bytes
+            | None when attempt < 40 ->
                 do! Async.Sleep 500
-                return! poll (attempt + 1) (loaded |> Option.map _.Length)
-            | _ -> return None
+                return! poll (attempt + 1)
+            | None -> return None
         }
-        poll 0 None
+        poll 0
 
-    /// Downloads a picture into Ndk's image folder with Ndk's image cache. Used for profiles the
-    /// app loads from its own cache: they never pass through Ndk, so Ndk never fetches them.
+    /// Whether Ndk downloads into its image folder the picture of each profile relays send from
+    /// now on: only when profile pictures are cached (Settings > Content)
+    let setProfilePictureDownloads (on: bool) (ndk: NdkClient) =
+        ndk.Library.SetProfilePictureDownloads on
+
+    /// Downloads a picture into Ndk's image folder, in place of the author's older one, with Ndk's
+    /// image cache. Used for profiles the app loads from its own cache: they never pass through
+    /// Ndk, so Ndk never fetches them.
     let fetchImage (pictureUrl: string) (author: AuthorId) (ndk: NdkClient) = async {
-        match tryLoadImage author ndk with
+        match tryLoadImage author pictureUrl ndk with
         | Some bytes -> return Some bytes
         | None ->
             let! fetched, _ = ImageCache.fetchAndCache pictureUrl (AuthorId.toBytes author) ndk.Images
-            return if fetched then tryLoadImage author ndk else None
+            return if fetched then tryLoadImage author pictureUrl ndk else None
     }

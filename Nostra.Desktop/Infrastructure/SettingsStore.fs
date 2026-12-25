@@ -1,0 +1,85 @@
+namespace Nostra.Desktop
+
+open System.IO
+open Thoth.Json.Net
+
+/// The settings file, settings.json, next to the accounts file: what Settings > Content chose for
+/// each kind of picture. A setting the file does not have, or has a value the app does not know
+/// for, keeps its default.
+module SettingsStore =
+
+    type Saved = {
+        Pictures: PictureSettings
+    }
+
+    let defaults = { Pictures = PictureSettings.defaults }
+
+    /// The settings file of the app whose accounts are saved in `accountsFile`
+    let pathNextTo (accountsFile: string) =
+        Path.Combine(Path.GetDirectoryName accountsFile |> Option.ofObj |> Option.defaultValue "", "settings.json")
+
+    let private kindName = function
+        | ProfilePictures -> "profilePictures"
+        | NotePictures -> "notePictures"
+        | LinkPreviewPictures -> "linkPreviewPictures"
+        | FullSizePictures -> "fullSizePictures"
+
+    let private choices = [ DoNotDisplay; Display; DisplayAndCache ]
+
+    let private choiceName = function
+        | DoNotDisplay -> "doNotDisplay"
+        | Display -> "display"
+        | DisplayAndCache -> "displayAndCache"
+
+    let encode (saved: Saved) =
+        Encode.object [
+            "version", Encode.int 1
+            "pictures", Encode.object [
+                for kind in PictureSettings.kinds ->
+                    kindName kind, Encode.string (choiceName (PictureSettings.choiceOf kind saved.Pictures))
+            ]
+        ]
+        |> Encode.toString 2
+
+    // A value that is not a known choice is read as none, not as an error
+    let private choiceDecoder : Decoder<PictureChoice option> =
+        Decode.oneOf [
+            Decode.string |> Decode.map (fun name -> choices |> List.tryFind (fun choice -> choiceName choice = name))
+            Decode.succeed None
+        ]
+
+    let private picturesDecoder : Decoder<PictureSettings> =
+        Decode.object (fun get ->
+            PictureSettings.kinds
+            |> List.fold (fun settings kind ->
+                match get.Optional.Field (kindName kind) choiceDecoder |> Option.flatten with
+                | Some choice -> PictureSettings.withChoice kind choice settings
+                | None -> settings) PictureSettings.defaults)
+
+    let private savedDecoder : Decoder<Saved> =
+        Decode.object (fun get ->
+            { Pictures = get.Optional.Field "pictures" picturesDecoder |> Option.defaultValue PictureSettings.defaults })
+
+    let decode (json: string) : Result<Saved, string> =
+        Decode.fromString savedDecoder json
+
+    /// The saved settings. A missing file means nothing was changed yet: the defaults.
+    let load (path: string) : Result<Saved, string> =
+        if File.Exists path then
+            // Thoth explains on several lines
+            try File.ReadAllText path |> decode |> Result.mapError _.ReplaceLineEndings(" ")
+            with error -> Error error.Message
+        else
+            Ok defaults
+
+    /// Replaces the file with the settings, in one step: a crash while writing leaves the
+    /// previous file in place
+    let save (path: string) (saved: Saved) : Result<unit, string> =
+        try
+            Path.GetDirectoryName path |> Option.ofObj |> Option.iter (Directory.CreateDirectory >> ignore)
+            let temporary = path + ".tmp"
+            File.WriteAllText(temporary, encode saved)
+            File.Move(temporary, path, true)
+            Ok ()
+        with error ->
+            Error error.Message

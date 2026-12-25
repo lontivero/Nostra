@@ -33,10 +33,24 @@ module Home =
         /// A note's info. The note is the feed's `EventInfo`, so there is one at most.
         | InfoPage
 
+    /// A picture or video pasted in the compose box, on its way to the account's media servers
+    type Upload = {
+        Id: int
+        /// What it is: its file's name, or "a picture", and its size
+        Label: string
+        /// Why it was not uploaded; None while it is uploading
+        Failure: string option
+    }
+
     type Model = {
         Feed: Feed.Model
         FollowedAuthors: Set<byte[]>  // Just the set of who is followed
         ComposeText: string
+        // What was pasted in the compose box and is being uploaded, or could not be
+        Uploads: Upload list
+        NextUploadId: int
+        // The files uploaded for the compose box: the note says what each it links to is (imeta)
+        Uploaded: Blossom.BlobDescriptor list
         // The note the compose box answers, when it is writing a reply
         ReplyingTo: FeedEvent option
         // Whether the compose box is shown above the feed, in place of the button that opens it
@@ -70,15 +84,23 @@ module Home =
         // Turns the reply back into a note, keeping its text
         | CancelReply
         // A note or reply that could not be published goes back into the compose box, which opens
-        | RestoreDraft of string * FeedEvent option
+        | RestoreDraft of string * FeedEvent option * Blossom.BlobDescriptor list
+        // A picture or video pasted in the compose box, or why it cannot be uploaded
+        | MediaPasted of Result<ClipboardMedia.Media, string>
+        // The app's answer: what the server that took the file says of it, or why none did
+        | MediaUploaded of id: int * Result<Blossom.BlobDescriptor, string>
+        // Takes away the message of an upload that failed
+        | DismissUpload of int
 
     type ExternalMsg =
         | NoOp
         | SubscribeToAuthor of AuthorId
         | RequestProfile of AuthorId
         | RequestEvents of EventId list
-        | PublishNote of string
-        | PublishReply of parent: FeedEvent * content: string
+        | PublishNote of string * media: Blossom.BlobDescriptor list
+        | PublishReply of parent: FeedEvent * content: string * media: Blossom.BlobDescriptor list
+        // A file pasted in the compose box is to be uploaded to the account's media servers
+        | UploadMedia of id: int * ClipboardMedia.Media
         | Repost of FeedEvent
         // A reply was started: what it takes to deliver it can be fetched while it is written
         | PrepareReply of FeedEvent
@@ -131,6 +153,9 @@ module Home =
         Feed = Feed.init ()
         FollowedAuthors = Set.empty
         ComposeText = ""
+        Uploads = []
+        NextUploadId = 0
+        Uploaded = []
         ReplyingTo = None
         ComposerOpen = false
         ComposerHeight = 130.0
@@ -154,6 +179,9 @@ module Home =
 
     /// Whether a page covers the feed
     let showsPage (model: Model) = not model.Pages.IsEmpty
+
+    /// Whether a file pasted in the compose box is still uploading
+    let isUploading (model: Model) = model.Uploads |> List.exists (fun upload -> upload.Failure.IsNone)
 
     /// Whether a relay's page is open, on top or under others
     let showsRelay (relay: string) (model: Model) =
@@ -413,23 +441,53 @@ module Home =
         | SendNote ->
             // Without the blank lines around it, as a quote leaves above itself
             let text = model.ComposeText.Trim()
-            if text.Length > 0 then
+            // A file still uploading would be missing from the note
+            if text.Length > 0 && not (isUploading model) then
+                let media = model.Uploaded |> List.filter (fun file -> text.Contains file.Url)
                 let publication =
                     match model.ReplyingTo with
-                    | Some parent -> PublishReply (parent, text)
-                    | None -> PublishNote text
-                { model with ComposeText = ""; ReplyingTo = None; ComposerOpen = false }, publication
+                    | Some parent -> PublishReply (parent, text, media)
+                    | None -> PublishNote (text, media)
+                { model with ComposeText = ""; ReplyingTo = None; ComposerOpen = false; Uploads = []; Uploaded = [] }, publication
             else
                 model, NoOp
 
         | CancelCompose ->
-            { model with ComposeText = ""; ReplyingTo = None; ComposerOpen = false }, NoOp
+            // An upload still going on is forgotten: its answer finds no upload to finish
+            { model with ComposeText = ""; ReplyingTo = None; ComposerOpen = false; Uploads = []; Uploaded = [] }, NoOp
 
         | CancelReply ->
             { model with ReplyingTo = None }, NoOp
 
-        | RestoreDraft (text, replyingTo) ->
-            { model with ComposeText = text; ReplyingTo = replyingTo; ComposerOpen = true }, NoOp
+        | RestoreDraft (text, replyingTo, media) ->
+            { model with ComposeText = text; ReplyingTo = replyingTo; ComposerOpen = true; Uploaded = media }, NoOp
+
+        | MediaPasted pasted ->
+            let id = model.NextUploadId
+            let upload, extMsg =
+                match pasted with
+                | Ok media -> { Id = id; Label = ClipboardMedia.describe media; Failure = None }, UploadMedia (id, media)
+                | Error reason -> { Id = id; Label = "What was pasted"; Failure = Some reason }, NoOp
+            { model with Uploads = model.Uploads @ [ upload ]; NextUploadId = id + 1 }, extMsg
+
+        | MediaUploaded (id, result) ->
+            match model.Uploads |> List.tryFind (fun upload -> upload.Id = id), result with
+            | None, _ -> model, NoOp
+            // Its address goes at the end of the text, on a line of its own
+            | Some _, Ok file ->
+                let text = model.ComposeText.TrimEnd()
+                { model with
+                    ComposeText = (if text = "" then file.Url else text + "\n" + file.Url)
+                    Uploads = model.Uploads |> List.filter (fun upload -> upload.Id <> id)
+                    Uploaded = model.Uploaded @ [ file ] },
+                NoOp
+            | Some _, Error reason ->
+                { model with
+                    Uploads = model.Uploads |> List.map (fun upload -> if upload.Id = id then { upload with Failure = Some reason } else upload) },
+                NoOp
+
+        | DismissUpload id ->
+            { model with Uploads = model.Uploads |> List.filter (fun upload -> upload.Id <> id) }, NoOp
 
     /// Above the compose box while it writes a reply: the note it answers
     let private replyBanner (parent: FeedEvent) dispatch =
@@ -604,6 +662,35 @@ module Home =
             ]
         ]
 
+    // Text that starts a sentence
+    let private capitalized (text: string) =
+        if text = "" then text else string (System.Char.ToUpperInvariant text[0]) + text.Substring 1
+
+    /// A file pasted in the compose box: uploading, or why it was not uploaded, with an × that
+    /// takes the message away
+    let private uploadLine (upload: Upload) dispatch : IView =
+        match upload.Failure with
+        | None ->
+            TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [ TextBlock.text $"Uploading: {upload.Label}…" ])
+        | Some reason ->
+            DockPanel.create [
+                DockPanel.children [
+                    Button.create [
+                        Button.dock Dock.Right
+                        Button.content "✕"
+                        Button.padding (Thickness(6.0, 0.0))
+                        Button.verticalAlignment VerticalAlignment.Top
+                        Button.background Brushes.Transparent
+                        ToolTip.tip "Dismiss"
+                        Button.onClick (fun _ -> dispatch (DismissUpload upload.Id))
+                    ]
+                    TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [
+                        TextBlock.foreground Colors.error
+                        TextBlock.text $"Not uploaded: {upload.Label}. {capitalized (reason.TrimEnd '.')}."
+                    ])
+                ]
+            ]
+
     let private composeAreaView (store: DomainStore) (model: Model) (canPublish: bool) dispatch =
         let isReply = model.ReplyingTo.IsSome
         Border.create [
@@ -631,7 +718,8 @@ module Home =
                                 ]
                                 Button.create (Attrs.primaryButton @ [
                                     Button.content (if isReply then "Send reply" else "Send note")
-                                    Button.isEnabled (canPublish && model.ComposeText.Trim().Length > 0)
+                                    // A file still uploading would be missing from the note
+                                    Button.isEnabled (canPublish && model.ComposeText.Trim().Length > 0 && not (isUploading model))
                                     Button.onClick (fun _ -> dispatch SendNote)
                                 ])
                             ]
@@ -645,6 +733,14 @@ module Home =
                             StackPanel.margin (Thickness(0.0, 6.0, 0.0, 0.0))
                             StackPanel.isVisible (not quoted.IsEmpty)
                             StackPanel.children [ for eventId in quoted -> quotePreview store model dispatch eventId ]
+                        ]
+                        // The files pasted that are uploading, or were not uploaded. Always there too.
+                        StackPanel.create [
+                            StackPanel.dock Dock.Bottom
+                            StackPanel.spacing 4.0
+                            StackPanel.margin (Thickness(0.0, 6.0, 0.0, 0.0))
+                            StackPanel.isVisible (not model.Uploads.IsEmpty)
+                            StackPanel.children [ for upload in model.Uploads -> uploadLine upload dispatch ]
                         ]
                         match model.ReplyingTo with
                         | Some parent -> replyBanner parent dispatch
@@ -661,8 +757,17 @@ module Home =
                                     TextBox.placeHolderText (if isReply then "Write your reply..." else "Type your message here...")
                                     TextBox.text model.ComposeText
                                     TextBox.onTextChanged (UpdateComposeText >> dispatch)
-                                    // The compose box is created each time it opens: typing can start at once
-                                    TextBox.init (fun textBox -> textBox.Loaded.Add (fun _ -> textBox.Focus () |> ignore))
+                                    TextBox.init (fun textBox ->
+                                        // The compose box is created each time it opens: typing can start at once
+                                        textBox.Loaded.Add (fun _ -> textBox.Focus () |> ignore)
+                                        // The box pastes text only: a picture or video is uploaded, and its
+                                        // address added to the text
+                                        textBox.PastingFromClipboard.Add (fun e ->
+                                            match TopLevel.GetTopLevel textBox |> Option.ofObj |> Option.bind (fun top -> Option.ofObj top.Clipboard) with
+                                            | Some clipboard ->
+                                                e.Handled <- true
+                                                ClipboardMedia.paste clipboard textBox (MediaPasted >> dispatch) |> ignore
+                                            | None -> ()))
                                 ])
                         ]
                     ]
