@@ -45,6 +45,7 @@
         <Compile Include="Views\Bookmarks.fs" />
         <Compile Include="Views\Search.fs" />
         <Compile Include="Views\StatusBar.fs" />
+        <Compile Include="Views\Mentions.fs" />
         <Compile Include="Views\Home.fs" />
 
         <!-- Application composition -->

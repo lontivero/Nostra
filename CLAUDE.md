@@ -62,6 +62,11 @@ F# compiles files in `.fsproj` order. A new file must be listed after everything
     (`AcceptWebSocketAsync`) and answers http requests with a NIP-11 document. Hand
     `App.initializeNostrClient` a dispatch that queues messages, and run them through `App.update`.
   - The clipboard works: `window.Clipboard.TryGetTextAsync()` reads what a copy button copied.
+  - Popups are windows of their own, out of a render of the window: start Avalonia with
+    `.With(X11PlatformOptions(OverlayPopups = true))` to draw them in the window.
+  - Typing: raise `TextInputEventArgs(RoutedEvent = InputElement.TextInputEvent, Text = ...)` on
+    a text box. Keys: raise `KeyEventArgs(RoutedEvent = InputElement.KeyDownEvent, Key = ...)`,
+    which goes through the tunnel and bubble phases as a real key does.
   - The mouse wheel: pass `RawMouseWheelEventArgs` the same way. Pictures to load can be served
     from the script with an `HttpListener` on localhost, made with SkiaSharp (in the bin folder).
   - The Avalonia.Headless package in the NuGet cache is 11.x and does not work with Avalonia 12.
@@ -240,6 +245,33 @@ wiring in `MainWindow`. Folders, in compile order:
   - It opens by itself for a reply, a quote or a failed publish (`RestoreDraft`), and closes on send
     or cancel. What is sent is trimmed.
   - A picture or video pasted in it is uploaded to the account's media servers (see Media servers).
+  - "Preview" (`ToggleComposerPreview`, `ComposerPreview`, kept for the next note) shows over
+    the buttons how the note will look, as it is typed: `Feed.noteCard` draws the trimmed text as
+    a note of the account shown (`composePreview`, a `FeedEvent` with a zero id), with a bar in
+    place of its buttons, at most 360 high (it scrolls). It takes no clicks (a click on a card
+    opens its thread). Mentions show the names of the store's profiles too. Its link cards are
+    asked for (`Feed.PreviewsWanted`, the links `Feed.previewUrlsOf` gives) once something
+    follows the link, so a link being typed is not fetched at each letter, and all of them when
+    the preview opens.
+  - Mentions (`Mentions.fs`): an "@" that starts the text or follows a space lists, in a popup
+    under it, up to 8 authors whose profile the app has (the store's and the feed's) and whose
+    display name, name or NIP-05 name (the domain for "_@") matches what follows: names starting
+    with it, then a word of a name, then anywhere (lowercase, without accents); the followed
+    first. The arrows move the choice, Tab or Enter (or a click) put the author's
+    `nostr:nprofile` (with 2 of their write relays, from App's `writeRelaysOf`) in place of the
+    "@word", Escape closes the list for that "@". Publishing makes a "p" tag of each mention
+    (`Content.referenceTags`).
+  - `Mentions.watch` follows the text, the caret and the focus, and sends `Home.MentionTyped`
+    when the "@word" at the caret changes; it places the popup by the "@" (`PlacementRect`,
+    from the `TextPresenter`'s layout): under it when the list fits there or there is more room
+    there than above, else above, and no taller than that room (the list scrolls).
+  - The popup is drawn in the window (`ShouldUseOverlayLayer`). A popup window of its own is
+    placed by screen coordinates, which XWayland reports wrong: Avalonia squeezed the list to a
+    few pixels to fit the screen it thought the window was on. In the window, Avalonia's
+    positioner does not shorten a popup (it flips one only when it fits whole): Mentions places it.
+  - The list's keys are handled on the tunnel phase, before
+    the box would move the caret or add a line, from the `Mentions.Menu` the view keeps in the
+    box's `Tag`. The items are not focusable and act on the press, so the box keeps the focus.
   - Quote (`Feed.StartQuote`) adds the note's nevent (`Feed.quoteReference`, with its author, kind
     and 2 relays) under the text, after an empty line where the caret starts. Publishing turns each
     note the text quotes into a "q" tag and a "p" tag for its author (`Content.referenceTags`).

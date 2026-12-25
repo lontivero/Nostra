@@ -3,6 +3,7 @@ namespace Nostra.Desktop
 open Avalonia
 open Avalonia.Controls
 open Avalonia.Controls.Primitives
+open Avalonia.Controls.Primitives.PopupPositioning
 open Avalonia.Controls.Shapes
 open Avalonia.FuncUI.DSL
 open Avalonia.FuncUI.Types
@@ -57,6 +58,11 @@ module Home =
         ComposerOpen: bool
         // The height of the compose box's text, which the user can drag
         ComposerHeight: float
+        // The "@name" being typed in the compose box, and the authors listed for it
+        Mention: Mentions.State option
+        // Whether the compose box shows how the note will look, as it is typed. Kept for the
+        // next note.
+        ComposerPreview: bool
         // The pages shown in place of the feed, the one on top first
         Pages: Page list
     }
@@ -91,6 +97,14 @@ module Home =
         | MediaUploaded of id: int * Result<Blossom.BlobDescriptor, string>
         // Takes away the message of an upload that failed
         | DismissUpload of int
+        // The "@name" at the compose box's caret, being typed; None: the caret is at none
+        | MentionTyped of Mentions.Typed option
+        // The arrow keys move the author picked in the list by that many places
+        | MoveMentionChoice of int
+        // Escape closes the list until another "@" is typed
+        | DismissMention
+        // Shows or hides how the note will look
+        | ToggleComposerPreview
 
     type ExternalMsg =
         | NoOp
@@ -159,6 +173,8 @@ module Home =
         ReplyingTo = None
         ComposerOpen = false
         ComposerHeight = 130.0
+        Mention = None
+        ComposerPreview = false
         Pages = []
     }
 
@@ -252,13 +268,19 @@ module Home =
     /// Home for another account: its feed and follows are dropped, and so is the draft, which
     /// must not be published as the other account
     let forAnotherAccount (model: Model) =
-        { init () with Feed = Feed.forAnotherAccount model.Feed }
+        { init () with Feed = Feed.forAnotherAccount model.Feed; ComposerPreview = model.ComposerPreview }
 
     /// The notes a text quotes, each once, in the order it quotes them
     let private quotedIn (text: string) =
         Content.parseContent text
         |> List.choose (function Content.EventPart (eventId, _, _) -> Some eventId | _ -> None)
         |> List.distinctBy EventId.toHex
+
+    /// The links of a text that get a preview card and are typed to their end: something
+    /// follows them, a space or a new line. A link being typed is not fetched at each letter.
+    let private finishedPreviewUrls (text: string) =
+        Feed.previewUrlsOf text
+        |> List.filter (fun url -> System.Text.RegularExpressions.Regex.IsMatch(text, System.Text.RegularExpressions.Regex.Escape url + @"\s"))
 
     let private quotes (eventId: EventId) (text: string) =
         quotedIn text |> List.exists (fun quoted -> EventId.toHex quoted = EventId.toHex eventId)
@@ -432,8 +454,20 @@ module Home =
 
         | UpdateComposeText text ->
             // The notes it quotes that are not loaded are asked for, for their cards
-            let feed, extMsg = Feed.update (Feed.QuotesWanted (quotedIn text)) model.Feed
-            { model with ComposeText = text; Feed = feed }, fromFeed extMsg
+            let feed, quotesMsg = Feed.update (Feed.QuotesWanted (quotedIn text)) model.Feed
+            // And the preview's link cards, of the links typed to their end
+            let feed, previewsMsg =
+                if model.ComposerPreview then Feed.update (Feed.PreviewsWanted (finishedPreviewUrls text)) feed
+                else feed, Feed.NoOp
+            { model with ComposeText = text; Feed = feed }, fromFeed (Feed.Batch [ quotesMsg; previewsMsg ])
+
+        | ToggleComposerPreview ->
+            let shown = not model.ComposerPreview
+            // Opened: its link cards are fetched, the last link's too
+            let feed, extMsg =
+                if shown then Feed.update (Feed.PreviewsWanted (Feed.previewUrlsOf model.ComposeText)) model.Feed
+                else model.Feed, Feed.NoOp
+            { model with ComposerPreview = shown; Feed = feed }, fromFeed extMsg
 
         | RemoveQuote eventId ->
             { model with ComposeText = withoutQuote eventId model.ComposeText }, NoOp
@@ -448,19 +482,38 @@ module Home =
                     match model.ReplyingTo with
                     | Some parent -> PublishReply (parent, text, media)
                     | None -> PublishNote (text, media)
-                { model with ComposeText = ""; ReplyingTo = None; ComposerOpen = false; Uploads = []; Uploaded = [] }, publication
+                { model with ComposeText = ""; ReplyingTo = None; ComposerOpen = false; Uploads = []; Uploaded = []; Mention = None }, publication
             else
                 model, NoOp
 
         | CancelCompose ->
             // An upload still going on is forgotten: its answer finds no upload to finish
-            { model with ComposeText = ""; ReplyingTo = None; ComposerOpen = false; Uploads = []; Uploaded = [] }, NoOp
+            { model with ComposeText = ""; ReplyingTo = None; ComposerOpen = false; Uploads = []; Uploaded = []; Mention = None }, NoOp
 
         | CancelReply ->
             { model with ReplyingTo = None }, NoOp
 
         | RestoreDraft (text, replyingTo, media) ->
             { model with ComposeText = text; ReplyingTo = replyingTo; ComposerOpen = true; Uploaded = media }, NoOp
+
+        | MentionTyped None ->
+            { model with Mention = None }, NoOp
+
+        | MentionTyped (Some typed) ->
+            let mention =
+                match model.Mention with
+                // The same "@" typed further: the list starts again from the best match, and
+                // stays closed if Escape closed it
+                | Some mention when mention.Typed.Start = typed.Start ->
+                    { mention with Typed = typed; Selected = (if typed.Query = mention.Typed.Query then mention.Selected else 0) }
+                | _ -> { Mentions.Typed = typed; Selected = 0; Dismissed = false }
+            { model with Mention = Some mention }, NoOp
+
+        | MoveMentionChoice delta ->
+            { model with Mention = model.Mention |> Option.map (fun mention -> { mention with Selected = mention.Selected + delta }) }, NoOp
+
+        | DismissMention ->
+            { model with Mention = model.Mention |> Option.map (fun mention -> { mention with Dismissed = true }) }, NoOp
 
         | MediaPasted pasted ->
             let id = model.NextUploadId
@@ -691,8 +744,108 @@ module Home =
                 ]
             ]
 
-    let private composeAreaView (store: DomainStore) (model: Model) (canPublish: bool) dispatch =
+    /// Every author whose profile the app has: the store's, and the feed's it lacks
+    let private knownProfiles (store: DomainStore) (model: Model) : UserProfile seq =
+        let fromStore =
+            store.ProfileCache
+            |> Map.toSeq
+            |> Seq.map (fun (_, cached) ->
+                { UserProfile.AuthorId = cached.Profile.AuthorId
+                  Name = cached.Profile.Name
+                  DisplayName = cached.Profile.DisplayName
+                  About = cached.Profile.About
+                  Picture = cached.Profile.Picture
+                  PictureData = cached.PictureData
+                  Nip05 = cached.Profile.Nip05 })
+        let fromFeed =
+            model.Feed.ProfileCache
+            |> Map.toSeq
+            |> Seq.filter (fun (key, _) -> not (store.ProfileCache.ContainsKey key))
+            |> Seq.map snd
+        Seq.append fromStore fromFeed
+
+    /// The authors listed for the "@name" being typed, each with the reference choosing them puts
+    /// in the text, and the one picked. None listed once Escape closed the list.
+    let private mentionChoices (store: DomainStore) (model: Model) (writeRelaysOf: AuthorId -> string list) =
+        match model.Mention with
+        | Some mention when not mention.Dismissed ->
+            let isFollowed author = model.FollowedAuthors.Contains (AuthorId.toBytes author)
+            let shown =
+                knownProfiles store model
+                |> Mentions.suggestions isFollowed mention.Typed.Query
+                |> List.map (fun profile ->
+                    // With the picture the settings show
+                    Feed.profileOf store model.Feed profile.AuthorId |> Option.defaultValue profile,
+                    Mentions.reference (writeRelaysOf profile.AuthorId) profile.AuthorId)
+            // The arrows go round the list
+            let count = max 1 shown.Length
+            shown, ((mention.Selected % count) + count) % count
+        | _ -> [], 0
+
+    // A preview taller than this scrolls: the feed under the compose box stays in view
+    let private maxPreviewHeight = 360.0
+
+    /// The note as it will look, drawn by the feed's own card from the text as it is typed, as
+    /// `account` (the account shown) would publish it. It is not a note yet, and takes no clicks:
+    /// a click on a card opens its thread.
+    let private composePreview (store: DomainStore) (model: Model) (account: AuthorId option) dispatch : IView =
+        // Sent trimmed
+        let text = model.ComposeText.Trim()
+        let card : IView option =
+            match account with
+            | Some author when model.ComposerPreview && text <> "" ->
+                let draft : FeedEvent = {
+                    Id = EventId (Array.zeroCreate 32)
+                    Author = author
+                    AuthorName = None
+                    Content = text
+                    CreatedAt = System.DateTime.UtcNow
+                    Kind = Kind.Text
+                    ReplyTo = model.ReplyingTo |> Option.map _.Id
+                    Relays = []
+                    RawJson = ""
+                    ProofOfWork = None }
+                let row = Feed.feedRow store model.Feed draft
+                // The authors it mentions by name: the row has only those of the feed's cache,
+                // and a mention can be chosen among the store's
+                let profiles =
+                    Content.parseContent text
+                    |> List.choose (function Content.MentionPart (mentioned, _) -> Some mentioned | _ -> None)
+                    |> List.fold (fun profiles mentioned ->
+                        match Feed.profileOf store model.Feed mentioned with
+                        | Some profile -> Map.add (AuthorId.toBytes mentioned) profile profiles
+                        | None -> profiles) row.Profiles
+                // In place of the note's buttons
+                let bar =
+                    TextBlock.create (Attrs.tinyText @ [
+                        TextBlock.text (if model.ReplyingTo.IsSome then "Preview of your reply" else "Preview of your note")
+                    ])
+                Some (Feed.noteCard (FeedMsg >> dispatch) { row with Profiles = profiles } 0 row.Author (Some bar) draft)
+            | _ -> None
+        Border.create [
+            Border.dock Dock.Bottom
+            Border.margin (Thickness(0.0, 8.0, 0.0, 0.0))
+            Border.isVisible model.ComposerPreview
+            Border.child (
+                ScrollViewer.create [
+                    ScrollViewer.maxHeight maxPreviewHeight
+                    // So the wheel scrolls it over the card, which takes no pointer
+                    ScrollViewer.background Brushes.Transparent
+                    ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Auto
+                    ScrollViewer.content (
+                        match card with
+                        | Some card -> Border.create [ Border.isHitTestVisible false; Border.child card ] :> IView
+                        | None ->
+                            TextBlock.create (Attrs.caption @ [
+                                TextBlock.margin (Thickness(0.0, 4.0))
+                                TextBlock.text "The note shows here as you type it."
+                            ]))
+                ])
+        ]
+
+    let private composeAreaView (store: DomainStore) (model: Model) (canPublish: bool) (account: AuthorId option) (writeRelaysOf: AuthorId -> string list) dispatch =
         let isReply = model.ReplyingTo.IsSome
+        let mentioned, picked = mentionChoices store model writeRelaysOf
         Border.create [
             Grid.row 0
             Border.name composerName
@@ -705,25 +858,38 @@ module Home =
                 DockPanel.create [
                     DockPanel.children [
                         resizeBar dispatch
-                        StackPanel.create [
-                            StackPanel.dock Dock.Bottom
-                            StackPanel.orientation Orientation.Horizontal
-                            StackPanel.horizontalAlignment HorizontalAlignment.Right
-                            StackPanel.margin (Thickness(0.0, 10.0, 0.0, 0.0))
-                            StackPanel.children [
+                        DockPanel.create [
+                            DockPanel.dock Dock.Bottom
+                            DockPanel.margin (Thickness(0.0, 10.0, 0.0, 0.0))
+                            DockPanel.children [
                                 Button.create [
-                                    Button.content "Cancel"
-                                    Button.margin (Thickness(0.0, 0.0, 10.0, 0.0))
-                                    Button.onClick (fun _ -> dispatch CancelCompose)
+                                    Button.dock Dock.Left
+                                    Button.content (if model.ComposerPreview then "Hide preview" else "Preview")
+                                    ToolTip.tip "How the note will look, as you type it"
+                                    Button.onClick (fun _ -> dispatch ToggleComposerPreview)
                                 ]
-                                Button.create (Attrs.primaryButton @ [
-                                    Button.content (if isReply then "Send reply" else "Send note")
-                                    // A file still uploading would be missing from the note
-                                    Button.isEnabled (canPublish && model.ComposeText.Trim().Length > 0 && not (isUploading model))
-                                    Button.onClick (fun _ -> dispatch SendNote)
-                                ])
+                                StackPanel.create [
+                                    StackPanel.orientation Orientation.Horizontal
+                                    StackPanel.horizontalAlignment HorizontalAlignment.Right
+                                    StackPanel.children [
+                                        Button.create [
+                                            Button.content "Cancel"
+                                            Button.margin (Thickness(0.0, 0.0, 10.0, 0.0))
+                                            Button.onClick (fun _ -> dispatch CancelCompose)
+                                        ]
+                                        Button.create (Attrs.primaryButton @ [
+                                            Button.content (if isReply then "Send reply" else "Send note")
+                                            // A file still uploading would be missing from the note
+                                            Button.isEnabled (canPublish && model.ComposeText.Trim().Length > 0 && not (isUploading model))
+                                            Button.onClick (fun _ -> dispatch SendNote)
+                                        ])
+                                    ]
+                                ]
                             ]
                         ]
+                        // Over the buttons, the note as it will look. Always there, hidden unless
+                        // asked for: the text box after it keeps its place, and its caret.
+                        composePreview store model account dispatch
                         // Under the text, the notes it quotes. Always there, hidden without any:
                         // the text box after it keeps its place, and its caret.
                         let quoted = quotedIn model.ComposeText
@@ -750,24 +916,48 @@ module Home =
                             Border.name composerTextName
                             Border.height model.ComposerHeight
                             Border.child (
-                                TextBox.create [
-                                    TextBox.acceptsReturn true
-                                    TextBox.textWrapping TextWrapping.Wrap
-                                    TextBox.verticalContentAlignment VerticalAlignment.Top
-                                    TextBox.placeHolderText (if isReply then "Write your reply..." else "Type your message here...")
-                                    TextBox.text model.ComposeText
-                                    TextBox.onTextChanged (UpdateComposeText >> dispatch)
-                                    TextBox.init (fun textBox ->
-                                        // The compose box is created each time it opens: typing can start at once
-                                        textBox.Loaded.Add (fun _ -> textBox.Focus () |> ignore)
-                                        // The box pastes text only: a picture or video is uploaded, and its
-                                        // address added to the text
-                                        textBox.PastingFromClipboard.Add (fun e ->
-                                            match TopLevel.GetTopLevel textBox |> Option.ofObj |> Option.bind (fun top -> Option.ofObj top.Clipboard) with
-                                            | Some clipboard ->
-                                                e.Handled <- true
-                                                ClipboardMedia.paste clipboard textBox (MediaPasted >> dispatch) |> ignore
-                                            | None -> ()))
+                                // The text, and the list of authors for the "@name" being typed (see
+                                // Mentions), which the popup shows under the "@"
+                                Panel.create [
+                                    Panel.children [
+                                        TextBox.create [
+                                            TextBox.acceptsReturn true
+                                            TextBox.textWrapping TextWrapping.Wrap
+                                            TextBox.verticalContentAlignment VerticalAlignment.Top
+                                            TextBox.placeHolderText (if isReply then "Write your reply..." else "Type your message here...")
+                                            TextBox.text model.ComposeText
+                                            TextBox.onTextChanged (UpdateComposeText >> dispatch)
+                                            // What the keys act on while the list is shown
+                                            TextBox.tag (nonNull (box ({ Choices = List.map snd mentioned; Selected = picked } : Mentions.Menu)))
+                                            TextBox.init (fun textBox ->
+                                                // The compose box is created each time it opens: typing can start at once
+                                                textBox.Loaded.Add (fun _ -> textBox.Focus () |> ignore)
+                                                // The box pastes text only: a picture or video is uploaded, and its
+                                                // address added to the text
+                                                textBox.PastingFromClipboard.Add (fun e ->
+                                                    match TopLevel.GetTopLevel textBox |> Option.ofObj |> Option.bind (fun top -> Option.ofObj top.Clipboard) with
+                                                    | Some clipboard ->
+                                                        e.Handled <- true
+                                                        ClipboardMedia.paste clipboard textBox (MediaPasted >> dispatch) |> ignore
+                                                    | None -> ())
+                                                Mentions.watch textBox (MentionTyped >> dispatch) (MoveMentionChoice >> dispatch) (fun () -> dispatch DismissMention))
+                                        ]
+                                        Popup.create [
+                                            Popup.isOpen (not mentioned.IsEmpty)
+                                            // Drawn in the window: a popup window of its own is placed by
+                                            // screen coordinates, which XWayland reports wrong, and was
+                                            // squeezed to a few pixels to fit the screen it thought it was in
+                                            Popup.shouldUseOverlayLayer true
+                                            // By the "@": Mentions.watch places its rectangle, and puts the
+                                            // list under or above it, as tall as the room there
+                                            Popup.placement PlacementMode.AnchorAndGravity
+                                            Popup.placementAnchor PopupAnchor.BottomLeft
+                                            Popup.placementGravity PopupGravity.BottomRight
+                                            // Kept in the window from side to side
+                                            Popup.placementConstraintAdjustment PopupPositionerConstraintAdjustment.SlideX
+                                            Popup.child (Mentions.listView mentioned picked)
+                                        ]
+                                    ]
                                 ])
                         ]
                     ]
@@ -881,7 +1071,9 @@ module Home =
             |> Option.defaultWith (fun () -> TextBlock.create [] :> IView)
 
     /// Home. `appRelays` are the relays the app connects to, from Settings, which a relay's page tells about.
-    let view (store: DomainStore) (model: Model) (canPublish: bool) (appRelays: RelayConfig list) dispatch : IView =
+    /// `account` is the account shown, which notes are published as. `writeRelaysOf` gives the
+    /// relays an author writes to, which a mention of them names.
+    let view (store: DomainStore) (model: Model) (canPublish: bool) (account: AuthorId option) (appRelays: RelayConfig list) (writeRelaysOf: AuthorId -> string list) dispatch : IView =
         let showsFeed = model.Pages.IsEmpty
         Panel.create [
             Panel.children [
@@ -914,7 +1106,7 @@ module Home =
                                 Border.child (pageView store model appRelays dispatch page)
                             ]
                         if model.ComposerOpen then
-                            composeAreaView store model canPublish dispatch
+                            composeAreaView store model canPublish account writeRelaysOf dispatch
                     ]
                 ]
 
