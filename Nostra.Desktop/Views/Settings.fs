@@ -401,11 +401,11 @@ module Settings =
 
     /// `account` is the account the app shows, `accountsFile` where accounts are saved, and
     /// `relayDocumentOf` gives the information document (NIP-11) of a relay
-    let view (model: Model) (account: Account option) (accountsFile: string) (relayDocumentOf: string -> RelayDocument option) dispatch =
+    let view (model: Model) (account: Account option) (accountsFile: string) (relayDocumentOf: string -> RelayDocument option) (onBack: unit -> unit) dispatch =
         DockPanel.create [
             DockPanel.margin Spacing.medium
             DockPanel.children [
-                header "Settings"
+                headerWithBack "Settings" onBack
 
                 // Tab bar
                 StackPanel.create [

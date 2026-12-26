@@ -22,11 +22,15 @@ module RelayPage =
 
     type Model = {
         Url: string
+        // The subscriptions whose request (REQ) is shown, by id
+        ShownRequests: Set<string>
     }
 
     type Msg =
         | Back
         | ViewNotes
+        // Shows or hides the request (REQ) of a subscription
+        | ToggleRequest of string
 
     // Home tells App which relay is shown: the page does not
     type ExternalMsg =
@@ -35,7 +39,7 @@ module RelayPage =
         /// Its notes are wanted, in a list of notes over the page
         | ShowNotesOn of string
 
-    let init (url: string) = { Url = url }
+    let init (url: string) = { Url = url; ShownRequests = Set.empty }
 
     let isShowing (url: string) (model: Model) =
         RelayInformation.normalizeUrl url = RelayInformation.normalizeUrl model.Url
@@ -44,6 +48,9 @@ module RelayPage =
         match msg with
         | Back -> model, Close
         | ViewNotes -> model, ShowNotesOn model.Url
+        | ToggleRequest id ->
+            let shown = if model.ShownRequests.Contains id then model.ShownRequests.Remove id else model.ShownRequests.Add id
+            { model with ShownRequests = shown }, NoOp
 
     // The limitations of NIP-11, by their names in the document. Others are named after their key.
     let private limitationNames =
@@ -454,6 +461,190 @@ module RelayPage =
                 $"What the relay told the app, and what went wrong with it, since the app started: the latest {RelayLog.size}, newest first.")
             [ for entry in entries -> logEntry entry ]
 
+    // An account by its name, or the start of its npub
+    let private authorName (store: DomainStore) (author: AuthorId) =
+        DomainStore.getCachedProfile author store
+        |> Option.bind (fun cached -> Domain.Profile.displayName cached.Profile)
+        |> Option.defaultWith (fun () -> (NostrService.formatAuthorId author)[..15] + "…")
+
+    let private countOf (count: int) (one: string) (many: string) =
+        if count = 1 then $"1 {one}" else $"{count:N0} {many}"
+
+    // A few named, or how many
+    let private fewOrCount (names: string list) (one: string) (many: string) =
+        if names.Length <= 3 then String.concat ", " names else countOf names.Length one many
+
+    // What a filter asks for, a row for each of its fields
+    let private filterRows (store: DomainStore) (filter: Client.SubscriptionFilter) : IView list =
+        let text (value: string) : IView = TextBlock.create (Attrs.wrappedText @ [ TextBlock.text value ])
+        let accounts (keys: AuthorId list) = fewOrCount (keys |> List.map (authorName store)) "account" "accounts"
+        let date (at: DateTime) = DateTime.SpecifyKind(at, DateTimeKind.Utc).ToLocalTime().ToString "MMM d, yyyy, HH:mm:ss"
+        let rows = [
+            if not filter.Ids.IsEmpty then row "Ids" (text (countOf filter.Ids.Length "event" "events"))
+            if not filter.Kinds.IsEmpty then
+                row "Kinds" (text (filter.Kinds |> List.map (fun kind -> $"{int kind} ({Feed.kindName kind})") |> String.concat ", "))
+            if not filter.Authors.IsEmpty then row "Authors" (text (accounts filter.Authors))
+            if not filter.PubKeys.IsEmpty then row "Tagging (#p)" (text (accounts filter.PubKeys))
+            if not filter.Events.IsEmpty then row "Tagging (#e)" (text (countOf filter.Events.Length "event" "events"))
+            for Tag (name, values) in filter.Tags do
+                let short = values.Length <= 3 && values |> List.forall (fun value -> value.Length <= 32)
+                row $"#{name}" (text (if short then String.concat ", " values else countOf values.Length "value" "values"))
+            match filter.Since with Some since -> row "Since" (text (date since)) | None -> ()
+            match filter.Until with Some until -> row "Until" (text (date until)) | None -> ()
+            match filter.Limit with Some limit -> row "Limit" (text (countOf limit "event" "events")) | None -> ()
+        ]
+        if rows.IsEmpty then [ text "Every event" ] else rows
+
+    let private progressBadge (progress: Nostra.Ndk.State.SubscriptionProgress) : IView =
+        let label, color, tip =
+            match progress with
+            | Nostra.Ndk.State.Sending ->
+                "Sending", Colors.link, "The relay is sending the events it holds: it has not said it sent them all (EOSE)"
+            | Nostra.Ndk.State.Live ->
+                "Live", Colors.success, "The relay sent the events it held (EOSE), and sends the new ones as they come"
+            | Nostra.Ndk.State.Closed _ ->
+                "Closed", Colors.warning, "The relay ended the subscription (CLOSED)"
+        Border.create [
+            Border.dock Dock.Left
+            Border.width 64.0
+            Border.margin (Thickness(0.0, 0.0, 10.0, 0.0))
+            Border.padding (Thickness(0.0, 1.0))
+            Border.verticalAlignment VerticalAlignment.Top
+            Border.cornerRadius Radius.small
+            Border.borderBrush color
+            Border.borderThickness 1.0
+            ToolTip.tip tip
+            Border.child (
+                TextBlock.create [
+                    TextBlock.horizontalAlignment HorizontalAlignment.Center
+                    TextBlock.fontSize FontSizes.tiny
+                    TextBlock.foreground color
+                    TextBlock.text label
+                ])
+        ]
+
+    // Whom a subscription is for, and why the relay gets it
+    let private ownerText (store: DomainStore) (subscription: Nostra.Ndk.State.RelaySubscription) =
+        match subscription.Subscription.Owner with
+        | Nostra.Ndk.RelayPool.NamedRelaysOnly -> "For this relay alone"
+        | owner ->
+            let forWhom =
+                match owner with
+                | Nostra.Ndk.RelayPool.Account account -> $"For {authorName store account}"
+                | _ -> "For the app"
+            if subscription.Named then $"{forWhom}, sent here as a relay it names" else forWhom
+
+    // A subscription: what it is for, its id, its filters, what the relay did with it, and the
+    // request the relay got, shown on demand
+    let private subscriptionItem (store: DomainStore) (shownRequests: Set<string>) (subscription: Nostra.Ndk.State.RelaySubscription) dispatch : IView =
+        let filters = subscription.Subscription.Filters
+        let shown = shownRequests.Contains subscription.Id
+        let purpose = NostrService.subscriptionPurpose subscription.Id
+        Border.create [
+            Border.padding (Thickness 10.0)
+            Border.cornerRadius Radius.small
+            Border.borderBrush Colors.borderColor
+            Border.borderThickness 1.0
+            Border.child (
+                DockPanel.create [
+                    DockPanel.children [
+                        progressBadge subscription.Progress
+                        Button.create (Attrs.secondaryButton @ [
+                            Button.dock Dock.Right
+                            Button.verticalAlignment VerticalAlignment.Top
+                            Button.margin (Thickness(10.0, 0.0, 0.0, 0.0))
+                            Button.fontSize FontSizes.small
+                            Button.content (if shown then "Hide request" else "Show request")
+                            ToolTip.tip "The subscription as the relay got it (REQ)"
+                            Button.onClick (fun _ -> dispatch (ToggleRequest subscription.Id))
+                        ])
+                        StackPanel.create [
+                            StackPanel.spacing 6.0
+                            StackPanel.children [
+                                StackPanel.create [
+                                    StackPanel.spacing 2.0
+                                    StackPanel.children [
+                                        TextBlock.create (Attrs.wrappedText @ [
+                                            TextBlock.fontWeight FontWeight.SemiBold
+                                            TextBlock.text (purpose |> Option.defaultValue subscription.Id)
+                                        ])
+                                        // The id can be selected, to copy it
+                                        SelectableTextBlock.create [
+                                            SelectableTextBlock.textWrapping TextWrapping.Wrap
+                                            SelectableTextBlock.fontSize FontSizes.small
+                                            SelectableTextBlock.foreground Colors.muted
+                                            SelectableTextBlock.text (
+                                                match purpose with
+                                                | Some _ -> $"{subscription.Id} · {ownerText store subscription}"
+                                                | None -> ownerText store subscription)
+                                        ]
+                                    ]
+                                ]
+                                match subscription.Progress with
+                                | Nostra.Ndk.State.Closed reason ->
+                                    SelectableTextBlock.create [
+                                        SelectableTextBlock.textWrapping TextWrapping.Wrap
+                                        SelectableTextBlock.foreground Colors.warning
+                                        SelectableTextBlock.text (
+                                            if String.IsNullOrWhiteSpace reason then "The relay ended it, without a reason."
+                                            else $"The relay ended it: {reason}")
+                                    ]
+                                | Nostra.Ndk.State.Sending | Nostra.Ndk.State.Live -> ()
+                                for index, filter in List.indexed filters do
+                                    StackPanel.create [
+                                        StackPanel.spacing 2.0
+                                        StackPanel.children [
+                                            if filters.Length > 1 then
+                                                TextBlock.create (Attrs.caption @ [ TextBlock.text $"Filter {index + 1} of {filters.Length}" ])
+                                            yield! filterRows store filter
+                                        ]
+                                    ]
+                                if shown then
+                                    let request = Client.Request.serialize (Client.Request.CMSubscribe (subscription.Id, filters))
+                                    DockPanel.create [
+                                        DockPanel.children [
+                                            Border.create [
+                                                Border.dock Dock.Right
+                                                Border.margin (Thickness(6.0, 0.0, 0.0, 0.0))
+                                                Border.verticalAlignment VerticalAlignment.Top
+                                                Border.child (Common.copyButton request)
+                                            ]
+                                            // A follow list's authors make a long request: it scrolls
+                                            TextBox.create [
+                                                TextBox.text request
+                                                TextBox.isReadOnly true
+                                                TextBox.maxHeight 220.0
+                                                TextBox.fontFamily Common.monospace
+                                                TextBox.fontSize FontSizes.small
+                                                TextBox.textWrapping TextWrapping.Wrap
+                                            ]
+                                        ]
+                                    ]
+                            ]
+                        ]
+                    ]
+                ])
+        ]
+
+    /// The subscriptions the app sent the relay and has not closed, as the latest relay snapshot
+    /// saw them
+    let private subscriptions (store: DomainStore) (document: RelayInformation.Document option) (model: Model) dispatch : IView =
+        match DomainStore.relaySubscriptions model.Url store with
+        | None ->
+            Common.infoCard "Subscriptions" [] "None: the app is not connected to it." []
+        | Some [] ->
+            Common.infoCard "Subscriptions (0)" [] "None: the app is connected to it, but asks it for nothing now." []
+        | Some relaySubscriptions ->
+            let limit =
+                document
+                |> Option.bind (fun document ->
+                    document.Limitation |> List.tryPick (function "max_subscriptions", RelayInformation.Number most -> Some most | _ -> None))
+                |> Option.map (fun most -> $" It takes {most:N0} at most.")
+                |> Option.defaultValue ""
+            Common.infoCard $"Subscriptions ({relaySubscriptions.Length})" []
+                $"What the app asks of it now: each subscription (REQ) by its id, with its filters, and what the relay did with it.{limit}"
+                [ for subscription in relaySubscriptions -> subscriptionItem store model.ShownRequests subscription dispatch ]
+
     let private raw (json: string) : IView =
         Common.infoCard "Information document" [] "The relay's information (NIP-11) as it sent it." [
             Common.copyableField "JSON" json false
@@ -484,6 +675,7 @@ module RelayPage =
                                     limitations document
                                 | None ->
                                     connection model.Url None appRelay
+                                subscriptions store document model dispatch
                                 match relayDocument with
                                 | Some (DocumentLoaded (_, json)) -> raw json
                                 | _ -> ()

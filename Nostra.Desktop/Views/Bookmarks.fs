@@ -39,7 +39,7 @@ module Bookmarks =
         | Clear ->
             { model with Bookmarks = [] }, NoOp
 
-    let view (model: Model) dispatch =
+    let view (model: Model) (onBack: unit -> unit) dispatch =
         DockPanel.create [
             DockPanel.margin Spacing.medium
             DockPanel.children [
@@ -48,8 +48,10 @@ module Bookmarks =
                     DockPanel.dock Dock.Top
                     DockPanel.margin (Spacing.bottom 15.0)
                     DockPanel.children [
+                        Common.backButton onBack
                         TextBlock.create (Attrs.heading @ [
                             TextBlock.dock Dock.Left
+                            TextBlock.verticalAlignment VerticalAlignment.Center
                             TextBlock.text $"Bookmarks ({model.Bookmarks.Length})"
                         ])
                         Button.create [

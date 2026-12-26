@@ -37,6 +37,10 @@ type DomainStore = {
     /// `RelayInformation.normalizeUrl`. Since the app started: it is not saved.
     RelayLogs: Map<string, Nostra.Desktop.RelayLogEntry list>
 
+    /// The subscriptions each connected relay gets, as the latest relay snapshot saw them, by
+    /// `RelayInformation.normalizeUrl`. A relay not connected is not in it.
+    RelaySubscriptions: Map<string, Nostra.Ndk.State.RelaySubscription list>
+
     /// The current user's author ID
     CurrentUser: AuthorId option
 
@@ -54,6 +58,7 @@ module DomainStore =
         RelayLists = Map.empty
         RelayDocuments = Map.empty
         RelayLogs = Map.empty
+        RelaySubscriptions = Map.empty
         CurrentUser = None
         Bookmarks = Set.empty
     }
@@ -78,6 +83,15 @@ module DomainStore =
         let key = RelayInformation.normalizeUrl relay
         let entries = (entry :: relayLog relay store) |> List.sortByDescending _.At |> List.truncate Nostra.Desktop.RelayLog.size
         { store with RelayLogs = store.RelayLogs |> Map.add key entries }
+
+    /// The subscriptions a relay gets, or None when it is not connected
+    let relaySubscriptions (relay: string) (store: DomainStore) : Nostra.Ndk.State.RelaySubscription list option =
+        store.RelaySubscriptions |> Map.tryFind (RelayInformation.normalizeUrl relay)
+
+    /// The subscriptions of each connected relay, by its address
+    let setRelaySubscriptions (byRelay: Map<string, Nostra.Ndk.State.RelaySubscription list>) (store: DomainStore) : DomainStore =
+        let byAddress = byRelay |> Map.toSeq |> Seq.map (fun (relay, subscriptions) -> RelayInformation.normalizeUrl relay, subscriptions) |> Map.ofSeq
+        { store with RelaySubscriptions = byAddress }
 
     // Profile operations
 
