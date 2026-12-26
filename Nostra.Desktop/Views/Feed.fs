@@ -1454,9 +1454,6 @@ module Feed =
     let replyIcon = lazy (Geometry.Parse "M 4,2.5 H 12 A 2,2 0 0 1 14,4.5 V 9 A 2,2 0 0 1 12,11 H 7.5 L 4.5,13.5 V 11 H 4 A 2,2 0 0 1 2,9 V 4.5 A 2,2 0 0 1 4,2.5 Z")
     // Two arrows going round each other
     let private repostIcon = lazy (Geometry.Parse "M 2.5,7.5 V 6 A 2,2 0 0 1 4.5,4 H 13 M 10.5,1.5 L 13,4 L 10.5,6.5 M 13.5,8.5 V 10 A 2,2 0 0 1 11.5,12 H 3 M 5.5,9.5 L 3,12 L 5.5,14.5")
-    // A pickaxe, as proof of work is mined: its head is a crescent, drawn filled, at the end of
-    // its handle
-    let private pickaxeIcon = lazy (Geometry.Parse "M 4.4,1.7 Q 13.6,2.4 14.3,11.6 Q 11,5 4.4,1.7 Z M 10.5,5.5 L 2,14")
     // Two opening quotation marks, drawn filled: a dot and a tail each
     let quoteIcon = lazy (Geometry.Parse "M 6.5,3 Q 2.5,4.5 2.5,9.5 M 4.5,8.5 A 2,2 0 1 1 4.5,12.5 A 2,2 0 1 1 4.5,8.5 M 13.5,3 Q 9.5,4.5 9.5,9.5 M 11.5,8.5 A 2,2 0 1 1 11.5,12.5 A 2,2 0 1 1 11.5,8.5")
 
@@ -1493,28 +1490,6 @@ module Feed =
                 action replyIcon false "Reply" (ReplyRequested event)
                 action repostIcon false "Repost" (RepostRequested event)
                 action quoteIcon true "Quote" (QuoteRequested event)
-            ]
-        ]
-
-    /// The bits of proof of work of a note, with a pickaxe. It is always there, hidden for a note
-    /// without, so the children after it keep their place.
-    let private proofOfWorkBadge (bits: int option) =
-        StackPanel.create [
-            StackPanel.dock Dock.Right
-            StackPanel.orientation Orientation.Horizontal
-            StackPanel.spacing 3.0
-            StackPanel.margin (Thickness(8.0, 0.0, 0.0, 0.0))
-            StackPanel.verticalAlignment VerticalAlignment.Center
-            StackPanel.isVisible bits.IsSome
-            // The tooltip shows over the gap between the icon and the number too
-            StackPanel.background Brushes.Transparent
-            ToolTip.tip (bits |> Option.map (fun bits -> $"Proof of work: {bits} bits") |> Option.defaultValue "")
-            StackPanel.children [
-                icon pickaxeIcon Colors.proofOfWork 14.0 true
-                TextBlock.create (Attrs.tinyText @ [
-                    TextBlock.foreground Colors.proofOfWork
-                    TextBlock.text (bits |> Option.map string |> Option.defaultValue "")
-                ])
             ]
         ]
 
@@ -1659,7 +1634,6 @@ module Feed =
                                                 TextBlock.foreground repostColor
                                                 TextBlock.text "reposted"
                                             ])
-                                        proofOfWorkBadge event.ProofOfWork
                                         // How old the note is; its date on hover
                                         TextBlock.create (Attrs.tinyText @ [
                                             TextBlock.margin (Thickness(8.0, 0.0, 0.0, 0.0))
@@ -1912,8 +1886,12 @@ module Feed =
                     match client with
                     | Some _ -> " The client is the app it was published with, as the app wrote in it (NIP-89)."
                     | None -> " It does not say what app it was published with."
+                let workText =
+                    match event.ProofOfWork with
+                    | Some _ -> " Its proof of work (NIP-13) is how many zero bits its id starts with."
+                    | None -> ""
                 Common.infoCard (if isNote then "Note" else "Event") []
-                    $"Its id, and a pointer to it (nevent) that also names {names}.{clientText}"
+                    $"Its id, and a pointer to it (nevent) that also names {names}.{workText}{clientText}"
                     [ Common.withQrCode nevent [
                           field "nevent (bech32)" nevent
                           if isNote then field "note (bech32)" (Shareable.encodeNote event.Id)
@@ -1921,6 +1899,10 @@ module Feed =
                           Common.sideBySide
                               (field $"Kind ({kindText})" (string (int event.Kind)))
                               (field "Created at" createdAt)
+                          // Only for an event with a "nonce" tag: without one it claims no work
+                          match event.ProofOfWork with
+                          | Some bits -> field "Proof of work (bits)" (string bits)
+                          | None -> ()
                       ]
                       match client with
                       | Some (name, handler) ->

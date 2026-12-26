@@ -349,6 +349,24 @@ module Common =
             )
         ])
 
+    /// The bits of proof of work (NIP-13) to give events, from 0 to `ProofOfWork.maxBits`, typed
+    /// or stepped. `onChange` is the one of the first render, as the control keeps its handler.
+    /// It also hears the values the view sets, which are the model's already.
+    let proofOfWorkInput (bits: int) (enabled: bool) (onChange: int -> unit) : IView =
+        NumericUpDown.create [
+            NumericUpDown.minimum 0M
+            NumericUpDown.maximum (decimal ProofOfWork.maxBits)
+            NumericUpDown.increment 1M
+            NumericUpDown.formatString "0"
+            NumericUpDown.value (Nullable (decimal bits))
+            NumericUpDown.isEnabled enabled
+            NumericUpDown.width 120.0
+            NumericUpDown.init (fun input ->
+                input.ValueChanged.Add (fun e ->
+                    // Empty while the text is erased
+                    if e.NewValue.HasValue then onChange (ProofOfWork.clamp (int e.NewValue.Value))))
+        ]
+
     /// Two views side by side, each half as wide
     let sideBySide (left: IView) (right: IView) : IView =
         Grid.create [

@@ -349,3 +349,30 @@ module PictureSettings =
         | NotePictures -> { settings with NotePictures = choice }
         | LinkPreviewPictures -> { settings with LinkPreviewPictures = choice }
         | FullSizePictures -> { settings with FullSizePictures = choice }
+
+/// The proof of work (NIP-13) the accounts give the events they publish, in bits, by the hex of
+/// their public key (Settings > Content). An account it does not name gives none.
+module ProofOfWork =
+    /// Each bit doubles the work: 32 bits take minutes
+    let maxBits = 32
+
+    let clamp (bits: int) = bits |> max 0 |> min maxBits
+
+    let ofAccount (account: AuthorId) (settings: Map<string, int>) =
+        settings |> Map.tryFind (AuthorId.toHex account) |> Option.defaultValue 0
+
+    let withAccount (account: AuthorId) (bits: int) (settings: Map<string, int>) =
+        match clamp bits with
+        | 0 -> settings |> Map.remove (AuthorId.toHex account)
+        | bits -> settings |> Map.add (AuthorId.toHex account) bits
+
+/// An event of an account's whose proof of work is being computed, to be published after
+type Mining = {
+    Id: int
+    /// What it is, as its delivery is called: "Note", "Reply"...
+    What: string
+    Bits: int
+    /// The account that signs it
+    Account: AuthorId
+    Cancellation: System.Threading.CancellationTokenSource
+}

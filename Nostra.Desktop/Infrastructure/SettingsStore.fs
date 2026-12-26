@@ -4,15 +4,18 @@ open System.IO
 open Thoth.Json.Net
 
 /// The settings file, settings.json, next to the accounts file: what Settings > Content chose for
-/// each kind of picture. A setting the file does not have, or has a value the app does not know
-/// for, keeps its default.
+/// each kind of picture, and the proof of work of each account's events. A setting the file does
+/// not have, or has a value the app does not know for, keeps its default.
 module SettingsStore =
 
     type Saved = {
         Pictures: PictureSettings
+        /// The bits of proof of work (NIP-13) of each account's events, by the hex of its public
+        /// key (see `ProofOfWork`)
+        ProofOfWork: Map<string, int>
     }
 
-    let defaults = { Pictures = PictureSettings.defaults }
+    let defaults = { Pictures = PictureSettings.defaults; ProofOfWork = Map.empty }
 
     /// The settings file of the app whose accounts are saved in `accountsFile`
     let pathNextTo (accountsFile: string) =
@@ -38,6 +41,9 @@ module SettingsStore =
                 for kind in PictureSettings.kinds ->
                     kindName kind, Encode.string (choiceName (PictureSettings.choiceOf kind saved.Pictures))
             ]
+            "proofOfWork", Encode.object [
+                for KeyValue (account, bits) in saved.ProofOfWork -> account, Encode.int bits
+            ]
         ]
         |> Encode.toString 2
 
@@ -56,9 +62,24 @@ module SettingsStore =
                 | Some choice -> PictureSettings.withChoice kind choice settings
                 | None -> settings) PictureSettings.defaults)
 
+    // An entry that is not a number of bits is left out: that account's events get none
+    let private proofOfWorkDecoder : Decoder<Map<string, int>> =
+        Decode.oneOf [
+            Decode.keyValuePairs (Decode.oneOf [ Decode.int |> Decode.map Some; Decode.succeed None ])
+            |> Decode.map (fun entries ->
+                entries
+                |> List.choose (fun (account, bits) ->
+                    match bits |> Option.map ProofOfWork.clamp with
+                    | Some bits when bits > 0 -> Some (account, bits)
+                    | _ -> None)
+                |> Map.ofList)
+            Decode.succeed Map.empty
+        ]
+
     let private savedDecoder : Decoder<Saved> =
         Decode.object (fun get ->
-            { Pictures = get.Optional.Field "pictures" picturesDecoder |> Option.defaultValue PictureSettings.defaults })
+            { Pictures = get.Optional.Field "pictures" picturesDecoder |> Option.defaultValue PictureSettings.defaults
+              ProofOfWork = get.Optional.Field "proofOfWork" proofOfWorkDecoder |> Option.defaultValue Map.empty })
 
     let decode (json: string) : Result<Saved, string> =
         Decode.fromString savedDecoder json

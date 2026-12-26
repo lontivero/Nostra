@@ -41,3 +41,29 @@ type ``Proof of work (NIP-13)``() =
     let ``A nonce tag without zero bits is no proof of work`` () =
         let note = noteWithId ("f" + String.replicate 63 "a") [ Tag ("nonce", [ "1"; "0" ]) ]
         Event.proofOfWork note |> should equal (None: int option)
+
+    [<Fact>]
+    let ``Mining gives the event the zero bits asked for, in a nonce tag that names them`` () =
+        let secret = SecretKey.createNewRandom ()
+        let author = SecretKey.getPubKey secret
+        let unsigned =
+            Event.create Kind.Text [ Tag ("t", [ "nostr" ]); Tag ("nonce", [ "1"; "4" ]) ] "a \"quoted\" note [\"nonce\",\"0\"]"
+        let mined = Event.withProofOfWork author 14 System.Threading.CancellationToken.None unsigned
+        let note = Event.sign secret mined
+        Event.verify note |> should equal true
+        Event.proofOfWork note |> Option.exists (fun bits -> bits >= 14) |> should equal true
+        // The tags it had are kept, and its old nonce tag replaced
+        note.Tags |> List.head |> should equal (Tag ("t", [ "nostr" ]))
+        note.Tags |> List.filter (fun (Tag (key, _)) -> key = "nonce") |> List.length |> should equal 1
+        match List.last note.Tags with
+        | Tag ("nonce", [ _; target ]) -> target |> should equal "14"
+        | tag -> failwith $"unexpected tag {tag}"
+        note.Content |> should equal unsigned.Content
+
+    [<Fact>]
+    let ``Mining stops when it is canceled`` () =
+        let secret = SecretKey.createNewRandom ()
+        use cancellation = new System.Threading.CancellationTokenSource()
+        cancellation.Cancel()
+        (fun () -> Event.withProofOfWork (SecretKey.getPubKey secret) 200 cancellation.Token (Event.createNote "never") |> ignore)
+        |> should throw typeof<System.OperationCanceledException>
