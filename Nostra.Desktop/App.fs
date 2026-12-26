@@ -77,6 +77,13 @@ module App =
         AccountsFile: string
         // Where the settings are saved: settings.json, next to the accounts file
         SettingsFile: string
+        // The bits of proof of work (NIP-13) each account gives its events, by the hex of its
+        // public key, saved in the settings file. Settings > Content shows the current account's.
+        ProofOfWork: Map<string, int>
+        // The events whose proof of work is being computed, to be published after, and the id of
+        // the next
+        Mining: Mining list
+        NextMiningId: int
         // When each saved account last looked at its notifications, and the file it is saved in,
         // notifications.json, next to the accounts file
         NotificationsSeen: NotificationsStore.Saved
@@ -182,6 +189,11 @@ module App =
         // Publishing
         | EventSent of EventId * Delivery
         | PublishResult of relayUrl: string * EventId * accepted: bool * reason: string
+        // An event to publish with proof of work (NIP-13): it is computed off the UI thread, and
+        // can be canceled (Home's StopMining). `onFailure` runs when it is not published.
+        | MinePublication of what: string * SecretKey * Publication * bits: int * extraRelays: string list * onFailure: Cmd<Msg>
+        // Its proof of work was computed, or was canceled or failed (None)
+        | PublicationMined of id: int * what: string * Event option * extraRelays: string list * onFailure: Cmd<Msg>
 
     let mutable dispatchRef: (Msg -> unit) option = None
     let mutable failedImageUrls: Set<string> = Set.empty
@@ -235,6 +247,9 @@ module App =
           ProfilesToFetch = []
           AccountsFile = accountsFile
           SettingsFile = settingsFile
+          ProofOfWork = settings.ProofOfWork
+          Mining = []
+          NextMiningId = 0
           NotificationsSeen = notificationsSeen
           NotificationsFile = notificationsFile
           ThreadSubscription = None
@@ -356,7 +371,8 @@ module App =
         { model with
             Store = { model.Store with CurrentUser = Some account }
             // Those that came after it last looked are new
-            Notifications = Notifications.init (model.NotificationsSeen |> Map.tryFind (AuthorId.toHex account)) },
+            Notifications = Notifications.init (model.NotificationsSeen |> Map.tryFind (AuthorId.toHex account))
+            Settings = { model.Settings with ProofOfWork = ProofOfWork.ofAccount account model.ProofOfWork } },
         Cmd.batch [
             yield! (storedAccountMsgs @ storedMediaServers) |> List.map Cmd.ofMsg
             // The relays answer at all-EOSE (AccountMetadataEnded), or not at all
@@ -518,16 +534,27 @@ module App =
             let delivery = { What = what; Relays = Set.ofList sentTo; Accepted = Set.empty; Refused = Set.empty; LastRefusal = None }
             Cmd.batch [
                 Cmd.ofMsg (EventSent (event.Id, delivery))
-                // Notes are shown at once (replies only go to the feed's cache); reposts are not
-                if event.Kind = Kind.Text then
+                // Notes are shown at once (replies only go to the feed's cache); reposts are not.
+                // A note whose proof of work took a while may be of an account no longer shown.
+                if event.Kind = Kind.Text && currentAccount model |> Option.exists (AuthorId.equals event.PubKey) then
                     Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.EventReceived (toFeedEvent [] event))))
             ]
 
-    /// Signs a publication with the current account's key and sends it as `publishEvent` does
-    let private publish (model: Model) (what: string) (publication: Publication) (extraRelays: string list) (onFailure: Cmd<Msg>) =
+    /// The bits of proof of work (NIP-13) the account shown gives its events (Settings > Content)
+    let private accountProofOfWork (model: Model) =
+        currentAccount model
+        |> Option.map (fun account -> ProofOfWork.ofAccount account model.ProofOfWork)
+        |> Option.defaultValue 0
+
+    /// Signs a publication with the current account's key, with `proofOfWork` bits of proof of
+    /// work (NIP-13), and sends it as `publishEvent` does. Proof of work is computed off the UI
+    /// thread first (`MinePublication`).
+    let private publish (model: Model) (what: string) (publication: Publication) (proofOfWork: int) (extraRelays: string list) (onFailure: Cmd<Msg>) =
         match Navigation.currentAccount model.Navigation with
+        | Some { SecretKey = Some secret } when proofOfWork > 0 ->
+            Cmd.ofMsg (MinePublication (what, secret, publication, proofOfWork, extraRelays, onFailure))
         | Some { SecretKey = Some secret } ->
-            publishEvent model what (signPublication secret publication) extraRelays onFailure
+            publishEvent model what (signPublication secret 0 Threading.CancellationToken.None publication) extraRelays onFailure
         | _ ->
             Cmd.batch [ onFailure; Cmd.ofMsg (SetStatusMessage "Cannot publish: add the account's secret key in Settings > Account") ]
 
@@ -620,16 +647,18 @@ module App =
                 for event in storedNotes do
                     Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.EventReceived (toFeedEvent [] event))))
             ]
-        | Home.PublishNote (content, media) ->
-            let restoreDraft = Cmd.ofMsg (HomeMsg (Home.RestoreDraft (content, None, media)))
-            publish model "Note" (NewNote (content, media)) [] restoreDraft
-        | Home.PublishReply (parent, content, media) ->
-            let restoreDraft = Cmd.ofMsg (HomeMsg (Home.RestoreDraft (content, Some parent, media)))
+        | Home.PublishNote (content, media, proofOfWork) ->
+            let restoreDraft = Cmd.ofMsg (HomeMsg (Home.RestoreDraft (content, None, media, proofOfWork)))
+            let bits = proofOfWork |> Option.defaultValue (accountProofOfWork model)
+            publish model "Note" (NewNote (content, media)) bits [] restoreDraft
+        | Home.PublishReply (parent, content, media, proofOfWork) ->
+            let restoreDraft = Cmd.ofMsg (HomeMsg (Home.RestoreDraft (content, Some parent, media, proofOfWork)))
+            let bits = proofOfWork |> Option.defaultValue (accountProofOfWork model)
             match NdkClient.tryEvent parent.Id model.Ndk with
             | Some parentEvent ->
                 // The reply also goes where the parent was seen, so it is found next to it
                 let relayHint = parent.Relays |> List.tryHead |> Option.defaultValue ""
-                publish model "Reply" (Reply (parentEvent, relayHint, content, media)) parent.Relays restoreDraft
+                publish model "Reply" (Reply (parentEvent, relayHint, content, media)) bits parent.Relays restoreDraft
             | None ->
                 Cmd.batch [ restoreDraft; Cmd.ofMsg (SetStatusMessage "Cannot reply: the note is not available anymore") ]
         | Home.UploadMedia (id, media) ->
@@ -651,9 +680,15 @@ module App =
             match NdkClient.tryEvent note.Id model.Ndk with
             | Some noteEvent ->
                 let relayHint = note.Relays |> List.tryHead |> Option.defaultValue ""
-                publish model "Repost" (NostrService.Repost (noteEvent, relayHint)) [] Cmd.none
+                publish model "Repost" (NostrService.Repost (noteEvent, relayHint)) (accountProofOfWork model) [] Cmd.none
             | None ->
                 Cmd.ofMsg (SetStatusMessage "Cannot repost: the note is not available anymore")
+        | Home.StopMining id ->
+            // Its PublicationMined takes it away
+            model.Mining
+            |> List.tryFind (fun work -> work.Id = id)
+            |> Option.iter (fun work -> work.Cancellation.Cancel())
+            Cmd.none
         | Home.PrepareReply parent ->
             // The reply reaches the people it tags through their read relays: the relay lists
             // Ndk does not hold yet are fetched while it is written
@@ -847,6 +882,15 @@ module App =
             | Some event -> withHints (EventId.toHex event.Id) relays model, openFoundNote model "the event" (toFeedEvent (NdkClient.seenOn event.Id model.Ndk) event)
             | None -> lookUp target (addressFilter kind author identifier) relays (Some author) model
 
+    /// Writes the settings file, and says when it could not
+    let private saveSettings (file: string) (saved: SettingsStore.Saved) =
+        match SettingsStore.save file saved with
+        | Ok () -> Cmd.none
+        | Error error ->
+            let status = $"The settings could not be saved: {error}"
+            eprintfn "%s" status
+            Cmd.ofMsg (SetStatusMessage status)
+
     let private handleSettingsExternal (model: Model) (extMsg: Settings.ExternalMsg) =
         match extMsg with
         | Settings.NoOp -> Cmd.none
@@ -891,24 +935,24 @@ module App =
             ]
         | Settings.PicturesChanged pictures ->
             NdkClient.setProfilePictureDownloads (pictures.ProfilePictures = DisplayAndCache) model.Ndk
-            let saved =
-                match SettingsStore.save model.SettingsFile { Pictures = pictures } with
-                | Ok () -> Cmd.none
-                | Error error ->
-                    let status = $"The settings could not be saved: {error}"
-                    eprintfn "%s" status
-                    Cmd.ofMsg (SetStatusMessage status)
+            let saved = saveSettings model.SettingsFile { Pictures = pictures; ProofOfWork = model.ProofOfWork }
             // The feed's copy draws the notes
             Cmd.batch [ saved; Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.PicturesChanged pictures))) ]
+        // The SettingsMsg branch of update keeps it, as it changes the model
+        | Settings.ProofOfWorkChanged _ -> Cmd.none
         | Settings.MediaServersChanged (servers, publishedAt) ->
             match Navigation.currentAccount model.Navigation with
-            | Some { SecretKey = Some secret } ->
-                let event = signPublication secret (MediaServerList (servers, publishedAt))
+            | Some { SecretKey = Some _ } ->
                 // Ndk keeps what it publishes, and sends it to the relays that are not connected
                 // yet once they are: the list is not lost when it is changed offline
                 let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
                 let notSent = Cmd.ofMsg (toMediaServers (MediaServers.DeliveryChanged "Not published: there is no relay to send it to."))
-                publishEvent model mediaServersWhat event enabledRelays notSent
+                let bits = accountProofOfWork model
+                Cmd.batch [
+                    if bits > 0 then
+                        Cmd.ofMsg (toMediaServers (MediaServers.DeliveryChanged $"Computing its proof of work ({bits} bits) before publishing it…"))
+                    publish model mediaServersWhat (MediaServerList (servers, publishedAt)) bits enabledRelays notSent
+                ]
             | _ ->
                 Cmd.ofMsg (toMediaServers (MediaServers.DeliveryChanged "Not published: the account has no secret key here."))
 
@@ -1061,8 +1105,15 @@ module App =
 
         | SettingsMsg subMsg ->
             let newSettings, extMsg = Settings.update subMsg model.Settings
-            let cmd = handleSettingsExternal model extMsg
-            { model with Settings = newSettings }, cmd
+            match extMsg, currentAccount model with
+            // Kept for the account shown, and saved
+            | Settings.ProofOfWorkChanged bits, Some account ->
+                let proofOfWork = ProofOfWork.withAccount account bits model.ProofOfWork
+                { model with Settings = newSettings; ProofOfWork = proofOfWork },
+                saveSettings model.SettingsFile { Pictures = newSettings.Pictures; ProofOfWork = proofOfWork }
+            | _ ->
+                let cmd = handleSettingsExternal model extMsg
+                { model with Settings = newSettings }, cmd
 
         | StoreMsg storeMsg ->
             let newStore = StoreUpdate.update storeMsg model.Store
@@ -1581,6 +1632,39 @@ module App =
             { model with Deliveries = model.Deliveries |> Map.add (EventId.toHex eventId) delivery },
             Cmd.batch [ Cmd.ofMsg (SetStatusMessage (deliveryStatus delivery)); deliveryShown delivery ]
 
+        | MinePublication (what, secret, publication, bits, extraRelays, onFailure) ->
+            let id = model.NextMiningId
+            let cancellation = new Threading.CancellationTokenSource()
+            let work = { Id = id; What = what; Bits = bits; Account = SecretKey.getPubKey secret; Cancellation = cancellation }
+            // The miner waits for its threads: not on the UI thread
+            let mine () = async {
+                do! Async.SwitchToThreadPool ()
+                return
+                    try Some (signPublication secret bits cancellation.Token publication)
+                    with :? OperationCanceledException -> None
+            }
+            let mined signed = PublicationMined (id, what, signed, extraRelays, onFailure)
+            { model with Mining = model.Mining @ [ work ]; NextMiningId = id + 1 },
+            UICmd.ofAsyncEither mine () mined (fun error ->
+                eprintfn "The proof of work of a %s failed: %s" (what.ToLower()) error.Message
+                mined None)
+
+        | PublicationMined (id, what, signed, extraRelays, onFailure) ->
+            let work = model.Mining |> List.tryFind (fun work -> work.Id = id)
+            work |> Option.iter (fun work -> work.Cancellation.Dispose())
+            let model = { model with Mining = model.Mining |> List.filter (fun work -> work.Id <> id) }
+            match signed, work with
+            | Some event, _ ->
+                model, publishEvent model what event extraRelays onFailure
+            // Canceled: a note goes back to the compose box, unless another account is shown now
+            | None, Some work when currentAccount model |> Option.exists (AuthorId.equals work.Account) ->
+                if what = mediaServersWhat then
+                    model, Cmd.ofMsg (toMediaServers (MediaServers.DeliveryChanged "Not published: its proof of work was canceled."))
+                else
+                    model, onFailure
+            | None, _ ->
+                model, Cmd.none
+
         | PublishResult (relayUrl, eventId, accepted, reason) ->
             let key = EventId.toHex eventId
             let relay = NdkClient.relayKey relayUrl |> Option.defaultValue relayUrl
@@ -1675,7 +1759,7 @@ module App =
             welcomeView dispatch
         | HomePage ->
             let canPublish = Navigation.currentAccount model.Navigation |> Option.exists _.SecretKey.IsSome
-            Home.view model.Store model.Home canPublish (Navigation.currentAccount model.Navigation |> Option.map _.PublicKey) model.Settings.Relays.Relays (fun author -> writeRelaysOf (Some author) model) (HomeMsg >> dispatch)
+            Home.view model.Store model.Home canPublish (accountProofOfWork model) model.Mining (Navigation.currentAccount model.Navigation |> Option.map _.PublicKey) model.Settings.Relays.Relays (fun author -> writeRelaysOf (Some author) model) (HomeMsg >> dispatch)
 
         | NotificationsPage ->
             Notifications.view model.Store model.Home.Feed (currentAccount model) model.Notifications goBack (FromNotifications >> dispatch) (NotificationsMsg >> dispatch)

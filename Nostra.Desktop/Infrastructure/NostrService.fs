@@ -684,9 +684,14 @@ module NostrService =
             |> List.map Blossom.imetaTag
         { event with Tags = event.Tags @ described }
 
-    /// The signed event of a publication. The text of notes and replies is parsed: the profiles
-    /// it mentions, the notes it quotes and its hashtags become tags.
-    let signPublication (secret: SecretKey) (publication: Publication) =
+    /// The signed event of a publication, with `proofOfWork` bits of proof of work (NIP-13) when
+    /// they are more than 0: computing them takes a while, which `cancellation` cuts short
+    /// (OperationCanceledException). The text of notes and replies is parsed: the profiles it
+    /// mentions, the notes it quotes and its hashtags become tags.
+    let signPublication (secret: SecretKey) (proofOfWork: int) (cancellation: Threading.CancellationToken) (publication: Publication) =
+        let withProofOfWork (event: Event.UnsignedEvent) =
+            if proofOfWork > 0 then Event.withProofOfWork (SecretKey.getPubKey secret) proofOfWork cancellation event
+            else event
         match publication with
         | NewNote (content, media) ->
             Event.createNote content |> Content.withReferenceTags |> withMedia content media
@@ -696,6 +701,7 @@ module NostrService =
             Event.createRepost note relayHint
         | MediaServerList (servers, createdAt) ->
             { Blossom.createServerListEvent servers with CreatedAt = createdAt }
+        |> withProofOfWork
         |> Event.sign secret
 
     // One client for every upload. A large video over a slow connection takes a while.

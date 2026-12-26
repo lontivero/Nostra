@@ -49,7 +49,7 @@ module Styles =
         let inlineCodeBackground = SolidColorBrush(Color.FromArgb(28uy, 255uy, 255uy, 255uy)) :> IBrush
         let quoteBar = SolidColorBrush(Color.FromRgb(90uy, 94uy, 102uy)) :> IBrush
 
-        // The proof of work of a note: the color of gold
+        // Gold: zaps in the notifications
         let proofOfWork = SolidColorBrush(Color.FromRgb(214uy, 168uy, 74uy)) :> IBrush
         // Over the compose box while files are dragged over it: what it covers shows through a little
         let dropHintBackground = SolidColorBrush(Color.FromArgb(225uy, 32uy, 34uy, 37uy)) :> IBrush

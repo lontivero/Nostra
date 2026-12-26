@@ -8,7 +8,7 @@ records instead of classes, pipelines, Option/Result, companion modules next to 
 
 | Project | What it is | Depends on |
 |---|---|---|
-| `Nostra` | Protocol: keys, events, tags, filters, NIP-19 (`Shareable`, naddr included), NIP-13 proof of work (`Event.proofOfWork`), NIP-11 relay information (`RelayInformation`), note content (`Content`, `Markdown`), relay client, Blossom media servers (`Blossom`, see below) | none |
+| `Nostra` | Protocol: keys, events, tags, filters, NIP-19 (`Shareable`, naddr included), NIP-13 proof of work (`Event.proofOfWork`, mined with `Event.withProofOfWork`), NIP-11 relay information (`RelayInformation`), note content (`Content`, `Markdown`), relay client, Blossom media servers (`Blossom`, see below) | none |
 | `Nostra.Ndk` | Relay pool, accounts, subscriptions, dedup, event store. One file: `Library.fs` | Nostra |
 | `Nostra.Desktop` | Avalonia + FuncUI Elmish client | Nostra, Nostra.Ndk |
 | `Nostra.Relay` | sqlite relay | Nostra |
@@ -213,7 +213,8 @@ wiring in `MainWindow`. Folders, in compile order:
   Names and pictures come from the stored profiles. Written whole through a temporary file created
   with mode 0600; a file that cannot be read is moved aside (`setAside`) rather than overwritten.
 - `Infrastructure/SettingsStore.fs`: the settings file, `settings.json` next to the accounts file
-  (`pathNextTo`): Settings > Content's choice for each kind of picture. Written when a choice
+  (`pathNextTo`): Settings > Content's choice for each kind of picture, and each account's proof
+  of work ("proofOfWork": bits by the hex of its public key, left out at 0). Written when a choice
   changes; a setting it lacks, or a value the app does not know, keeps its default.
 - `Infrastructure/NotificationsStore.fs`: `notifications.json`, next to the accounts file: when each
   saved account last looked at its notifications (see Notifications). An entry it cannot read is left
@@ -254,7 +255,7 @@ wiring in `MainWindow`. Folders, in compile order:
   `subscriptionPurpose` (what one of the app's subscriptions is for, in words, by its id's prefix:
   a new kind of subscription needs a line there),
   `classifyEvent`, `notificationOf` (with `mayNotify`, its cheap check), NIP-10 `extractReplyTo`/`extractRoot`, reactions, reposts and zap receipts
-  (`zapOf`, `bolt11Sats`), signing `Publication`s, NIP-05, relay information documents
+  (`zapOf`, `bolt11Sats`), signing `Publication`s (with proof of work), NIP-05, relay information documents
   (`fetchRelayDocument`, NIP-11; some relays refuse a request without a User-Agent), URL previews and full-size pictures
   for the image viewer (`downloadPicture`), and uploads to the account's media servers (`uploadMedia`).
   - A link to a post on X (`tweetId`) is read with X's oEmbed API (publish.x.com/oembed): x.com's
@@ -284,8 +285,8 @@ wiring in `MainWindow`. Folders, in compile order:
     loads or when it has none. `relayIcon` passes it a relay's NIP-11 icon; a media server's row
     passes its favicon. `relayRow` draws a relay as its icon, name and address, which opens
     its page on a click, with extra controls on its right. Every list of relays uses it.
-  - A note card's header has its author, its age, and its proof of work (`FeedEvent.ProofOfWork`,
-    a pickaxe and the bits) when it has a "nonce" tag. Reply, Repost and Quote are icons, drawn as paths.
+  - A note card's header has its author and its age. Its proof of work shows on its Event Info page
+    (see Event Info). Reply, Repost and Quote are icons, drawn as paths.
   - A repost (kind 6) has the repost icon, in green, under the reposter's picture, and "reposted"
     after their name. The note it reposts is drawn as a quote.
   - Settings > Account shows the current account's npub, nprofile (with up to 3 relays of its
@@ -306,6 +307,8 @@ wiring in `MainWindow`. Folders, in compile order:
     or cancel. What is sent is trimmed.
   - A picture or video pasted in it, dropped on it or chosen with "Attach" is uploaded to the
     account's media servers (see Media servers).
+  - "PoW", right of "Preview", is the note's proof of work in bits: the account's (see Proof of
+    work) until changed for this note (`ComposerProofOfWork`, reset on send or cancel).
   - "Preview" (`ToggleComposerPreview`, `ComposerPreview`, kept for the next note) shows over
     the buttons how the note will look, as it is typed: `Feed.noteCard` draws the trimmed text as
     a note of the account shown (`composePreview`, a `FeedEvent` with a zero id), with a bar in
@@ -388,7 +391,8 @@ which stay hidden where they were, and Back takes it away. A thread can open ove
 `Feed.eventInfoView`. It draws a note (the kinds a note card draws: notes, reposts, comments,
 highlights) with `Feed.noteCard` (kind and date in place of its buttons), and another event with a
 card of what it says (`contentsCard`), then cards in the style of Settings > Account
-(`Common.infoCard`): its ids with the nevent's QR code (and its note id for a note) and the app it was
+(`Common.infoCard`): its ids with the nevent's QR code (and its note id for a note), its proof of work
+in bits when it has a NIP-13 "nonce" tag (`FeedEvent.ProofOfWork`), and the app it was
 published with when its NIP-89 "client" tag says (`clientOf`: the name, also after the date under a
 note, and the app's kind 31990 handler as an naddr when the tag gives its address), its author, the
 relays it was seen on and the signed event (its content when it has one, and its JSON; a repost's
@@ -546,6 +550,25 @@ They are saved in settings.json (`SettingsStore`).
   Banners are cached by the loader (`PictureCache.banners`), for a week.
 - The loader's memory cache is keyed by source, so a picture whose choice changes between
   `Display` and `DisplayAndCache` is downloaded again.
+
+**Proof of work** (Settings > Content, "Publishing"). Each account has a number of bits (0 to
+`ProofOfWork.maxBits`, 32) of NIP-13 proof of work for the events it publishes: notes, replies,
+reposts and its list of media servers. The authorizations sent to media servers (kind 24242) get none.
+- App keeps them by account (`Model.ProofOfWork`, `ProofOfWork.ofAccount`), saved in settings.json.
+  `showAccount` copies the account's into `Settings.Model.ProofOfWork`, which the card shows;
+  `ProofOfWorkChanged` comes back through the `SettingsMsg` branch of update, which saves the file.
+  It is disabled for an account without its secret key.
+- The input is `Common.proofOfWorkInput` (a `NumericUpDown`), in Settings and in the compose box.
+  It hears the values the view sets too, which are the model's already.
+- `NostrService.signPublication` takes the bits; `Event.withProofOfWork` (in Nostra) adds the "nonce"
+  tag `["nonce", n, bits]`, trying nonces on every core but one. Only the nonce changes between
+  tries: what is hashed before and after it is serialized once. On 16 cores, 20 bits take ~0.1 s,
+  24 bits 1-3 s; each bit doubles it.
+- App's `publish` sends `MinePublication` when there are bits: it runs off the UI thread with a
+  `CancellationTokenSource` (`Model.Mining`, a `Mining` each) and answers `PublicationMined`, which
+  publishes the event. Home shows a line for each with a Cancel (`CancelMining`, then
+  `StopMining`); a canceled note goes back to the compose box (its `onFailure`), unless another
+  account is shown by then. Settings > Media says when its list is being computed.
 
 **Media servers** (Settings > Media, `MediaServers.fs`). The Blossom servers the account uploads
 its pictures and videos to, the default one first. The list is the account's kind 10063 event

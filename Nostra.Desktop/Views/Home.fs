@@ -69,6 +69,9 @@ module Home =
         // Whether the compose box shows how the note will look, as it is typed. Kept for the
         // next note.
         ComposerPreview: bool
+        // The bits of proof of work (NIP-13) of the note being written, when they were changed in
+        // the compose box. None: the account's, from Settings > Content.
+        ComposerProofOfWork: int option
         // The pages shown in place of the feed, the one on top first
         Pages: Page list
         // The pages opened for another of the app's pages (Notifications, Search, Settings), the
@@ -103,7 +106,7 @@ module Home =
         // Turns the reply back into a note, keeping its text
         | CancelReply
         // A note or reply that could not be published goes back into the compose box, which opens
-        | RestoreDraft of string * FeedEvent option * Blossom.BlobDescriptor list
+        | RestoreDraft of string * FeedEvent option * Blossom.BlobDescriptor list * proofOfWork: int option
         // A picture or video pasted in the compose box, dropped on it or chosen in the file dialog,
         // or why it cannot be uploaded, with what it is called then (see ClipboardMedia)
         | MediaAdded of what: string * Result<ClipboardMedia.Media, string>
@@ -121,14 +124,21 @@ module Home =
         | DismissMention
         // Shows or hides how the note will look
         | ToggleComposerPreview
+        // The bits of proof of work the note being written gets
+        | SetComposerProofOfWork of bits: int
+        // Stops computing the proof of work of an event, which is then not published
+        | CancelMining of id: int
 
     type ExternalMsg =
         | NoOp
         | SubscribeToAuthor of AuthorId
         | RequestProfile of AuthorId
         | RequestEvents of EventId list
-        | PublishNote of string * media: Blossom.BlobDescriptor list
-        | PublishReply of parent: FeedEvent * content: string * media: Blossom.BlobDescriptor list
+        // With the proof of work the compose box gave it, if it changed it
+        | PublishNote of string * media: Blossom.BlobDescriptor list * proofOfWork: int option
+        | PublishReply of parent: FeedEvent * content: string * media: Blossom.BlobDescriptor list * proofOfWork: int option
+        // Stops computing the proof of work of an event (see `Mining`)
+        | StopMining of id: int
         // A file pasted in the compose box is to be uploaded to the account's media servers
         | UploadMedia of id: int * ClipboardMedia.Media
         | Repost of FeedEvent
@@ -199,6 +209,7 @@ module Home =
         ComposerHeight = 130.0
         Mention = None
         ComposerPreview = false
+        ComposerProofOfWork = None
         Pages = []
         Returns = []
     }
@@ -560,21 +571,36 @@ module Home =
                 let media = model.Uploaded |> List.filter (fun file -> text.Contains file.Url)
                 let publication =
                     match model.ReplyingTo with
-                    | Some parent -> PublishReply (parent, text, media)
-                    | None -> PublishNote (text, media)
-                { model with ComposeText = ""; ReplyingTo = None; ComposerOpen = false; Uploads = []; Uploaded = []; Mention = None }, publication
+                    | Some parent -> PublishReply (parent, text, media, model.ComposerProofOfWork)
+                    | None -> PublishNote (text, media, model.ComposerProofOfWork)
+                { model with
+                    ComposeText = ""; ReplyingTo = None; ComposerOpen = false; Uploads = []; Uploaded = []; Mention = None
+                    ComposerProofOfWork = None },
+                publication
             else
                 model, NoOp
 
         | CancelCompose ->
             // An upload still going on is forgotten: its answer finds no upload to finish
-            { model with ComposeText = ""; ReplyingTo = None; ComposerOpen = false; Uploads = []; Uploaded = []; Mention = None }, NoOp
+            { model with
+                ComposeText = ""; ReplyingTo = None; ComposerOpen = false; Uploads = []; Uploaded = []; Mention = None
+                ComposerProofOfWork = None },
+            NoOp
 
         | CancelReply ->
             { model with ReplyingTo = None }, NoOp
 
-        | RestoreDraft (text, replyingTo, media) ->
-            { model with ComposeText = text; ReplyingTo = replyingTo; ComposerOpen = true; Uploaded = media }, NoOp
+        | RestoreDraft (text, replyingTo, media, proofOfWork) ->
+            { model with
+                ComposeText = text; ReplyingTo = replyingTo; ComposerOpen = true; Uploaded = media
+                ComposerProofOfWork = proofOfWork },
+            NoOp
+
+        | SetComposerProofOfWork bits ->
+            { model with ComposerProofOfWork = Some (ProofOfWork.clamp bits) }, NoOp
+
+        | CancelMining id ->
+            model, StopMining id
 
         | MentionTyped None ->
             { model with Mention = None }, NoOp
@@ -992,7 +1018,68 @@ module Home =
                 | _ -> ())
         ]
 
-    let private composeAreaView (store: DomainStore) (model: Model) (canPublish: bool) (account: AuthorId option) (writeRelaysOf: AuthorId -> string list) dispatch =
+    /// The bits of proof of work (NIP-13) the note being written gets: the account's, from
+    /// Settings > Content, unless changed here for this note
+    let private proofOfWorkChoice (model: Model) (defaultBits: int) (canPublish: bool) dispatch : IView =
+        StackPanel.create [
+            StackPanel.dock Dock.Left
+            StackPanel.orientation Orientation.Horizontal
+            StackPanel.spacing 6.0
+            StackPanel.margin (Thickness(8.0, 0.0, 0.0, 0.0))
+            StackPanel.verticalAlignment VerticalAlignment.Center
+            // The tooltip shows over the gap between the label and the box too
+            StackPanel.background Brushes.Transparent
+            ToolTip.tip $"Proof of work (NIP-13): the note's id starts with this many zero bits. Each bit doubles the time it takes to compute. 0 gives none. The account's is {defaultBits}, in Settings > Content."
+            StackPanel.children [
+                TextBlock.create (Attrs.caption @ [
+                    TextBlock.verticalAlignment VerticalAlignment.Center
+                    TextBlock.text "PoW"
+                ])
+                Common.proofOfWorkInput
+                    (model.ComposerProofOfWork |> Option.defaultValue defaultBits)
+                    canPublish
+                    (SetComposerProofOfWork >> dispatch)
+            ]
+        ]
+
+    /// The events whose proof of work is being computed before they are published, each with
+    /// a button that stops it
+    let private miningView (mining: Mining list) dispatch : IView =
+        StackPanel.create [
+            Grid.row 1
+            StackPanel.spacing 6.0
+            StackPanel.margin (Spacing.bottom 10.0)
+            StackPanel.children [
+                for work in mining ->
+                    Border.create (Attrs.card @ [
+                        Border.child (
+                            DockPanel.create [
+                                DockPanel.children [
+                                    Button.create [
+                                        Button.dock Dock.Right
+                                        Button.margin (Thickness(10.0, 0.0, 0.0, 0.0))
+                                        Button.content "Cancel"
+                                        ToolTip.tip "Stops computing it: it is not published"
+                                        Button.onClick (fun _ -> dispatch (CancelMining work.Id))
+                                    ]
+                                    StackPanel.create [
+                                        StackPanel.spacing 6.0
+                                        StackPanel.verticalAlignment VerticalAlignment.Center
+                                        StackPanel.children [
+                                            TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [
+                                                TextBlock.text $"{work.What}: computing its proof of work ({work.Bits} bits) before publishing it…"
+                                            ])
+                                            ProgressBar.create [ ProgressBar.isIndeterminate true ]
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        )
+                    ])
+            ]
+        ]
+
+    let private composeAreaView (store: DomainStore) (model: Model) (canPublish: bool) (defaultProofOfWork: int) (account: AuthorId option) (writeRelaysOf: AuthorId -> string list) dispatch =
         let isReply = model.ReplyingTo.IsSome
         let mentioned, picked = mentionChoices store model writeRelaysOf
         Border.create [
@@ -1022,6 +1109,7 @@ module Home =
                                             ToolTip.tip "How the note will look, as you type it"
                                             Button.onClick (fun _ -> dispatch ToggleComposerPreview)
                                         ]
+                                        proofOfWorkChoice model defaultProofOfWork canPublish dispatch
                                         StackPanel.create [
                                             StackPanel.orientation Orientation.Horizontal
                                             StackPanel.horizontalAlignment HorizontalAlignment.Right
@@ -1230,26 +1318,28 @@ module Home =
 
     /// Home. `appRelays` are the relays the app connects to, from Settings, which a relay's page tells about.
     /// `account` is the account shown, which notes are published as. `writeRelaysOf` gives the
-    /// relays an author writes to, which a mention of them names.
-    let view (store: DomainStore) (model: Model) (canPublish: bool) (account: AuthorId option) (appRelays: RelayConfig list) (writeRelaysOf: AuthorId -> string list) dispatch : IView =
+    /// relays an author writes to, which a mention of them names. `defaultProofOfWork` is the
+    /// account's (Settings > Content), which a note gets unless the compose box changes it, and
+    /// `mining` the events whose proof of work is being computed.
+    let view (store: DomainStore) (model: Model) (canPublish: bool) (defaultProofOfWork: int) (mining: Mining list) (account: AuthorId option) (appRelays: RelayConfig list) (writeRelaysOf: AuthorId -> string list) dispatch : IView =
         let showsFeed = model.Pages.IsEmpty
         Panel.create [
             Panel.children [
                 Grid.create [
                     Grid.margin Spacing.small
-                    // The compose box, when it is open, then the feed's header and the feed, or
-                    // the pages in their place
-                    Grid.rowDefinitions "Auto,Auto,*"
+                    // The compose box, when it is open, the events being given their proof of
+                    // work, then the feed's header and the feed, or the pages in their place
+                    Grid.rowDefinitions "Auto,Auto,Auto,*"
                     Grid.children [
                         // The feed comes first among the children, so opening the compose box
                         // does not recreate it and lose its scroll position
                         Border.create [
-                            Grid.row 1
+                            Grid.row 2
                             Border.isVisible showsFeed
                             Border.child (feedHeaderView model dispatch)
                         ]
                         Border.create [
-                            Grid.row 2
+                            Grid.row 3
                             Border.isVisible showsFeed
                             Border.child (Feed.view store model.Feed (FeedMsg >> dispatch))
                         ]
@@ -1258,13 +1348,15 @@ module Home =
                         let pages = List.rev model.Pages
                         for index, page in List.indexed pages do
                             Border.create [
-                                Grid.row 1
+                                Grid.row 2
                                 Grid.rowSpan 2
                                 Border.isVisible ((index = pages.Length - 1))
                                 Border.child (pageView store model appRelays dispatch page)
                             ]
                         if model.ComposerOpen then
-                            composeAreaView store model canPublish account writeRelaysOf dispatch
+                            composeAreaView store model canPublish defaultProofOfWork account writeRelaysOf dispatch
+                        if not mining.IsEmpty then
+                            miningView mining dispatch
                     ]
                 ]
 

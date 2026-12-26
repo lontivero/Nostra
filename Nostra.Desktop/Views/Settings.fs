@@ -32,6 +32,9 @@ module Settings =
         ShowSecretKey: bool
         // Which pictures are shown, and kept on disk. App saves them in the settings file.
         Pictures: PictureSettings
+        // The bits of proof of work (NIP-13) the account shown gives the events it publishes. App
+        // sets it for each account, and saves it in the settings file.
+        ProofOfWork: int
     }
 
     type Msg =
@@ -46,6 +49,7 @@ module Settings =
         | SecretKeyAccepted
         | SecretKeyRefused of reason: string
         | ChoosePicture of PictureKind * PictureChoice
+        | SetProofOfWork of bits: int
 
     type ExternalMsg =
         | NoOp
@@ -56,6 +60,8 @@ module Settings =
         | SecretKeyEntered of SecretKey
         | SecretKeyForgotten
         | PicturesChanged of PictureSettings
+        // The account shown wants this many bits of proof of work in its events
+        | ProofOfWorkChanged of bits: int
         // The account's media servers changed: App publishes the list
         | MediaServersChanged of System.Uri list * publishedAt: System.DateTime
 
@@ -67,12 +73,13 @@ module Settings =
         KeyRefusal = None
         ShowSecretKey = false
         Pictures = pictures
+        ProofOfWork = 0
     }
 
     /// The tab for another account: what was typed or refused for the previous one is dropped, and
-    /// so is its list of media servers
+    /// so are its list of media servers and its proof of work, which App sets when it shows the account
     let forAnotherAccount (model: Model) =
-        { model with SecretKeyInput = ""; KeyRefusal = None; ShowSecretKey = false; MediaServers = MediaServers.init () }
+        { model with SecretKeyInput = ""; KeyRefusal = None; ShowSecretKey = false; MediaServers = MediaServers.init (); ProofOfWork = 0 }
 
     let private tryDecodeNsec (text: string) =
         try Shareable.decodeNsec (text.Trim())
@@ -104,6 +111,11 @@ module Settings =
             let pictures = PictureSettings.withChoice kind choice model.Pictures
             if pictures = model.Pictures then model, NoOp
             else { model with Pictures = pictures }, PicturesChanged pictures
+
+        | SetProofOfWork bits ->
+            let bits = ProofOfWork.clamp bits
+            if bits = model.ProofOfWork then model, NoOp
+            else { model with ProofOfWork = bits }, ProofOfWorkChanged bits
 
         | SecretKeyRefused reason ->
             { model with KeyRefusal = Some reason }, NoOp
@@ -374,13 +386,33 @@ module Settings =
             ]
         ]
 
-    let private contentTabView (model: Model) dispatch : IView =
+    /// The bits of proof of work (NIP-13) the events of the account shown get. Each account has its own.
+    let private proofOfWorkCard (model: Model) (account: Account option) dispatch : IView =
+        let canPublish = account |> Option.exists _.SecretKey.IsSome
+        let description =
+            "Each event the account publishes (notes, replies, reposts and its list of media servers) gets an id that "
+            + "starts with this many zero bits (NIP-13). Some relays only take events with some, and some clients "
+            + "rank them higher. Each bit doubles the time it takes to compute: 20 bits take a moment, 30 take "
+            + "minutes. 0 gives none. The compose box can give a note another number."
+        let status =
+            match account with
+            | None -> "There is no account yet."
+            | Some account when not canPublish -> $"{account.Name} is read only here: it publishes nothing."
+            | Some account when model.ProofOfWork = 0 -> $"{account.Name} publishes its events without proof of work."
+            | Some account -> $"{account.Name} gives its events {model.ProofOfWork} bits of proof of work."
+        infoCard "Proof of work" [ proofOfWorkInput model.ProofOfWork canPublish (SetProofOfWork >> dispatch) ] description [
+            TextBlock.create (Attrs.tinyText @ Attrs.wrappedText @ [ TextBlock.text status ])
+        ]
+
+    let private contentTabView (model: Model) (account: Account option) dispatch : IView =
         ScrollViewer.create [
             ScrollViewer.content (
                 StackPanel.create [
                     StackPanel.orientation Orientation.Vertical
                     StackPanel.spacing 12.0
                     StackPanel.children [
+                        TextBlock.create (Attrs.subheading @ [ TextBlock.text "Publishing" ])
+                        proofOfWorkCard model account dispatch
                         TextBlock.create (Attrs.subheading @ [ TextBlock.text "Pictures" ])
                         TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [
                             TextBlock.text (
@@ -436,7 +468,7 @@ module Settings =
                             accountTabView model account accountsFile dispatch :> IView
 
                         | ContentTab ->
-                            contentTabView model dispatch
+                            contentTabView model account dispatch
 
                         | AppearanceTab ->
                             StackPanel.create [
