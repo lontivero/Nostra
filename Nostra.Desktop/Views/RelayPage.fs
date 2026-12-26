@@ -29,6 +29,8 @@ module RelayPage =
     type Msg =
         | Back
         | ViewNotes
+        /// Add it to the account's relay list (true) or take it out
+        | ChangeListed of add: bool
         // Shows or hides the request (REQ) of a subscription
         | ToggleRequest of string
 
@@ -38,6 +40,8 @@ module RelayPage =
         | Close
         /// Its notes are wanted, in a list of notes over the page
         | ShowNotesOn of string
+        /// The account adds it to its relay list (true) or takes it out: App publishes the list
+        | ChangeAccountRelay of string * add: bool
 
     let init (url: string) = { Url = url; ShownRequests = Set.empty }
 
@@ -48,6 +52,7 @@ module RelayPage =
         match msg with
         | Back -> model, Close
         | ViewNotes -> model, ShowNotesOn model.Url
+        | ChangeListed add -> model, ChangeAccountRelay (model.Url, add)
         | ToggleRequest id ->
             let shown = if model.ShownRequests.Contains id then model.ShownRequests.Remove id else model.ShownRequests.Add id
             { model with ShownRequests = shown }, NoOp
@@ -185,7 +190,7 @@ module RelayPage =
         ]
 
     // Its icon, name and description, and what to know before using it
-    let private summary (url: string) (relayDocument: RelayDocument option) dispatch : IView =
+    let private summary (url: string) (relayDocument: RelayDocument option) (listed: RelayUsage option) (listBlocked: string option) dispatch : IView =
         let document = relayDocument |> Option.bind RelayDocument.document
         let name = Common.relayName url relayDocument
         let host = Common.relayHost url
@@ -207,6 +212,26 @@ module RelayPage =
                             Button.content "Feed"
                             ToolTip.tip "The notes it has, whoever posted them, newest first."
                             Button.onClick (fun _ -> dispatch ViewNotes)
+                        ])
+                        // The account's relay list, published on its relays
+                        Button.create ((if listed.IsSome then Attrs.secondaryButton else Attrs.primaryButton) @ [
+                            Button.dock Dock.Right
+                            Button.verticalAlignment VerticalAlignment.Center
+                            Button.margin (Thickness(16.0, 0.0, 0.0, 0.0))
+                            Button.padding (Thickness(14.0, 6.0))
+                            Button.content (if listed.IsSome then "Remove from your relays" else "Add to your relays")
+                            match listBlocked with
+                            | Some reason ->
+                                Button.isEnabled false
+                                Builder.AttrBuilder<Button>.CreateProperty<bool>(ToolTip.ShowOnDisabledProperty, true, ValueNone)
+                                ToolTip.tip reason
+                            | None ->
+                                Button.isEnabled true
+                                ToolTip.tip (
+                                    if listed.IsSome then "Take it out of your relay list, which is published on your relays."
+                                    else "Add it to your relay list, to read and write: Settings > Relays changes that. The list is published on your relays.")
+                            // A handler is kept from the first render unless told: the button changes its meaning
+                            Button.onClick ((fun _ -> dispatch (ChangeListed listed.IsNone)), SubPatchOptions.OnChangeOf listed.IsNone)
                         ])
                         StackPanel.create [
                             StackPanel.spacing 6.0
@@ -317,7 +342,7 @@ module RelayPage =
         | RelayDisconnected -> "Not connected"
         | RelayError error -> $"Failed: {error}"
 
-    let private connection (url: string) (document: RelayInformation.Document option) (appRelay: RelayConfig option) : IView =
+    let private connection (url: string) (document: RelayInformation.Document option) (appRelay: RelayConfig option) (listed: RelayUsage option) : IView =
         Common.infoCard "Connection" [] "Where to reach it." [
             // Beside its copy button, which is taller than a line
             DockPanel.create [
@@ -344,7 +369,16 @@ module RelayPage =
                         TextBlock.text (if relay.Enabled then statusText relay.Status else "Turned off in Settings")
                     ]))
             | None ->
-                row "In this app" (TextBlock.create (Attrs.wrappedText @ [ TextBlock.text "Not one of its relays" ]))
+                row "In this app" (TextBlock.create (Attrs.wrappedText @ [ TextBlock.text "Not one of its shared relays" ]))
+            row "In your relay list" (
+                TextBlock.create (Attrs.wrappedText @ [
+                    TextBlock.text (
+                        match listed with
+                        | Some ReadWrite -> "To read and write"
+                        | Some ReadOnly -> "To read"
+                        | Some WriteOnly -> "To write"
+                        | None -> "No")
+                ]))
         ]
 
     let private nipLink (nip: int) : IView =
@@ -650,11 +684,13 @@ module RelayPage =
             Common.copyableField "JSON" json false
         ]
 
-    /// The page. `appRelays` are the relays the app connects to, from Settings.
-    let view (store: DomainStore) (feed: Feed.Model) (appRelays: RelayConfig list) (model: Model) feedDispatch dispatch : IView =
+    /// The page. `appRelays` are the shared relays, from Settings. `accountRelays` is the account's
+    /// relay list, and `listBlocked` says why it cannot change now, if it cannot.
+    let view (store: DomainStore) (feed: Feed.Model) (appRelays: RelayConfig list) (accountRelays: RelayList.Relay list) (listBlocked: string option) (model: Model) feedDispatch dispatch : IView =
         let relayDocument = DomainStore.relayDocument model.Url store
         let document = relayDocument |> Option.bind RelayDocument.document
         let appRelay = appRelays |> List.tryFind (fun relay -> isShowing relay.Url model)
+        let listed = accountRelays |> List.tryFind (fun relay -> isShowing relay.Url model) |> Option.map _.Usage
         DockPanel.create [
             DockPanel.children [
                 header dispatch
@@ -667,14 +703,14 @@ module RelayPage =
                             // Room for the scroll bar
                             StackPanel.margin (Thickness(0.0, 0.0, 16.0, 12.0))
                             StackPanel.children [
-                                summary model.Url relayDocument dispatch
+                                summary model.Url relayDocument listed listBlocked dispatch
                                 match document with
                                 | Some document ->
-                                    Common.sideBySide (basicInformation store feed document feedDispatch) (connection model.Url (Some document) appRelay)
+                                    Common.sideBySide (basicInformation store feed document feedDispatch) (connection model.Url (Some document) appRelay listed)
                                     supportedNips document
                                     limitations document
                                 | None ->
-                                    connection model.Url None appRelay
+                                    connection model.Url None appRelay listed
                                 subscriptions store document model dispatch
                                 match relayDocument with
                                 | Some (DocumentLoaded (_, json)) -> raw json

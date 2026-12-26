@@ -978,7 +978,9 @@ module Outbox =
 
     /// The relays an event should be published to: its author's write relays, and the read
     /// relays of every other author it tags, so it reaches their inbox. Authors whose relay
-    /// list is unknown add nothing.
+    /// list is unknown add nothing. A profile or a list (a replaceable kind: a follow list, a
+    /// mute list...) goes to its author's write relays only: its "p" tags are not addressed to
+    /// those authors, a follow list names hundreds, and a mute list must not reach the muted.
     let publishTargets (users: Map<byte[], UserMetadata>) (event: Event) : Uri list =
         let relaysOf select (author: AuthorId) =
             users
@@ -986,8 +988,10 @@ module Outbox =
             |> Option.map select
             |> Option.defaultValue []
         let taggedAuthors =
-            Tag.findAuthors event.Tags
-            |> List.filter (fun author -> not (AuthorId.equals author event.PubKey))
+            if Event.isReplaceable event then []
+            else
+                Tag.findAuthors event.Tags
+                |> List.filter (fun author -> not (AuthorId.equals author event.PubKey))
         relaysOf UserMetadata.writeRelays event.PubKey
         @ (taggedAuthors |> List.collect (relaysOf UserMetadata.readRelays))
         |> List.distinctBy RelayPool.relayKey

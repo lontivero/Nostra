@@ -16,7 +16,9 @@ open Styles
 
 /// An author's page, shown in place of the feed: their banner, picture, name, NIP-05 and about,
 /// whether they follow the current account, the accounts they follow that it follows too, their
-/// public key, their nprofile, their relay list and the events of their profile and lists.
+/// public key, their nprofile, their relay list and the events of their profile and lists, whose
+/// Info shows a list as it reads (ListPage.fs). Settings > Account shows the account's own page
+/// (`content`), with its secret key.
 module Author =
 
     /// One of the events the page lists: their profile and their lists (replaceable events,
@@ -74,7 +76,8 @@ module Author =
         | DetailsFound of AuthorId * Details
         /// Every relay answered, or some took too long
         | SearchEnded of AuthorId
-        | Subscribe
+        /// Follow them (true) or unfollow them: the account's follow list changes
+        | ChangeFollow of follow: bool
         /// Their feed is wanted: the notes of the accounts they follow
         | ViewFeed
         /// The notes they posted are wanted
@@ -84,7 +87,8 @@ module Author =
     type ExternalMsg =
         | NoOp
         | Close
-        | SubscribeTo of AuthorId
+        /// The account follows them (true) or no longer: App publishes its follow list
+        | FollowChanged of AuthorId * follow: bool
         /// Show their feed as if their account were added, without adding it
         | ShowFeedOf of AuthorId
         /// Show the notes they posted
@@ -115,7 +119,7 @@ module Author =
         | SearchEnded author when isShowing author model -> { model with Searching = false }, NoOp
         | DetailsFound _
         | SearchEnded _ -> model, NoOp
-        | Subscribe -> model, SubscribeTo model.Author
+        | ChangeFollow follow -> model, FollowChanged (model.Author, follow)
         | ViewFeed -> model, ShowFeedOf model.Author
         | ViewNotes -> model, ShowNotesOf model.Author
 
@@ -130,42 +134,9 @@ module Author =
     let private ring = 4.0
     let private overlap = 56.0
 
-    let private nameOf (profile: UserProfile option) =
-        profile
-        |> Option.bind (fun p -> p.DisplayName |> Option.orElse p.Name)
-        |> Option.filter (String.IsNullOrWhiteSpace >> not)
-
-    let private shortNpub (author: AuthorId) = (NostrService.formatAuthorId author)[..15] + "..."
-
-    /// A round picture, or the initial of the name on the author's color
-    let private avatar (size: float) (author: AuthorId) (profile: UserProfile option) : IView =
-        let hasPicture = profile |> Option.exists (fun p -> p.PictureData.IsSome || p.Picture.IsSome)
-        Border.create [
-            Border.width size
-            Border.height size
-            Border.cornerRadius (CornerRadius (size / 2.0))
-            Border.clipToBounds true
-            // Under the picture too, which shows it while the picture downloads, or if it fails
-            Border.background (Colors.avatarFromBytes (NostrService.authorIdToBytes author))
-            Border.child (
-                if hasPicture then
-                    // The image is made once: a picture that arrives later needs another one
-                    let source =
-                        profile
-                        |> Option.map (fun p -> $"{p.PictureData.IsSome}:{p.Picture}")
-                        |> Option.defaultValue ""
-                    Feed.profileImage profile size size Stretch.UniformToFill
-                    |> View.withKey $"picture:{size}:{source}"
-                    :> IView
-                else
-                    TextBlock.create (Attrs.avatarText @ [
-                        TextBlock.fontSize (size * 0.42)
-                        TextBlock.text (
-                            nameOf profile
-                            |> Option.map (fun name -> name[0..0].ToUpper())
-                            |> Option.defaultValue "?")
-                    ]))
-        ]
+    let private nameOf = EventLists.nameOf
+    let private shortNpub = EventLists.shortNpub
+    let private avatar = EventLists.avatar
 
     /// Two colors of the public key, for a banner that is missing or still loading
     let private keyColors (author: AuthorId) : IBrush =
@@ -217,8 +188,9 @@ module Author =
         ]
 
     /// The picture over the banner's lower edge, then the name, NIP-05, whether they follow the
-    /// current account, and the buttons to view their notes and their feed, and to subscribe to them
-    let private head (model: Model) (profile: UserProfile option) (isFollowed: bool) dispatch : IView =
+    /// current account, and the buttons to view their notes and their feed, and to follow them.
+    /// `followBlocked`: why the account's follow list cannot change now, if it cannot.
+    let private head (model: Model) (profile: UserProfile option) (isFollowed: bool) (followBlocked: string option) dispatch : IView =
         let details = model.Details
         let isYou = details |> Option.exists _.IsYou
         Grid.create [
@@ -291,11 +263,22 @@ module Author =
                                     ToolTip.tip "Their home feed, the notes of the accounts they follow, as if their account were added. Read only, and not added to your accounts."
                                 Button.onClick (fun _ -> dispatch ViewFeed)
                             ])
-                            Button.create (Attrs.primaryButton @ [
+                            // Whom the account follows: its follow list, published on its relays
+                            Button.create ((if isFollowed then Attrs.secondaryButton else Attrs.primaryButton) @ [
                                 Button.padding (Thickness(14.0, 6.0))
-                                Button.content (if isFollowed then "Already Following" else "Subscribe")
-                                Button.isEnabled (not isFollowed)
-                                Button.onClick (fun _ -> dispatch Subscribe)
+                                Button.content (if isFollowed then "Unfollow" else "Follow")
+                                match followBlocked with
+                                | Some reason ->
+                                    Button.isEnabled false
+                                    Builder.AttrBuilder<Button>.CreateProperty<bool>(ToolTip.ShowOnDisabledProperty, true, ValueNone)
+                                    ToolTip.tip reason
+                                | None ->
+                                    Button.isEnabled true
+                                    ToolTip.tip (
+                                        if isFollowed then "Take them out of your follow list: your feed no longer asks for their notes."
+                                        else "Add them to your follow list, which is published on your relays: your feed shows their notes.")
+                                // A handler is kept from the first render unless told: the button changes its meaning
+                                Button.onClick ((fun _ -> dispatch (ChangeFollow (not isFollowed))), SubPatchOptions.OnChangeOf isFollowed)
                             ])
                     ]
                 ]
@@ -346,6 +329,8 @@ module Author =
             match relays with
             | [] when model.Searching -> "Their relay list has not arrived yet: the relays are being asked for it."
             | [] -> "No relay list (NIP-65) was found for them."
+            | _ when model.Details |> Option.exists _.IsYou ->
+                "Your relay list (NIP-65): you publish to the relays you write to, and others reach you at the relays you read. Settings > Relays changes it. A click on one shows its page."
             | _ -> "Their relay list (NIP-65): they publish to the relays they write to, and others reach them at the relays they read. A click on one shows its page."
         Common.infoCard $"Relays ({relays.Length})" [] description [
             for url, usage in relays do
@@ -359,22 +344,31 @@ module Author =
                 ]
         ]
 
-    // Their profile and lists, each with its Info
+    // Their profile and lists, each with its Info: a page of the list as it reads for their
+    // follows, relays and media servers (ListPage.fs), whose own Info shows the event; Event Info
+    // for the others
     let private publishedEvents (model: Model) feedDispatch : IView =
         let events = model.Details |> Option.map _.Events |> Option.defaultValue []
         let description =
             match events with
             | [] when model.Searching -> "Their profile and lists have not arrived yet: the relays are being asked for them."
             | [] -> "None of their profile and lists was found."
-            | _ -> "Their profile and lists are events they signed, which a newer one of the same kind replaces (NIP-01). Info shows one: its ids, the relays it was seen on and its JSON."
+            | _ -> "Their profile and lists are events they signed, which a newer one of the same kind replaces (NIP-01). Info shows their follows, relays and media servers as a list, and the others as they were signed: their ids, the relays they were seen on and their JSON."
         Common.infoCard $"Events ({events.Length})" [] description [
             for event in events do
+                let isList = EventLists.isList event.Kind
                 DockPanel.create [
                     DockPanel.children [
                         Button.create [
                             Button.dock Dock.Right
                             Button.content "Info"
-                            Button.onClick (fun _ -> feedDispatch (Feed.InspectEvent event.Id))
+                            ToolTip.tip (
+                                if isList then "Show the list: its entries, then its own Info for the event as it was signed."
+                                else "Show the event as it was signed: its ids, the relays it was seen on and its JSON.")
+                            // A handler is kept from the first render unless told: the rows can change
+                            Button.onClick (
+                                (fun _ -> feedDispatch (if isList then Feed.ShowList event.Id else Feed.InspectEvent event.Id)),
+                                SubPatchOptions.OnChangeOf (EventId.toHex event.Id))
                         ]
                         TextBlock.create (Attrs.tinyText @ [
                             TextBlock.dock Dock.Right
@@ -402,17 +396,21 @@ module Author =
                 ]
         ]
 
-    let private publicKey (author: AuthorId) : IView =
+    let private publicKey (model: Model) : IView =
+        let author = model.Author
         let npub = Shareable.encodeNpub author
-        Common.infoCard "Public key" [] "Who they are. Share it so others can find and follow them." [
+        let description =
+            if model.Details |> Option.exists _.IsYou then "Who you are. Share it so others can find and follow you."
+            else "Who they are. Share it so others can find and follow them."
+        Common.infoCard "Public key" [] description [
             Common.withQrCode npub [
                 Common.copyableField "npub (bech32)" npub false
                 Common.copyableField "Hex" (AuthorId.toHex author) false
             ]
         ]
 
-    /// Their public key with relays to find them on (NIP-19 nprofile), as Settings shows the
-    /// account's. Its hex is the TLV data that the bech32 text encodes.
+    /// Their public key with relays to find them on (NIP-19 nprofile). Its hex is the TLV data
+    /// that the bech32 text encodes.
     let private profilePointer (model: Model) : IView =
         // The relays they write to, where their notes and profile are. Few keep the QR code readable.
         let relays =
@@ -423,11 +421,16 @@ module Author =
             |> List.truncate 3
         let nprofile = Shareable.encodeNprofile (model.Author, relays)
         let tlv = Bech32.decode nprofile |> Option.map (snd >> Utils.toHex) |> Option.defaultValue ""
+        let isYou = model.Details |> Option.exists _.IsYou
         let description =
             match relays with
+            | [] when isYou -> "Your public key with relays to find you on. Your relay list names no relay you write to, so it names none."
             | [] when model.Searching ->
                 "Their public key with relays to find them on. Their relay list has not arrived yet, so it names none for now."
             | [] -> "Their public key with relays to find them on. No relay list was found for them, so it names none."
+            | relays when isYou ->
+                let names = String.concat ", " relays
+                $"Your public key with relays to find you on, from the relays you write to: {names}."
             | relays ->
                 let names = String.concat ", " relays
                 $"Their public key with relays to find them on, from the relays they write to: {names}."
@@ -456,44 +459,55 @@ module Author =
             ]
         ]
 
-    /// The page. `followed` holds the accounts the current account follows, by public key bytes.
-    let view (store: DomainStore) (feed: Feed.Model) (followed: Set<byte[]>) (model: Model) feedDispatch dispatch : IView =
+    /// What the page shows, without its title and outside a ScrollViewer: Settings > Account shows
+    /// the account's own. `followed` holds the accounts the current account follows, by public key
+    /// bytes, and `followBlocked` says why its follow list cannot change now, if it cannot.
+    /// `keyCards` go after the public key and the nprofile, such as the account's secret key.
+    let content (store: DomainStore) (feed: Feed.Model) (followed: Set<byte[]>) (followBlocked: string option) (keyCards: IView list) (model: Model) feedDispatch dispatch : IView =
         let profile = Feed.profileOf store feed model.Author
         let isFollowed = followed.Contains (NostrService.authorIdToBytes model.Author)
+        StackPanel.create [
+            StackPanel.orientation Orientation.Vertical
+            StackPanel.children [
+                banner model.Author feed.Pictures.ProfilePictures (model.Details |> Option.bind _.Banner)
+                head model profile isFollowed followBlocked dispatch
+                match profile |> Option.bind _.About with
+                | Some about when not (String.IsNullOrWhiteSpace about) ->
+                    SelectableTextBlock.create [
+                        SelectableTextBlock.margin (Thickness(20.0, 12.0, 20.0, 0.0))
+                        SelectableTextBlock.textWrapping TextWrapping.Wrap
+                        SelectableTextBlock.text about
+                    ]
+                | _ -> ()
+                StackPanel.create [
+                    StackPanel.orientation Orientation.Vertical
+                    StackPanel.spacing 12.0
+                    StackPanel.margin (Spacing.top 18.0)
+                    StackPanel.children [
+                        follows store feed model dispatch
+                        publicKey model
+                        profilePointer model
+                        yield! keyCards
+                        relays store model feedDispatch
+                        publishedEvents model feedDispatch
+                    ]
+                ]
+            ]
+        ]
+
+    /// The page. `followed` holds the accounts the current account follows, by public key bytes, and
+    /// `followBlocked` says why its follow list cannot change now, if it cannot.
+    let view (store: DomainStore) (feed: Feed.Model) (followed: Set<byte[]>) (followBlocked: string option) (model: Model) feedDispatch dispatch : IView =
         DockPanel.create [
             DockPanel.children [
                 header dispatch
                 ScrollViewer.create [
                     ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Auto
                     ScrollViewer.content (
-                        StackPanel.create [
-                            StackPanel.orientation Orientation.Vertical
+                        Border.create [
                             // Room for the scroll bar
-                            StackPanel.margin (Thickness(0.0, 0.0, 16.0, 12.0))
-                            StackPanel.children [
-                                banner model.Author feed.Pictures.ProfilePictures (model.Details |> Option.bind _.Banner)
-                                head model profile isFollowed dispatch
-                                match profile |> Option.bind _.About with
-                                | Some about when not (String.IsNullOrWhiteSpace about) ->
-                                    SelectableTextBlock.create [
-                                        SelectableTextBlock.margin (Thickness(20.0, 12.0, 20.0, 0.0))
-                                        SelectableTextBlock.textWrapping TextWrapping.Wrap
-                                        SelectableTextBlock.text about
-                                    ]
-                                | _ -> ()
-                                StackPanel.create [
-                                    StackPanel.orientation Orientation.Vertical
-                                    StackPanel.spacing 12.0
-                                    StackPanel.margin (Spacing.top 18.0)
-                                    StackPanel.children [
-                                        follows store feed model dispatch
-                                        publicKey model.Author
-                                        profilePointer model
-                                        relays store model feedDispatch
-                                        publishedEvents model feedDispatch
-                                    ]
-                                ]
-                            ]
+                            Border.margin (Thickness(0.0, 0.0, 16.0, 12.0))
+                            Border.child (content store feed followed followBlocked [] model feedDispatch dispatch)
                         ]
                     )
                 ]

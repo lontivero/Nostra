@@ -8,7 +8,7 @@ records instead of classes, pipelines, Option/Result, companion modules next to 
 
 | Project | What it is | Depends on |
 |---|---|---|
-| `Nostra` | Protocol: keys, events, tags, filters, NIP-19 (`Shareable`, naddr included), NIP-13 proof of work (`Event.proofOfWork`, mined with `Event.withProofOfWork`), NIP-11 relay information (`RelayInformation`), note content (`Content`, `Markdown`), relay client, Blossom media servers (`Blossom`, see below) | none |
+| `Nostra` | Protocol: keys, events, tags, filters, NIP-19 (`Shareable`, naddr included), NIP-13 proof of work (`Event.proofOfWork`, mined with `Event.withProofOfWork`), NIP-11 relay information (`RelayInformation`), NIP-02 follow lists (`FollowList`: who a list follows, and following or unfollowing an author while keeping its other tags), NIP-65 relay lists (`RelayList`: its relays and their use, changing one while keeping the other tags, and `parseUrl` for what a user types), note content (`Content`, `Markdown`), relay client, Blossom media servers (`Blossom`, see below) | none |
 | `Nostra.Ndk` | Relay pool, accounts, subscriptions, dedup, event store. One file: `Library.fs` | Nostra |
 | `Nostra.Desktop` | Avalonia + FuncUI Elmish client | Nostra, Nostra.Ndk |
 | `Nostra.Relay` | sqlite relay | Nostra |
@@ -122,7 +122,9 @@ The file is split into modules, in this order:
   one file per author, with the URL it came from in a `.url` file beside it. A profile whose
   picture URL differs from the saved one gets its new picture, which replaces the old file. A
   profile picture is never removed. Files saved before URLs were recorded have none and count as
-  not current), `RelayPool`, `SpamFilter` (see below), `State`, `Outbox`.
+  not current), `RelayPool`, `SpamFilter` (see below), `State`, `Outbox` (`publishTargets`: the
+  author's write relays, and the read relays of the authors an event tags, except for a profile or
+  a list, a replaceable kind: a follow list names hundreds, and a mute list must not reach the muted).
 - `Msg` and `Effect`: the commands and the side effects.
 - `Update.update`: a pure function from `Msg` and `LibraryState` to the new state and a list of `Effect`s.
 - `EffectExecutor`: runs the effects.
@@ -205,7 +207,7 @@ wiring in `MainWindow`. Folders, in compile order:
 
 - `Domain/`: `Profile`, `Note`, cached variants, view models.
 - `Infrastructure/Types.fs`: `Account` (with `Account.parseKey` for nsec, npub or hex public key),
-  `FeedEvent` (with `Media`, what its "imeta" tags say of the files it links to: `Content.mediaOf`), `AppPage`, `NoteSource` (what a list of notes shows), the relay and stats types, and what others did with a note:
+  `FeedEvent` (with `Media`, what its "imeta" tags say of the files it links to: `Content.mediaOf`), `AppPage`, `NoteSource` (what a list of notes shows), the relay and stats types, `AccountList` (what Settings' lists of the account share: their search `Status`, `publicationTime`, `isNewer`), and what others did with a note:
   `Reaction`, `Zap`, `NoteRepost`, collected per note in `NoteInteractions`; and what the account is
   told of: `Notification` (its `NotificationAction`), and when it last looked (`NotificationsSeen`).
 - `Infrastructure/AccountStore.fs`: the accounts file (`~/.local/share/nostra/accounts.json` on
@@ -269,13 +271,14 @@ wiring in `MainWindow`. Folders, in compile order:
   title (`Common.backButton`, `Common.headerWithBack`) that sends `GoBack`, to Home when the history
   is empty. Home, the feed, has none: its pages have their own.
   `Home` contains `Feed`, the compose box, the thread (`Thread.fs`), an author's page (`Author.fs`) and
-  lists of notes (`NoteList.fs`: an author's, or a hashtag's), a relay's page (`RelayPage.fs`), the image viewer (`ImageViewer.fs`)
+  lists of notes (`NoteList.fs`: an author's, or a hashtag's), a relay's page (`RelayPage.fs`), a list's page (`ListPage.fs`), the image viewer (`ImageViewer.fs`)
   and the video player (`VideoPlayer.fs`).
   - `Common.fs` has the shared pieces: `copyButton` (copies to the clipboard, then shows a check
     mark for 1.5 s), `copyableBox` (a read-only text box that can be masked, with a copy button
     beside its first line), `copyableField` (a label over a `copyableBox`), `qrCode` (QRCoder's PNG,
     made when the image is created), and for pages of details `infoCard` (a card with a title,
-    actions and a description), `sideBySide` and `withQrCode` (a QR code beside fields).
+    actions and a description), `sideBySide`, `withQrCode` (a QR code beside fields) and
+    `besideFields` (another picture there, such as the hidden secret key's placeholder).
     `opensOnClick` makes a control act on a left click and marks the press handled: every
     profile picture opens its author's page with it (`Feed.ViewAuthor`), except the account switcher's.
     `ageText` is a TextBlock's text saying how old a note is (`age`: now, 1m, 17h, 2d, 3w, 9mo, 1y),
@@ -285,14 +288,32 @@ wiring in `MainWindow`. Folders, in compile order:
     loads or when it has none. `relayIcon` passes it a relay's NIP-11 icon; a media server's row
     passes its favicon. `relayRow` draws a relay as its icon, name and address, which opens
     its page on a click, with extra controls on its right. Every list of relays uses it.
+  - `EventLists.fs` draws the lists an author publishes as events (`isList`: follow lists, relay
+    lists, lists of media servers) the same wherever they show: Settings and a list's own page
+    (`ListPage.fs`, see Lists' pages). A follow list's rows (`followRows`, `followRowsView`, a
+    `VirtualList`, with `followFilter`), a relay list's (`relayRow`: status dot where the app keeps
+    the relay connected, then Read and Write, lit or not) and a list of media servers'
+    (`serverRow`: Default on the first). Each takes its buttons (Unfollow, Read/Write toggles, ✕,
+    Make default) only where the list can change; elsewhere it shows the same row without them. A
+    follow row of someone else's list says "You follow" when the account shown follows them too.
+    `infoButton` is the Info of every list, and `settingsHeader` the title row of Settings' lists.
+    `avatar` is the round profile picture. A follow row leaves `rowRoom` on its right for the
+    scroll bar; its list's ScrollViewer reaches that far past the controls above it, so the rows
+    end where they do.
   - A note card's header has its author and its age. Its proof of work shows on its Event Info page
     (see Event Info). Reply, Repost and Quote are icons, drawn as paths.
   - A repost (kind 6) has the repost icon, in green, under the reposter's picture, and "reposted"
     after their name. The note it reposts is drawn as a quote.
-  - Settings > Account shows the current account's npub, nprofile (with up to 3 relays of its
-    relay list) and nsec, each in bech32 and hex with a QR code. The hex of the nprofile is its TLV
-    data. The nsec is masked until "Show" (`ShowSecretKey`, reset on tab or account change); a
-    read-only account gets a box to enter its nsec instead.
+  - Settings > Account is the account's own author page (`Author.content`, see Author page): its
+    banner, name, follows, public key, nprofile, relays and events, with a "Secret key" card after
+    the nprofile, its nsec in bech32 and hex with a QR code. The nsec is masked until "Show"
+    (`ShowSecretKey`, reset on tab or account change); a read-only account gets a box to enter its
+    nsec instead. `Settings.Model.Profile` is its `Author.Model`, set by `showAccount`; App reads its
+    details again at each relay snapshot while the tab is shown, and as it opens
+    (`accountPageDetails`), and ends its search with the account's lists (`accountListsSearched`).
+    What it opens goes to Home (`Settings.Open`, `Settings.Inspect`, `Settings.ShowList`): the
+    account's notes for "Notes" (`Feed.ViewNotes`), and for an Info of its Events a list's page or
+    Event Info, as on an author's page.
   - A note's content is read by `Markdown.parse` (headings, quotes, code, rules, nested list items,
     bold, italic, code, links and HTML entities), and the text in it by `Content.parseContent`
     (mentions, hashtags, links, images, videos, quoted notes). Plain text reads the same. `Feed` caches both
@@ -368,14 +389,14 @@ button (`Feed.InspectEvent`, see Event Info).
 
 **Pages over the feed.** Nothing floats over the feed: what a note's menu opens is a page in its
 place. `Home.Model.Pages` is a stack, the page on top first: `ThreadPage`, `AuthorPage`,
-`NotesPage` (an author's notes or a hashtag's), `ImagePage` (a picture of a note), `VideoPage` (a video of a note), `RelayPage` (a relay's page) and `InfoPage` (a note's info;
+`NotesPage` (an author's notes or a hashtag's), `ImagePage` (a picture of a note), `VideoPage` (a video of a note), `RelayPage` (a relay's page), `ListPage` (a list an author published) and `InfoPage` (a note's info;
 the note is `Feed.EventInfo`, so there is one at most). Each covers the ones opened before it,
 which stay hidden where they were, and Back takes it away. A thread can open over an author's notes and an author's page over that thread.
 - App keeps one subscription for the topmost thread (`Home.thread`) and one for the topmost author
   page (`Home.author`). Home works out what changed after each update (`watchChanges`) and sends
   `WatchThread`/`UnwatchThread`, `WatchAuthor`/`UnwatchAuthor` and `LoadNotes`/`UnwatchNotes`.
   The pages themselves only say `Close`.
-- `ThreadMsg`, `AuthorMsg`, `NotesMsg`, `ImageMsg`, `VideoMsg` and `RelayMsg` go to the topmost page of their kind (`changeTopmost`).
+- `ThreadMsg`, `AuthorMsg`, `NotesMsg`, `ImageMsg`, `VideoMsg`, `RelayMsg` and `ListMsg` go to the topmost page of their kind (`changeTopmost`).
 - Another page opens one of Home's (a notification's thread, what Search found, a relay of
   Settings) with App's `openInHome`: `Home.OpenFrom (page, feedMsg)` opens it over Home's pages
   and sends `ShowHome` when it opened something (a repost from Notifications opens nothing).
@@ -387,10 +408,11 @@ which stay hidden where they were, and Back takes it away. A thread can open ove
 - Hidden pages are drawn too, after the feed and in the order they were opened: FuncUI matches
   children by position, so this keeps their controls, and their scroll positions, when one closes.
 
-**Event Info.** "Info" in a note's menu sets `Feed.Model.EventInfo`, and Home shows
-`Feed.eventInfoView`. It draws a note (the kinds a note card draws: notes, reposts, comments,
+**Event Info** (`EventInfo.fs`). "Info" in a note's menu sets `Feed.Model.EventInfo`, and Home shows
+`EventInfo.view`. It draws a note (the kinds a note card draws: notes, reposts, comments,
 highlights) with `Feed.noteCard` (kind and date in place of its buttons), and another event with a
-card of what it says (`contentsCard`), then cards in the style of Settings > Account
+card of what it says (`contentsCard`), except a list (`EventLists.isList`): the page it was opened
+from, Settings or the list's own page, shows it as it reads. Then cards in the style of an author's page
 (`Common.infoCard`): its ids with the nevent's QR code (and its note id for a note), its proof of work
 in bits when it has a NIP-13 "nonce" tag (`FeedEvent.ProofOfWork`), and the app it was
 published with when its NIP-89 "client" tag says (`clientOf`: the name, also after the date under a
@@ -409,11 +431,16 @@ and `leaveAccount` close it sooner.
   happens for an event Ndk does not hold. Ndk holds every event a relay sent that the spam filter
   accepted, whatever its kind. The thread's zaps, reposts and reactions and the author page's Events
   card use it.
-- `contentsCard` says, by kind: a profile's fields; how many accounts a follow list names; a relay
-  list's relays (`relayRow`, with read/write); a media server list's servers; a reaction and the note
-  it is for; a zap's amount, who paid, its comment and its note; what a deletion deletes. Other kinds
-  say only that the app does not show them. `Feed.kindName` names kinds in words. The `Event` is read
-  again from the `FeedEvent`'s JSON, once (`signedEvent`, a `ConditionalWeakTable` by the JSON string).
+- From another page (Settings), App's `inspectInHome` (`showInHome` with `Feed.ViewEventInfo`)
+  finds the event and opens Event Info with `openInHome`, so Back goes back to that page. Every
+  list is an event and has an Info that opens it here: Settings' lists (`InspectList`: App shows
+  the newest of that kind Ndk holds of the account, published from here or sent by a relay) and a
+  list's own page.
+- `contentsCard` says, by kind: a profile's fields; a reaction and the note it is for; a zap's
+  amount, who paid, its comment and its note; what a deletion deletes. Other kinds say only that
+  the app does not show them. `Feed.kindName` names kinds in words. The `Event` is read again from
+  the `FeedEvent`'s JSON, once (`signedEvent`, a `ConditionalWeakTable` by the JSON string), which
+  `ListPage` uses too.
 - A note loaded from the store has no relays: the feed asks only for notes newer than the newest
   stored (`since`), so no relay sends it again unless something asks for it by id.
 
@@ -425,14 +452,19 @@ author in the one on top, or go back to their page when it is just under the pag
 their notes). It shows the banner, the picture over its lower edge, name, NIP-05, about, whether they
 follow the current account, the pictures of the accounts they follow that it follows too (a click
 opens that account's page; Back goes back through `History`), their public key, their nprofile
-(with up to 3 of the relays they write to, as Settings shows the account's) and their relay list.
-At the bottom, "Events": their profile and lists (replaceable events: kinds 0, 3 and 10000-19999),
-the latest Ndk holds of each kind (`Author.PublishedEvent`), each with an Info button.
+(with up to 3 of the relays they write to) and their relay list. At the bottom, "Events": their
+profile and lists (replaceable events: kinds 0, 3 and 10000-19999), the latest Ndk holds of each
+kind (`Author.PublishedEvent`), each with an Info: a follow list, relay list or list of media
+servers (`EventLists.isList`) opens its own page (`Feed.ShowList`, see Lists' pages), the others
+Event Info (`Feed.InspectEvent`).
+- `Author.content` is the page without its title or ScrollViewer, with cards to put after the
+  nprofile: Settings > Account shows the account's own with its secret key. The cards say "you"
+  there (`Details.IsYou`).
 - Buttons: "Notes" opens the page of the notes they posted (see below), on the account's own page
   too. "Feed" visits their account (see Multiple accounts): it shows their home feed without adding
   them. It is disabled once the search ends without a follow list (`Author.followsNobody`): that
-  feed would be empty. "Subscribe" is the old dialog's: it adds them to `Home.FollowedAuthors`,
-  publishing nothing.
+  feed would be empty. "Follow" or "Unfollow" changes the account's follow list (see Follows), and
+  is disabled, with the reason (`Follows.whyNotEditable`), while it cannot change.
 - The profile comes from the feed's caches (`Feed.profileOf`). The rest (`Author.Details`) is read
   from Ndk's `tryUser` by `App.authorDetails`: the banner of the latest profile, the relay list and
   the follow list, compared with `currentAccount` and `Home.FollowedAuthors`, and the events of the
@@ -444,6 +476,24 @@ the latest Ndk holds of each kind (`Author.PublishedEvent`), each with an Info b
   `Searching` ends at all-EOSE or after 10 s. `AuthorClosed` and `leaveAccount` close it. Missing
   profiles of shared follows are asked for with `Home.RequestProfile`.
 - `Nostra.Profile.banner` reads the profile's "banner"; the decoder used to drop it.
+
+**Lists' pages** (`ListPage.fs`). A list an author published, shown as it reads, on a page of its
+own (`ListPage`): the accounts a follow list follows (newest first, with a filter, the ones the
+account shown follows too marked "You follow"; a click opens their page), the relays of a relay
+list with their use (a click opens the relay's page) or the servers of a list of media servers.
+Its rows are Settings' (`EventLists`) without their buttons. Its title row has Back, the kind of
+list and an Info that opens Event Info for the event (`Feed.ViewEventInfo`), and under it whose
+list it is (a click opens their page) and when they published it.
+- Info on a list in an author page's Events sends `Feed.ShowList` (an event id), which goes up to
+  App as Home's `ShowList`; App finds the event (`NdkClient.tryEvent`) and sends `Feed.ViewList`,
+  which makes Home put the page on top (`Feed.OpenList`). From Settings > Account it goes through
+  `Settings.ShowList` and App's `showInHome`, so Back goes back to Settings.
+- The page shows the event it was opened with: a newer version that arrives later does not replace
+  it. `followsOf`, `relaysOf` and `serversOf` read the event (a follow list once: reading keys is
+  slow). Opening it asks for the profiles of the newest `ListPage.profilesWanted` (200) follows
+  (`Feed.ProfilesWanted`): the others show their npub. Home asks a relay list's relays for their
+  documents (`relaysShown`).
+- Settings' lists are not opened here: Settings shows them, and their Info opens Event Info.
 
 **Lists of notes** (`NoteList.fs`). A `NotesPage` lists kind 1 notes, newest first, drawn with the
 feed's cards (`Feed.feedRowView`): an author's notes, replies included ("Notes" on their page),
@@ -553,7 +603,8 @@ They are saved in settings.json (`SettingsStore`).
 
 **Proof of work** (Settings > Content, "Publishing"). Each account has a number of bits (0 to
 `ProofOfWork.maxBits`, 32) of NIP-13 proof of work for the events it publishes: notes, replies,
-reposts and its list of media servers. The authorizations sent to media servers (kind 24242) get none.
+reposts and its lists of media servers, follows and relays. The authorizations sent to media servers (kind
+24242) get none.
 - App keeps them by account (`Model.ProofOfWork`, `ProofOfWork.ofAccount`), saved in settings.json.
   `showAccount` copies the account's into `Settings.Model.ProofOfWork`, which the card shows;
   `ProofOfWorkChanged` comes back through the `SettingsMsg` branch of update, which saves the file.
@@ -579,7 +630,7 @@ needs no login, as each upload is signed (see Blossom).
   which keeps the newest version only: relays may send older ones.
 - `ListStatus`: `Searching` until a list arrives, every relay answered the account-metadata
   subscription (`AccountMetadataEnded`, at all-EOSE, by `NdkClient.subscriptionOwner`) or 10 s went
-  by (`MediaServersSearchEnded`); then `Known`. The list cannot change while `Searching`: the list
+  by (`AccountListsSearchEnded`); then `Known`. The list cannot change while `Searching`: the list
   published would replace the account's own, still on its way.
 - Each change (Add, "Make default" puts a server first, ✕) is published at once (`ListChanged`,
   then Settings' `MediaServersChanged`). The page dates the change (`publicationTime`: whole
@@ -588,6 +639,8 @@ needs no login, as each upload is signed (see Blossom).
   enabled relays too, connected or not: Ndk keeps it, and sends it when they connect. What the relays
   did with it shows under the list (`DeliveryChanged`, from the deliveries of `mediaServersWhat`).
 - Without the account's secret key, the list is shown and its buttons hidden.
+- Its rows are `EventLists.serverRow`s, as a list's own page draws a list of media servers.
+  "Info" beside the title shows the list's event in Event Info (see Event Info).
 - **Pasting in the compose box.** Its `PastingFromClipboard` is handled by `ClipboardMedia.paste`:
   the box itself pastes nothing but text. `tryRead` takes the first picture or video among the files
   copied (a file manager also copies their paths as text), else text when there is some (pasted
@@ -609,14 +662,80 @@ needs no login, as each upload is signed (see Blossom).
   with its reason, until dismissed. "Send" waits for the uploads. A note or reply gives each
   uploaded file its text links to an `imeta` tag (`Publication`'s `media`, kept by `RestoreDraft`).
 
+**Follows** (Settings > Follows, `Follows.fs`). The accounts the account follows: its follow list
+(NIP-02, kind 3) on its relays, which makes the home feed and which other clients go by. Each row
+has the author's picture, name and NIP-05 address (their npub without one), and their petname;
+a click opens their page (`OpenAuthor`, through App's `openInHome`). The newest follows come first.
+A filter finds authors by name, address, petname or key (the list is a `VirtualList`: it can
+name thousands). The rows are `EventLists`', as a list's own page draws a follow list, with
+Unfollow. "Info", beside "Broadcast", shows the list's event in Event Info.
+- `Follows.Model` keeps the list's tags and content as published. A change adds or removes "p"
+  tags (`Nostra.FollowList`) and keeps the rest: the relays and petnames of the others, tags of other
+  kinds and the content (where old clients put their relays). The account's list comes as
+  `ListReceived` (the event, from `NostrListReceived`: Ndk's stored one at `showAccount`,
+  then the relays'), which keeps the newest version only.
+- `Searching` until every relay answered the account-metadata subscription or 10 s went by, as for
+  the media servers (`AccountMetadataEnded`, `AccountListsSearchEnded`). The stored list shows
+  meanwhile, but cannot change: a newer one published by another client may still be on its way,
+  and the list published would replace it, losing what was followed there. Unlike the media
+  servers, a stored list does not end the search.
+- Changes: the box takes an npub, an nprofile (its first relay goes in the tag) or a hex key (an
+  nsec is refused and cleared); Unfollow on each row, then "Follow again" for the author just
+  unfollowed, which puts back their tags as they were; Follow and Unfollow on an author's page
+  (`Home.ChangeFollow`; a new follow names one of their write relays). Following the author just
+  unfollowed, from anywhere, puts back their old tags too.
+- Each change is published at once (`ListChanged`, Settings' `FollowListChanged`, the publication
+  `ReplaceableList` of kind 3), dated as the media servers' list is (`AccountList.publicationTime`), with the account's proof
+  of work, to the app's enabled relays and the account's write relays. Ndk does not pass on what
+  is published from here, so App also sends `NostrContactsReceived` with the new list: the feed
+  subscribes again, and `Home.FollowedAuthors` (`SetFollowed`, what author pages show) follows it.
+  Notes already in the feed stay.
+- "Broadcast" sends the list as published, signed already (Ndk's newest kind 3 of the account),
+  to the app's enabled relays and every relay of the account's relay list: relays that lost it or
+  never had it get it. It needs no secret key. What the relays did with the list shows under the
+  box (`DeliveryChanged`, from the deliveries of `followListWhat`).
+- Without the secret key, the list is shown and can be broadcast; its buttons are hidden.
+
+**Relays** (Settings > Relays). Two lists, the account's and the app's:
+- "Your relays" (`AccountRelays.fs`): the account's relay list (NIP-65, kind 10002) on its relays.
+  Other clients go by it: they read what it posts from its Write relays and send what mentions it
+  to its Read relays. Ndk keeps them connected for the account (the `AccountRelay` reason) and
+  sends the account's subscriptions there too. Each row (`EventLists.relayRow`, as a list's own
+  page draws a relay list) has a status dot (the last relay snapshot's,
+  `NdkClient.statusIn`), `Common.relayRow`, Read and Write toggles (a relay's only use cannot be
+  turned off: it is removed instead) and ✕. Under the box, advice when no relay is Write or Read,
+  or more than 4 are (NIP-65 advises 2 to 4). "Info", beside "Broadcast", shows the list's event.
+- "Shared relays" (`Relays.fs`, `Relays.sharedRelays`): fixed in code, the same for every account.
+  The app reads from them and publishes to them besides each account's relays. They can be turned
+  off, not added or removed: another relay goes in the account's list.
+- `AccountRelays.Model` works as `Follows.Model` does: the tags and content as published, a change
+  (`Nostra.RelayList`) changes the "r" tags and keeps the rest (and a relay's address as written),
+  `ListReceived` (from `NostrListReceived`) keeps the newest version, and the list cannot change
+  while `Searching` (App's `accountListsSearched` ends the three lists' searches).
+- Changes: the box takes a host (wss:// is added) or a ws or wss address (`RelayList.parseUrl`);
+  another scheme and a relay already listed are refused. Read and Write; ✕, then "Add again", which
+  puts back its tag; "Add to your relays" and "Remove from your relays" on a relay's page
+  (`Home.ChangeAccountRelay`), disabled with the reason while the list cannot change
+  (`Home.AccountLists`, which also carries the follow list's).
+- Each change is published at once (`ListChanged`, Settings' `RelayListChanged`, a `ReplaceableList`
+  of kind 10002), with the account's proof of work, to the enabled shared relays and the relays of
+  the list before and after the change: a relay taken out hears of it too. App also sends
+  `NostrRelayListReceived` with the new list (the account's `Relays`, its nprofile). Ndk records the
+  list it publishes, and its `reconcile` connects the relays added and closes the ones taken out
+  that nothing else needs.
+- "Broadcast" sends Ndk's newest kind 10002 of the account, signed already, to the enabled shared
+  relays and the relays it names. It needs no secret key. Deliveries show under the box
+  (`relayListWhat`).
+- Without the secret key, each relay's use is shown as text and the list can be broadcast.
+
 **Relays' pages** (`RelayPage.fs`). A click on a relay, wherever relays are listed (Settings >
 Relays, its Info button too, an author's relay list, a thread's Relays tab, a note's Info page),
 sends `Feed.ViewRelay`, and Home puts a `RelayPage` on top (Settings' `OpenRelay` first goes to Home).
 It shows what the relay's information document (NIP-11) says: its icon, name, description and
 badges (paid, login required, restricted writes), with a "Feed" button for the notes it has (see
-Lists of notes); its name, owner (their picture and name, which
+Lists of notes) and "Add to your relays" or "Remove from your relays" (see Relays); its name, owner (their picture and name, which
 open their page), contact, software and version; its address, web page and payments page, and how the
-app gets on with it when it is one of the app's relays; its NIPs (each opens
+app gets on with it when it is one of the shared relays, and its use when it is in the account's relay list; its NIPs (each opens
 its text on GitHub); its limitations, fees and policies; and the document's JSON.
 - A value that is a link opens in the browser, and an email address (as written, or a "mailto:"
   link, as relays give their contact) opens the mail client with it (`mailto:`, through the shell).
@@ -704,7 +823,8 @@ to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App 
 1. Ndk calls back on its own thread.
 2. `App.initializeNostrClient` turns the event (with its subscription id and owner) into an App
    `Msg` with `classifyEvent`: `NostrEventReceived (owner, note)`, `NostrProfileReceived`,
-   `NostrContactsReceived` or `NostrRelayListReceived`. Reposts, reactions, zaps and the notes of a
+   `NostrContactsReceived` and `NostrRelayListReceived` (each with `NostrListReceived`, the whole
+   event, for Settings > Follows and Relays). Reposts, reactions, zaps and the notes of a
    thread subscription go straight to the feed's messages. Before that, an event that tells the
    account something also becomes `NotificationReceived` (see Notifications). A profile, follow list
    or relay list older than the one Ndk keeps for its author is dropped (`NdkClient.isNewestOf`):
@@ -761,6 +881,9 @@ to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App 
   `Background` priority, after the messages waiting on the UI thread (`Default`) and input. Work
   posted at a higher priority right after a message runs before the view shows it: a control the
   message creates does not exist yet.
+- FuncUI keeps a control's event handler from the render that created it: a later render with
+  another handler does not replace it. A handler whose meaning changes (a Follow that becomes
+  Unfollow, a row's ✕ when the rows shift) needs `SubPatchOptions.OnChangeOf` with what it acts on.
 - FuncUI only runs a control's init when the control is created. Use `View.withKey` to force a new
   control, for example for an avatar whose URL changes.
 - A FuncUI `Component` keeps the render function it was created with, so values it closes over

@@ -24,7 +24,7 @@ module Utils =
 
     let (|Base64|_|) (len: int) (str: string) =
         let ishexa c =
-            (c >= 'a' && c <= 'f') || (c >= '0' && c <= 'f')
+            (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 
         match str with
         | s when s.Length = len && s.ToCharArray() |> Array.forall ishexa ->

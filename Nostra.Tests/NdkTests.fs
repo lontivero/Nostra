@@ -1089,6 +1089,21 @@ type ``Outbox publish targets``() =
         |> should equal ["wss://a-both.com/"; "wss://a-write.com/"; "wss://t-both.com/"; "wss://t-read.com/"]
 
     [<Fact>]
+    let ``A follow list goes to its author's write relays only`` () =
+        let authorSecret = SecretKey.createNewRandom ()
+        let author = SecretKey.getPubKey authorSecret
+        let followed = SecretKey.getPubKey (SecretKey.createNewRandom ())
+        let users =
+            Map.ofList [
+                AuthorId.toBytes author, relayList ["wss://a-both.com", ReadWrite; "wss://a-read.com", ReadOnly]
+                AuthorId.toBytes followed, relayList ["wss://f-both.com", ReadWrite; "wss://f-read.com", ReadOnly] ]
+        let event = Event.createContactsEvent [ followed ] |> Event.sign authorSecret
+
+        Outbox.publishTargets users event
+        |> List.map string
+        |> should equal ["wss://a-both.com/"]
+
+    [<Fact>]
     let ``Authors without a known relay list add no relays`` () =
         let tagged = SecretKey.getPubKey (SecretKey.createNewRandom ())
         let event = Event.create Kind.Text [Tag.authorTag tagged] "hi" |> Event.sign (SecretKey.createNewRandom ())

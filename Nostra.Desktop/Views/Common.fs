@@ -377,15 +377,18 @@ module Common =
             ]
         ]
 
-    /// The QR code of a value beside the fields that show it, as Settings shows a key
-    let withQrCode (value: string) (fields: IView list) : IView =
+    /// How wide the QR code beside fields is
+    let qrCodeSize = 150.0
+
+    /// A picture beside fields, as a QR code beside the fields that show its value
+    let besideFields (picture: IView) (fields: IView list) : IView =
         Grid.create [
             Grid.columnDefinitions "Auto,*"
             Grid.children [
                 Border.create [
                     Grid.column 0
                     Border.verticalAlignment VerticalAlignment.Top
-                    Border.child (qrCode value 150.0)
+                    Border.child picture
                 ]
                 StackPanel.create [
                     Grid.column 1
@@ -396,3 +399,7 @@ module Common =
                 ]
             ]
         ]
+
+    /// The QR code of a value beside the fields that show it, as a key is shown
+    let withQrCode (value: string) (fields: IView list) : IView =
+        besideFields (qrCode value qrCodeSize) fields

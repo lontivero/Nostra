@@ -63,19 +63,19 @@ Sessions are rebuilt on each switch, so switching back loses the scroll position
 dropped rather than kept for its account. Keeping one session per public key would keep them, and
 would let accounts not shown keep their notifications. That needs the `App.Model` split below.
 
-### 3. Follow state is kept in four places
+### 3. Follow state is kept in several places
 
-`Account.Following`, `DomainStore.Contacts`, `Home.FollowedAuthors` and `Feed.FollowedAuthors`.
-A switch now clears the Home and Feed sets and reloads them from the new account's contacts, so
-follows no longer mix between accounts. But a follow made with the Follow button only changes the
-local sets (see 6), so it is lost on a switch, as on a restart. There should be one source per
-account, with the others computed from it.
+`Account.Following`, `DomainStore.Contacts`, `Home.FollowedAuthors` and Settings' `Follows` (the
+account's follow list as published, which every change goes through). All are set from the
+account's list (`NostrContactsReceived`), from Ndk's store, its relays or a change made here, so
+they agree; one source per account, with the others computed from it, would still be simpler.
 
-### 4. Relays
+### 4. Relays (done)
 
-`Settings.Relays` is one global list seeded with defaults. Each account's relay list (NIP-65) is
-used by Ndk for that account's subscriptions, but the list in Settings is shared. To decide:
-whether each account has its own configured relays.
+Resolved: Settings > Relays has two lists. "Your relays" is the account's relay list (NIP-65),
+which each account has its own of: it can be changed (add, remove, Read and Write) and broadcast as
+the follow list can, and a relay's page adds it to the list or takes it out. "Shared relays" is the
+app's fixed list, the same for every account, which can only be turned off.
 
 ### 5. Events seen first by another account
 
@@ -85,10 +85,11 @@ it is shown (`NostrContactsReceived` reads them), not from its own subscription.
 arrives through the old account's closing subscriptions right after a switch is dropped by the
 app and not passed on again by Ndk, so it shows up only when the account is shown next.
 
-### 6. Follows aren't published
+### 6. Follows aren't published (done)
 
-Follow and unfollow only change local state; no contact list (kind 3) is sent to relays. Changes
-are lost on restart or switch, so per-account follow state has nothing saved behind it.
+Resolved: Settings > Follows and an author's Follow/Unfollow change the account's follow list
+(kind 3), published at once, and Broadcast sends it again. Changes wait until the relays answered
+for the account's list, so a stored list cannot replace a newer one published elsewhere.
 
 ### 7. Ndk assumes one user (done)
 
@@ -106,5 +107,5 @@ list changes. `FetchContactProfiles` takes the account and uses that account's c
 Suggested order:
 
 1. Removing accounts and generating keys; encrypting saved secret keys (NIP-49) when wanted.
-2. One source for follow state, and publishing follows (3 and 6).
+2. One source for follow state (3).
 3. Keeping sessions, if switching back should keep the feed as it was.

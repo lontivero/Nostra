@@ -34,6 +34,9 @@
         <Compile Include="Views\Connection.fs" />
         <Compile Include="Views\VirtualList.fs" />
         <Compile Include="Views\Feed.fs" />
+        <Compile Include="Views\EventLists.fs" />
+        <Compile Include="Views\EventInfo.fs" />
+        <Compile Include="Views\ListPage.fs" />
         <Compile Include="Views\Thread.fs" />
         <Compile Include="Views\Author.fs" />
         <Compile Include="Views\RelayPage.fs" />
@@ -42,7 +45,9 @@
         <Compile Include="Views\VideoPlayer.fs" />
         <Compile Include="Views\Navigation.fs" />
         <Compile Include="Views\Relays.fs" />
+        <Compile Include="Views\AccountRelays.fs" />
         <Compile Include="Views\MediaServers.fs" />
+        <Compile Include="Views\Follows.fs" />
         <Compile Include="Views\Settings.fs" />
         <Compile Include="Views\Notifications.fs" />
         <Compile Include="Views\Bookmarks.fs" />

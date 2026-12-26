@@ -12,6 +12,7 @@
         <Compile Include="Profile.fs" />
         <Compile Include="Tag.fs" />
         <Compile Include="Event.fs" />
+        <Compile Include="FollowList.fs" />
         <Compile Include="Git.fs" />
         <Compile Include="EncryptedPayload.fs" />
         <Compile Include="Bech32.fs" />
@@ -20,6 +21,7 @@
         <Compile Include="Client.fs" />
         <Compile Include="Relay.fs" />
         <Compile Include="RelayInformation.fs" />
+        <Compile Include="RelayList.fs" />
         <Compile Include="Blossom.fs" />
     </ItemGroup>
 

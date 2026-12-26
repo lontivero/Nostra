@@ -8,19 +8,17 @@ open Avalonia.FuncUI.Types
 open Avalonia.Layout
 open Styles
 
-/// The relays the app connects to, in Settings. A click on one opens its page in Home, with
-/// its information (NIP-11) and the errors the app had with it.
+/// The shared relays, in Settings > Relays: the app's own relays, a fixed list, the same for every
+/// account. The app reads from them and publishes to them, besides each account's own relays
+/// (`AccountRelays`). A click on one opens its page in Home, with its information (NIP-11) and the
+/// errors the app had with it.
 module Relays =
 
     type Model = {
         Relays: RelayConfig list
-        NewRelayUrl: string
     }
 
     type Msg =
-        | AddRelay
-        | RemoveRelay of string
-        | UpdateNewRelayUrl of string
         | ToggleRelay of string
         | Connect of string
         | RelayStatusChanged of string * RelayStatus
@@ -33,7 +31,8 @@ module Relays =
         | DisconnectFromRelay of string
         | OpenRelay of string
 
-    let defaultRelays = [
+    /// The shared relays, which the app connects to at start for every account
+    let sharedRelays = [
         { Url = "wss://relay.damus.io"; Status = RelayDisconnected; Enabled = true }
         { Url = "wss://relay.primal.net"; Status = RelayDisconnected; Enabled = true }
         { Url = "wss://nos.lol"; Status = RelayDisconnected; Enabled = true }
@@ -41,31 +40,11 @@ module Relays =
     ]
 
     let init () = {
-        Relays = defaultRelays
-        NewRelayUrl = ""
+        Relays = sharedRelays
     }
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
-        | AddRelay ->
-            if model.NewRelayUrl.StartsWith("wss://") || model.NewRelayUrl.StartsWith("ws://") then
-                let newRelay = { Url = model.NewRelayUrl; Status = RelayDisconnected; Enabled = true }
-                let exists = model.Relays |> List.exists (fun r -> r.Url = model.NewRelayUrl)
-                if exists then
-                    model, NoOp
-                else
-                    { model with
-                        Relays = model.Relays @ [newRelay]
-                        NewRelayUrl = "" }, NoOp
-            else
-                model, NoOp
-
-        | RemoveRelay url ->
-            { model with Relays = model.Relays |> List.filter (fun r -> r.Url <> url) }, NoOp
-
-        | UpdateNewRelayUrl url ->
-            { model with NewRelayUrl = url }, NoOp
-
         | ToggleRelay url ->
             let updatedRelays =
                 model.Relays
@@ -108,15 +87,6 @@ module Relays =
             Border.child (
                 DockPanel.create [
                     DockPanel.children [
-                        // Remove button
-                        Button.create [
-                            Button.dock Dock.Right
-                            Button.content "X"
-                            Button.padding (Thickness(8.0, 4.0))
-                            Button.margin (Thickness(5.0, 0.0, 0.0, 0.0))
-                            Button.onClick (fun _ -> dispatch (RemoveRelay relay.Url))
-                        ]
-
                         // Its page: its information (NIP-11) and the errors the app had with it
                         Button.create [
                             Button.dock Dock.Right
@@ -152,18 +122,7 @@ module Relays =
                         ]
 
                         // Status, then the relay's icon, name and address
-                        TextBlock.create (Attrs.relayStatusDot relay.Status @ [
-                            TextBlock.dock Dock.Left
-                            TextBlock.verticalAlignment VerticalAlignment.Center
-                            TextBlock.text (
-                                match relay.Status with
-                                | RelayConnected -> "●"
-                                | RelayConnecting -> "◐"
-                                | RelayDisconnected -> "○"
-                                | RelayError _ -> "✕"
-                            )
-                            TextBlock.margin (Thickness(0.0, 0.0, 8.0, 0.0))
-                        ])
+                        Border.create [ Border.dock Dock.Left; Border.child (EventLists.statusDot relay.Status) ]
                         Border.create [
                             // A relay the app does not use looks it
                             Border.opacity (if relay.Enabled then 1.0 else 0.5)
@@ -174,55 +133,28 @@ module Relays =
             )
         ]
 
-    let private relayListView (model: Model) (documentOf: string -> RelayDocument option) dispatch =
+    /// The shared relays, each with its icon and name from its information document (`documentOf`)
+    let view (model: Model) (documentOf: string -> RelayDocument option) dispatch : IView =
         StackPanel.create [
             StackPanel.orientation Orientation.Vertical
             StackPanel.spacing 10.0
             StackPanel.children [
                 TextBlock.create (Attrs.subheading @ [
-                    TextBlock.text "Relays"
-                    TextBlock.margin (Spacing.bottom 10.0)
+                    TextBlock.text $"Shared relays ({model.Relays.Length})"
                 ])
-
-                // Add new relay
-                DockPanel.create [
-                    DockPanel.margin (Spacing.bottom 15.0)
-                    DockPanel.children [
-                        Button.create [
-                            Button.dock Dock.Right
-                            Button.content "Add"
-                            Button.margin (Thickness(10.0, 0.0, 0.0, 0.0))
-                            Button.isEnabled (model.NewRelayUrl.Length > 0)
-                            Button.onClick (fun _ -> dispatch AddRelay)
-                        ]
-                        TextBox.create [
-                            TextBox.placeHolderText "wss://relay.example.com"
-                            TextBox.text model.NewRelayUrl
-                            TextBox.onTextChanged (UpdateNewRelayUrl >> dispatch)
-                            TextBox.onKeyDown (fun e ->
-                                if e.Key = Avalonia.Input.Key.Enter then
-                                    dispatch AddRelay
-                            )
-                        ]
+                TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [
+                    TextBlock.foreground Colors.muted
+                    TextBlock.text (
+                        "The app's own relays, the same for every account: it reads from them and publishes to them, "
+                        + "besides each account's relays. They can be turned off (○), not changed: to use another relay, "
+                        + "add it to your relays.")
+                ])
+                StackPanel.create [
+                    StackPanel.orientation Orientation.Vertical
+                    StackPanel.children [
+                        for relay in model.Relays do
+                            relayItemView relay (documentOf relay.Url) dispatch
                     ]
-                ]
-
-                // Relay list
-                ScrollViewer.create [
-                    ScrollViewer.verticalScrollBarVisibility Primitives.ScrollBarVisibility.Auto
-                    ScrollViewer.content (
-                        StackPanel.create [
-                            StackPanel.orientation Orientation.Vertical
-                            StackPanel.children [
-                                for relay in model.Relays do
-                                    relayItemView relay (documentOf relay.Url) dispatch
-                            ]
-                        ]
-                    )
                 ]
             ]
         ]
-
-    /// The relays, each with its icon and name from its information document (`documentOf`)
-    let view (model: Model) (documentOf: string -> RelayDocument option) dispatch : IView =
-        relayListView model documentOf dispatch
