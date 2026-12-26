@@ -253,7 +253,15 @@ module App =
             | Some me when not isYou && not follows.IsEmpty -> Some (follows |> List.exists (AuthorId.equals me))
             | _ -> None
           CommonFollows = follows |> List.filter (fun follow -> model.Home.FollowedAuthors.Contains (authorIdToBytes follow))
-          IsYou = isYou }
+          IsYou = isYou
+          Events =
+            let authorBytes = authorIdToBytes author
+            // Newest first, so each kind's first is its latest. The kind is checked first: it is cheaper.
+            NdkClient.events model.Ndk
+            |> List.filter (fun event -> Event.isReplaceable event && authorIdToBytes event.PubKey = authorBytes)
+            |> List.distinctBy _.Kind
+            |> List.sortBy _.Kind
+            |> List.map (fun event -> { Id = event.Id; Kind = event.Kind; CreatedAt = event.CreatedAt } : Author.PublishedEvent) }
 
     let private toUserProfile (profile: Domain.Profile) (pictureData: byte[] option) : UserProfile = {
         AuthorId = profile.AuthorId
@@ -529,6 +537,13 @@ module App =
         | Home.WatchThread note -> Cmd.ofMsg (ThreadShown note)
         | Home.UnwatchThread -> Cmd.ofMsg ThreadClosed
         | Home.WatchEventInfo note -> Cmd.ofMsg (EventInfoShown note)
+        // Ndk holds every event a relay sent that the spam filter let through
+        | Home.InspectEvent eventId ->
+            match NdkClient.tryEvent eventId model.Ndk with
+            | Some event ->
+                let shown = NostrService.toFeedEvent (NdkClient.seenOn eventId model.Ndk) event
+                Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ViewEventInfo shown)))
+            | None -> Cmd.none
         | Home.UnwatchEventInfo -> Cmd.ofMsg EventInfoClosed
         | Home.LoadNotes (author, until) -> Cmd.ofMsg (NotesWanted (author, until))
         | Home.UnwatchNotes -> Cmd.ofMsg NotesClosed

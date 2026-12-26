@@ -113,15 +113,18 @@ module Feed =
         with _ -> ()
 
     /// What clicks in a note's content do: a picture opens in the image viewer, with the note's
-    /// other pictures, a hashtag opens the notes tagged with it, and a mention its author's page,
-    /// looked for on the relays the mention names too. `Key` names the note, so a control reused
-    /// for another note gets its clicks. `Pictures` says which pictures the content shows.
+    /// other pictures, a video in the video player, a hashtag opens the notes tagged with it, and
+    /// a mention its author's page, looked for on the relays the mention names too. `Key` names
+    /// the note, so a control reused for another note gets its clicks. `Pictures` says which
+    /// pictures the content shows, and `Media` what the note says of the files it links to.
     type private ContentClicks = {
         Key: string
         OpenPicture: string -> unit
+        OpenVideo: string -> unit
         OpenHashtag: string -> unit
         OpenAuthor: AuthorId -> string list -> unit
-        Pictures: PictureSettings }
+        Pictures: PictureSettings
+        Media: Map<string, Map<string, string>> }
 
     let private opensPicture (clicks: ContentClicks) (url: string) =
         Common.opensOnClick $"{clicks.Key} {url}" (fun () -> clicks.OpenPicture url)
@@ -222,6 +225,78 @@ module Feed =
                     ])
             ]
         ]
+
+    // A triangle pointing right, in a box of 16 by 16
+    let private playTriangle = lazy (Geometry.Parse "M 4.5,2.5 L 13.5,8 L 4.5,13.5 Z")
+
+    /// What a video's card shows of it: the picture the note gives of it (its imeta's "image"
+    /// or "thumb"), or else a frame near its start, which libvlc takes; none when note pictures
+    /// are not displayed, as taking a frame downloads the start of the video
+    let private videoPicture (click: ContentClicks) (url: string) =
+        match click.Pictures.NotePictures with
+        | DoNotDisplay -> None
+        | choice ->
+            match click.Media |> Map.tryFind url |> Option.bind Content.previewOf with
+            | Some picture -> Some (notePicture click picture)
+            | None -> Some (PictureSource.videoFrame choice url)
+
+    /// A video of a note: a card with its picture, a play button and the file's site and name,
+    /// which opens the video player. Without a picture the card is dark.
+    let private videoCard (click: ContentClicks) (url: string) =
+        let name, site =
+            match System.Uri.TryCreate(url, System.UriKind.Absolute) with
+            | true, uri -> System.Uri.UnescapeDataString(Array.last uri.Segments), uri.Host
+            | _ -> url, ""
+        Border.create (Common.opensOnClick $"{click.Key} {url}" (fun () -> click.OpenVideo url) @ [
+            Border.margin (Thickness(0.0, 8.0))
+            Border.height 200.0
+            Border.cornerRadius (CornerRadius 8.0)
+            Border.clipToBounds true
+            Border.background (SolidColorBrush(Color.FromRgb(16uy, 17uy, 19uy)))
+            ToolTip.tip "Click to play the video"
+            Border.child (
+                Grid.create [
+                    Grid.children [
+                        // Whole, between bars, as a player shows it: filling the card would cut
+                        // off most of a portrait video
+                        match videoPicture click url with
+                        | Some source -> (imageSlot source 200.0 Stretch.Uniform |> View.withKey source) :> Types.IView
+                        | None -> Panel.create [] :> Types.IView
+                        Border.create [
+                            Border.verticalAlignment VerticalAlignment.Bottom
+                            Border.background (SolidColorBrush(Color.FromArgb(150uy, 0uy, 0uy, 0uy)))
+                            Border.padding (Thickness(12.0, 6.0))
+                            Border.child (
+                                TextBlock.create [
+                                    TextBlock.text (if site = "" then name else $"{site} · {name}")
+                                    TextBlock.foreground Colors.normalText
+                                    TextBlock.fontSize FontSizes.small
+                                    TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                                ])
+                        ]
+                        Border.create [
+                            Border.width 56.0
+                            Border.height 56.0
+                            Border.cornerRadius (CornerRadius 28.0)
+                            Border.background (SolidColorBrush(Color.FromArgb(170uy, 0uy, 0uy, 0uy)))
+                            Border.borderBrush Brushes.White
+                            Border.borderThickness (Thickness 1.5)
+                            Border.horizontalAlignment HorizontalAlignment.Center
+                            Border.verticalAlignment VerticalAlignment.Center
+                            Border.child (
+                                Path.create [
+                                    Path.data playTriangle.Value
+                                    Path.width 22.0
+                                    Path.height 22.0
+                                    Path.stretch Stretch.Uniform
+                                    Path.fill Brushes.White
+                                    // The triangle's middle is left of its box's
+                                    Path.margin (Thickness(4.0, 0.0, 0.0, 0.0))
+                                ])
+                        ]
+                    ]
+                ])
+        ])
 
     /// How a mention reads: "@" and the mentioned profile's name, or the start of its npub
     let private mentionText (profileCache: Map<byte[], UserProfile>) (authorId: AuthorId) =
@@ -427,6 +502,7 @@ module Feed =
         // Not shown, a picture is a link
         | Content.ImagePart url when click.Pictures.NotePictures = DoNotDisplay -> plainLink url
         | Content.ImagePart url -> singleImage click url
+        | Content.VideoPart url -> videoCard click url
         | Content.UrlPart url ->
             // Previews are requested when the note arrives (see update), never while drawing
             match urlPreviewCache |> Map.tryFind url with
@@ -865,8 +941,12 @@ module Feed =
         // Also a click on a profile picture
         | ViewAuthor of AuthorId
         | ViewEventInfo of FeedEvent
+        // "Info" on an event the app has to find first: a profile, a list, a reaction, a zap...
+        | InspectEvent of EventId
         // A click on a picture of a note: its pictures, and the one clicked
         | ViewImage of urls: string list * url: string
+        // A click on a video of a note
+        | ViewVideo of string
         // A click on a hashtag in a note
         | ViewHashtag of string
         // A click on a relay: its page is wanted
@@ -908,10 +988,14 @@ module Feed =
         | OpenAuthor of AuthorId * relays: string list
         // A note's info is shown: the relays it came from are wanted
         | EventInfoShown of FeedEvent
+        // The info of an event is wanted, which App finds among those Ndk holds
+        | InspectWanted of EventId
         // The note's info was closed: they are not wanted anymore
         | EventInfoClosed
         // A picture of a note is to be shown larger, with the note's other pictures
         | OpenImages of urls: string list * index: int
+        // A video of a note is to be played
+        | OpenVideo of string
         // The notes tagged with a hashtag are to be listed
         | OpenHashtag of string
         // A relay's page is to be shown: its information (NIP-11)
@@ -1122,11 +1206,17 @@ module Feed =
         | ViewMention (author, relays) ->
             model, OpenAuthor (author, relays)
 
+        | InspectEvent eventId ->
+            model, InspectWanted eventId
+
         | ViewEventInfo event ->
             { model with EventInfo = Some event }, EventInfoShown event
 
         | ViewImage (urls, url) ->
             model, OpenImages (urls, urls |> List.tryFindIndex ((=) url) |> Option.defaultValue 0)
+
+        | ViewVideo url ->
+            model, OpenVideo url
 
         | ViewRelay relay ->
             model, OpenRelay relay
@@ -1364,6 +1454,9 @@ module Feed =
     // Two opening quotation marks, drawn filled: a dot and a tail each
     let private quoteIcon = lazy (Geometry.Parse "M 6.5,3 Q 2.5,4.5 2.5,9.5 M 4.5,8.5 A 2,2 0 1 1 4.5,12.5 A 2,2 0 1 1 4.5,8.5 M 13.5,3 Q 9.5,4.5 9.5,9.5 M 11.5,8.5 A 2,2 0 1 1 11.5,12.5 A 2,2 0 1 1 11.5,8.5")
 
+    // Reposts are marked in green, as most clients mark them
+    let private repostColor = SolidColorBrush(Color.FromRgb(87uy, 187uy, 138uy)) :> IBrush
+
     let private icon (geometry: Lazy<Geometry>) (brush: IBrush) (size: float) (filled: bool) =
         Path.create [
             Path.data geometry.Value
@@ -1475,6 +1568,7 @@ module Feed =
             |> Option.bind (fun p -> p.DisplayName |> Option.orElse p.Name)
             |> Option.orElse event.AuthorName
         let isQuote = quoteDepth > 0
+        let isRepost = event.Kind = Kind.Repost
         let quoteView =
             if quoteDepth >= maxQuoteDepth then None
             else
@@ -1488,9 +1582,11 @@ module Feed =
                 |> List.distinct
             { Key = EventId.toHex event.Id
               OpenPicture = fun url -> dispatch (ViewImage (pictures, url))
+              OpenVideo = fun url -> dispatch (ViewVideo url)
               OpenHashtag = fun tag -> dispatch (ViewHashtag tag)
               OpenAuthor = fun author relays -> dispatch (ViewMention (author, relays))
-              Pictures = row.Pictures }
+              Pictures = row.Pictures
+              Media = event.Media }
 
         Border.create ((if isQuote then Attrs.quotedEvent else Attrs.feedEvent) @ opensThreadOnClick event dispatch @ [
             Border.margin (Thickness(0.0, 5.0))
@@ -1498,26 +1594,39 @@ module Feed =
             Border.child (
                 DockPanel.create [
                     DockPanel.children [
-                        // A click on the picture opens the author's page, not the thread
-                        Border.create (Attrs.avatar @ Common.opensOnClick (AuthorId.toHex event.Author) (fun () -> dispatch (ViewAuthor event.Author)) @ [
-                            Border.dock Dock.Left
-                            Border.background (if hasPicture then Brushes.Transparent :> IBrush else Colors.avatarFromBytes authorBytes)
-                            Border.margin (Thickness(0.0, 0.0, 10.0, 0.0))
-                            Border.clipToBounds true
-                            Border.child (
-                                if hasPicture then
-                                    profileImage author Dimensions.avatarSize Dimensions.avatarSize Stretch.UniformToFill
-                                    :> Types.IView
-                                else
-                                    TextBlock.create (Attrs.avatarText @ [
-                                        TextBlock.text (
-                                            name
-                                            |> Option.map (fun n -> if n.Length > 0 then n.[0..0].ToUpper() else "?")
-                                            |> Option.defaultValue "?"
-                                        )
-                                    ])
-                            )
-                        ])
+                        // The author's picture, and under a reposter's the repost icon
+                        StackPanel.create [
+                            StackPanel.dock Dock.Left
+                            StackPanel.margin (Thickness(0.0, 0.0, 10.0, 0.0))
+                            StackPanel.spacing 6.0
+                            StackPanel.children [
+                                // A click on the picture opens the author's page, not the thread
+                                Border.create (Attrs.avatar @ Common.opensOnClick (AuthorId.toHex event.Author) (fun () -> dispatch (ViewAuthor event.Author)) @ [
+                                    Border.background (if hasPicture then Brushes.Transparent :> IBrush else Colors.avatarFromBytes authorBytes)
+                                    Border.clipToBounds true
+                                    Border.child (
+                                        if hasPicture then
+                                            profileImage author Dimensions.avatarSize Dimensions.avatarSize Stretch.UniformToFill
+                                            :> Types.IView
+                                        else
+                                            TextBlock.create (Attrs.avatarText @ [
+                                                TextBlock.text (
+                                                    name
+                                                    |> Option.map (fun n -> if n.Length > 0 then n.[0..0].ToUpper() else "?")
+                                                    |> Option.defaultValue "?"
+                                                )
+                                            ])
+                                    )
+                                ])
+                                if isRepost then
+                                    Border.create [
+                                        Border.horizontalAlignment HorizontalAlignment.Center
+                                        Border.background Brushes.Transparent
+                                        ToolTip.tip "A repost: the note it shares is under the reposter's name"
+                                        Border.child (icon repostIcon repostColor 18.0 false)
+                                    ]
+                            ]
+                        ]
                         StackPanel.create [
                             StackPanel.orientation Orientation.Vertical
                             StackPanel.spacing 5.0
@@ -1536,6 +1645,14 @@ module Feed =
                                                 )
                                             )
                                         ]
+                                        if isRepost then
+                                            TextBlock.create (Attrs.tinyText @ [
+                                                TextBlock.dock Dock.Left
+                                                TextBlock.margin (Thickness(6.0, 0.0, 0.0, 0.0))
+                                                TextBlock.verticalAlignment VerticalAlignment.Center
+                                                TextBlock.foreground repostColor
+                                                TextBlock.text "reposted"
+                                            ])
                                         proofOfWorkBadge event.ProofOfWork
                                         // How old the note is; its date on hover
                                         TextBlock.create (Attrs.tinyText @ [
@@ -1587,18 +1704,145 @@ module Feed =
             Button.onClick (fun _ -> dispatch ShowNewNotes)
         ])
 
-    /// The details of a note: the note as the feed draws it, then cards of what can be copied: its
-    /// ids, its author, the relays it came from and the event itself. Shown in place of the feed
-    /// or the thread until Back.
+    /// What a kind of event is, in words
+    let kindName (kind: Kind) =
+        match int kind with
+        | 0 -> "Profile"
+        | 1 -> "Note"
+        | 3 -> "Follow list"
+        | 5 -> "Deletion"
+        | 6 -> "Repost"
+        | 7 -> "Reaction"
+        | 1111 -> "Comment"
+        | 9734 -> "Zap request"
+        | 9735 -> "Zap"
+        | 9802 -> "Highlight"
+        | 10000 -> "Mute list"
+        | 10001 -> "Pinned notes"
+        | 10002 -> "Relay list"
+        | 10003 -> "Bookmarks"
+        | 10063 -> "Media servers"
+        | 30023 -> "Article"
+        | _ when System.Enum.IsDefined kind -> $"{kind}"
+        | number -> $"Kind {number}"
+
+    // The events a note card draws: Event Info shows the others' contents in words
+    let private drawnAsNote (kind: Kind) =
+        kind = Kind.Text || kind = Kind.Repost || kind = Kind.Comment || kind = Kind.Highlight
+
+    // A FeedEvent keeps its event as JSON only. Read once for each, as the view is drawn again and again.
+    let private signedEvents = System.Runtime.CompilerServices.ConditionalWeakTable<string, Event option>()
+
+    let private signedEvent (event: FeedEvent) =
+        signedEvents.GetValue(event.RawJson, fun json ->
+            Thoth.Json.Net.Decode.fromString Event.Decode.event json |> Result.toOption)
+
+    // A line of a card: what, in bold, then its value, which can be selected
+    let private infoRow (label: string) (value: string) : Types.IView =
+        DockPanel.create [
+            DockPanel.children [
+                TextBlock.create [
+                    TextBlock.dock Dock.Left
+                    TextBlock.width 120.0
+                    TextBlock.fontWeight FontWeight.SemiBold
+                    TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                    TextBlock.text label
+                    ToolTip.tip label
+                ]
+                SelectableTextBlock.create [
+                    SelectableTextBlock.textWrapping TextWrapping.Wrap
+                    SelectableTextBlock.text value
+                ]
+            ]
+        ]
+
+    /// What an event that is not a note says, in words: the fields of a profile, the relays of a
+    /// relay list, what a reaction or a zap is for... An event of another kind says what it is only.
+    let private contentsCard (store: DomainStore) dispatch (event: FeedEvent) : Types.IView =
+        let name = kindName event.Kind
+        let signed = signedEvent event
+        let tags = signed |> Option.map _.Tags |> Option.defaultValue []
+        let tagValues key = tags |> List.choose (function Tag (k, value :: _) when k = key -> Some value | _ -> None)
+        // The note a reaction or a zap is for: the last "e" tag (NIP-25)
+        let noteOf () =
+            tagValues "e" |> List.tryLast |> Option.bind (EventId.parse >> Result.toOption)
+        let noteRows () =
+            match noteOf () with
+            | Some note -> [ Common.copyableField "For the note" (Shareable.encodeNote note) false ]
+            | None -> []
+        match event.Kind with
+        | Kind.Metadata ->
+            let fields =
+                match Thoth.Json.Net.Decode.fromString Profile.Decode.profile event.Content with
+                | Ok profile ->
+                    [ "name", profile.Name; "about", profile.About; "picture", profile.Picture ]
+                    @ (profile.Additional |> List.map (fun (key, value) -> key, value.ToString()))
+                    |> List.filter (snd >> System.String.IsNullOrWhiteSpace >> not)
+                | Error _ -> []
+            Common.infoCard name []
+                (if fields.IsEmpty then "Its content is not a profile the app can read: see its JSON below."
+                 else "The fields of the profile, as its content writes them (NIP-01, NIP-24). A newer profile replaces it.")
+                [ for key, value in fields -> infoRow key value ]
+        | Kind.Contacts ->
+            let follows = tagValues "p" |> List.distinct
+            Common.infoCard name [] $"The accounts its author follows (NIP-02): it names {follows.Length}. A newer follow list replaces it." []
+        | Kind.RelayList ->
+            let relays = Tag.findRelayList tags
+            let usage = function ReadWrite -> "read and write" | ReadOnly -> "read" | WriteOnly -> "write"
+            Common.infoCard name []
+                $"The relays its author writes to and reads from (NIP-65): {relays.Length}. A click on one shows its page."
+                [ for uri, marker in relays do
+                      let relay = uri.OriginalString
+                      Common.relayRow relay (DomainStore.relayDocument relay store) (fun () -> dispatch (ViewRelay relay)) [
+                          TextBlock.create (Attrs.caption @ [
+                              TextBlock.width 100.0
+                              TextBlock.verticalAlignment VerticalAlignment.Center
+                              TextBlock.text (usage marker)
+                          ])
+                      ] ]
+        | Kind.BlossomServerList ->
+            let servers = signed |> Option.map Blossom.serversOf |> Option.defaultValue []
+            Common.infoCard name []
+                $"The servers its author keeps their pictures and videos on, the one they trust most first (BUD-03): {servers.Length}."
+                [ for server in servers -> infoRow "Server" (Blossom.serverText server) ]
+        | Kind.Reaction ->
+            let reaction = match event.Content.Trim() with "" | "+" -> "👍 (a like)" | "-" -> "👎 (a dislike)" | content -> content
+            Common.infoCard name [] "A reaction to a note (NIP-25): \"+\" is a like, \"-\" a dislike, and anything else an emoji."
+                (infoRow "Reaction" reaction :: noteRows ())
+        | Kind.ZapReceipt ->
+            let zap = signed |> Option.bind NostrService.zapOf
+            Common.infoCard name []
+                "A zap receipt (NIP-57): the recipient's Lightning wallet service signs it once the invoice is paid. Who paid is the author of the zap request it carries."
+                [ match zap with
+                  | Some zap ->
+                      infoRow "Amount" $"""{zap.Sats.ToString("N0")} sats"""
+                      match zap.Sender with
+                      | Some sender -> Common.copyableField "Paid by" (NostrService.formatAuthorId sender) false
+                      | None -> ()
+                      if not (System.String.IsNullOrWhiteSpace zap.Comment) then infoRow "Comment" zap.Comment
+                  | None -> ()
+                  yield! noteRows () ]
+        | Kind.Delete ->
+            let deleted = tagValues "e"
+            Common.infoCard name [] $"Its author asks relays to delete events of theirs (NIP-09): {deleted.Length}." [
+                for id in deleted -> infoRow "Event" id
+            ]
+        | kind ->
+            Common.infoCard name [] $"An event of kind {int kind}, which the app does not show otherwise. What it says is in its JSON below." []
+
+    /// The details of an event: a note as the feed draws it, or what another event says, then
+    /// cards of what can be copied: its ids, its author, the relays it came from and the event
+    /// itself. Shown in place of the feed or the page it was opened from until Back.
     let eventInfoView (store: DomainStore) (model: Model) dispatch : Types.IView option =
         model.EventInfo
         |> Option.map (fun event ->
             let field label value = Common.copyableField label value false
-            let kindName = if System.Enum.IsDefined event.Kind then $"{event.Kind}" else "unknown"
+            let kindText = kindName event.Kind
+            let isNote = drawnAsNote event.Kind
             let createdAt = event.CreatedAt.ToString("yyyy-MM-dd HH:mm:ss 'UTC'")
             // With a few of the relays only, so it stays short enough to share and its QR code readable
             let nevent = Shareable.encodeNevent (event.Id, List.truncate 3 event.Relays, Some event.Author, Some event.Kind)
-            let row = feedRow store model event
+            let row = lazy (feedRow store model event)
 
             let header =
                 DockPanel.create [
@@ -1622,25 +1866,28 @@ module Feed =
             let summary =
                 TextBlock.create (Attrs.tinyText @ [
                     TextBlock.margin (Spacing.top 4.0)
-                    TextBlock.text $"Kind {int event.Kind} ({kindName})  ·  {createdAt}"
+                    TextBlock.text $"Kind {int event.Kind} ({kindText})  ·  {createdAt}"
                 ])
 
-            let noteIds =
+            let ids =
                 let names =
                     if event.Relays.IsEmpty then "its author and its kind"
                     else "its author, its kind and up to 3 of the relays it was seen on"
-                Common.infoCard "Note" [] $"Its id, and a pointer to it (nevent) that also names {names}."
+                Common.infoCard (if isNote then "Note" else "Event") [] $"Its id, and a pointer to it (nevent) that also names {names}."
                     [ Common.withQrCode nevent [
                           field "nevent (bech32)" nevent
-                          field "note (bech32)" (Shareable.encodeNote event.Id)
+                          if isNote then field "note (bech32)" (Shareable.encodeNote event.Id)
                           field "Hex" (EventId.toHex event.Id)
                           Common.sideBySide
-                              (field $"Kind ({kindName})" (string (int event.Kind)))
+                              (field $"Kind ({kindText})" (string (int event.Kind)))
                               (field "Created at" createdAt)
                       ] ]
 
             let author =
-                let name = row.Author |> Option.bind (fun p -> p.DisplayName |> Option.orElse p.Name) |> Option.orElse event.AuthorName
+                let name =
+                    profileOf store model event.Author
+                    |> Option.bind (fun p -> p.DisplayName |> Option.orElse p.Name)
+                    |> Option.orElse event.AuthorName
                 Common.infoCard "Author"
                     [ Button.create [
                           Button.content "View author"
@@ -1662,8 +1909,13 @@ module Feed =
                           Common.relayRow relay (DomainStore.relayDocument relay store) (fun () -> dispatch (ViewRelay relay)) [ Common.copyButton relay ] ]
 
             let raw =
-                Common.infoCard "Event" [] "The note as its author signed it: its content, and the whole event in JSON (NIP-01)."
-                    [ field "Content" event.Content
+                // A repost's FeedEvent holds a link to the note it reposts in place of its content
+                let content = signedEvent event |> Option.map _.Content |> Option.defaultValue event.Content
+                let what = if isNote then "note" else kindText.ToLowerInvariant()
+                Common.infoCard "Signed event" []
+                    (if content = "" then $"The {what} as its author signed it: the whole event in JSON (NIP-01). Its content is empty."
+                     else $"The {what} as its author signed it: its content, and the whole event in JSON (NIP-01).")
+                    [ if content <> "" then field "Content" content
                       field "JSON" event.RawJson ]
 
             let page =
@@ -1676,8 +1928,11 @@ module Feed =
                             // Room for the scroll bar
                             StackPanel.margin (Thickness(0.0, 0.0, 16.0, 12.0))
                             StackPanel.children [
-                                noteCard dispatch row 0 row.Author (Some summary) event
-                                noteIds
+                                if isNote then
+                                    noteCard dispatch row.Value 0 row.Value.Author (Some summary) event
+                                else
+                                    contentsCard store dispatch event
+                                ids
                                 author
                                 relays
                                 raw

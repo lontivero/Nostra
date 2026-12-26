@@ -9,7 +9,8 @@ open Avalonia.Input.Platform
 open Avalonia.Media.Imaging
 open Avalonia.Platform.Storage
 
-/// Pictures and videos pasted in the compose box, which go to the account's media servers
+/// Pictures and videos for the compose box, which go to the account's media servers: pasted,
+/// dropped on it or chosen in a file dialog
 module ClipboardMedia =
 
     /// A file to upload: its bytes, its MIME type, and its name when a file was copied
@@ -39,6 +40,11 @@ module ClipboardMedia =
         match typesByExtension.TryGetValue ((string (Path.GetExtension fileName)).ToLowerInvariant()) with
         | true, contentType -> Some contentType
         | _ -> None
+
+    // Why a file is not uploaded, when it is not a picture or video
+    let private notMedia =
+        let extensions = typesByExtension.Keys |> Seq.map (fun extension -> extension.TrimStart '.') |> String.concat ", "
+        $"it is not a picture or video the app uploads ({extensions})"
 
     /// A size for people to read: "830 bytes", "120 KB", "4.2 MB"
     let describeSize (bytes: int64) =
@@ -121,17 +127,79 @@ module ClipboardMedia =
                 return None
     }
 
-    /// Pastes what the clipboard holds in a text box: a picture or video goes to `upload`, text is
-    /// typed in as the box pastes it. For the box's PastingFromClipboard event, marked handled
-    /// before: the box itself pastes nothing but text.
-    let paste (clipboard: IClipboard) (textBox: TextBox) (upload: Result<Media, string> -> unit) = task {
+    /// What a picture or video pasted is called when it cannot be uploaded
+    let pasted = "What was pasted"
+
+    // A file to upload, or why it is not uploaded, with its name
+    let private readItem (item: IStorageItem) : Task<string * Result<Media, string>> = task {
+        match item with
+        | :? IStorageFile as file ->
+            match contentTypeOf file.Name with
+            | Some contentType ->
+                try
+                    // A file too large is not read at all, when its size is known
+                    let! properties = file.GetBasicPropertiesAsync()
+                    match Option.ofNullable properties.Size with
+                    | Some size when int64 size > maxBytes ->
+                        return file.Name, tooLarge (int64 size)
+                    | _ ->
+                        use! stream = file.OpenReadAsync()
+                        let! bytes = readAtMost stream
+                        return file.Name, bytes |> Result.map (fun bytes -> { Bytes = bytes; ContentType = contentType; Name = Some file.Name })
+                with ex ->
+                    return file.Name, Error $"it could not be read: {ex.GetBaseException().Message}"
+            | None ->
+                return file.Name, Error notMedia
+        | folder ->
+            return folder.Name, Error "it is a folder"
+    }
+
+    /// Reads files dropped or chosen, one after another, and gives `upload` each picture or video,
+    /// or why a file is not uploaded, with its name
+    let attach (items: IStorageItem seq) (upload: string * Result<Media, string> -> unit) = task {
+        for item in List.ofSeq items do
+            let! media = readItem item
+            upload media
+    }
+
+    /// The files a file dialog offers: the pictures and videos the app uploads. The patterns are
+    /// given in both cases, as a file chooser may tell them apart ("IMG_0001.JPG").
+    let fileType =
+        FilePickerFileType(
+            "Pictures and videos",
+            Patterns = [| for extension in typesByExtension.Keys do
+                            "*" + extension
+                            "*" + extension.ToUpperInvariant() |],
+            MimeTypes = (typesByExtension.Values |> Seq.distinct |> Array.ofSeq))
+
+    /// Opens a file dialog for pictures and videos, several at a time, and gives `upload` what
+    /// is chosen, as `attach` does. Nothing chosen: nothing is uploaded.
+    let pick (storage: IStorageProvider) (upload: string * Result<Media, string> -> unit) = task {
+        let options = FilePickerOpenOptions(Title = "Attach pictures or videos", AllowMultiple = true, FileTypeFilter = [| fileType |])
+        let! chosen =
+            task {
+                try
+                    let! files = storage.OpenFilePickerAsync options
+                    return Ok files
+                with ex ->
+                    return Error ex
+            }
+        match chosen with
+        | Ok files -> do! attach (Seq.cast files) upload
+        | Error ex -> upload ("The file dialog", Error $"it could not be opened: {ex.GetBaseException().Message}")
+    }
+
+    /// Pastes what the clipboard holds in a text box: a picture or video goes to `upload` (named
+    /// `pasted`), text is typed in as the box pastes it. For the box's PastingFromClipboard event,
+    /// marked handled before: the box itself pastes nothing but text.
+    let paste (clipboard: IClipboard) (textBox: TextBox) (upload: string * Result<Media, string> -> unit) = task {
         let! media =
             task {
                 try return! tryRead clipboard
                 with ex -> return Some (Error $"the clipboard could not be read: {ex.GetBaseException().Message}")
             }
         match media with
-        | Some media -> upload media
+        | Some media -> upload (pasted, media)
         | None ->
             match! clipboard.TryGetTextAsync() with
             | null | "" -> ()

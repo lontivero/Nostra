@@ -51,6 +51,8 @@ module Styles =
 
         // The proof of work of a note: the color of gold
         let proofOfWork = SolidColorBrush(Color.FromRgb(214uy, 168uy, 74uy)) :> IBrush
+        // Over the compose box while files are dragged over it: what it covers shows through a little
+        let dropHintBackground = SolidColorBrush(Color.FromArgb(225uy, 32uy, 34uy, 37uy)) :> IBrush
         // What went wrong without being an error, such as a note a relay refused
         let warning = SolidColorBrush(Color.FromRgb(230uy, 145uy, 56uy)) :> IBrush
 

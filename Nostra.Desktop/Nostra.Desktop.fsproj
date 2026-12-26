@@ -23,6 +23,7 @@
         <Compile Include="Infrastructure\NdkClient.fs" />
         <Compile Include="Infrastructure\NostrService.fs" />
         <Compile Include="Infrastructure\PictureCache.fs" />
+        <Compile Include="Infrastructure\Vlc.fs" />
         <Compile Include="Infrastructure\ScaledImageLoader.fs" />
         <Compile Include="Infrastructure\ClipboardMedia.fs" />
 
@@ -37,6 +38,7 @@
         <Compile Include="Views\RelayPage.fs" />
         <Compile Include="Views\NoteList.fs" />
         <Compile Include="Views\ImageViewer.fs" />
+        <Compile Include="Views\VideoPlayer.fs" />
         <Compile Include="Views\Navigation.fs" />
         <Compile Include="Views\Relays.fs" />
         <Compile Include="Views\MediaServers.fs" />
@@ -67,6 +69,15 @@
         <PackageReference Include="Avalonia.FuncUI.Elmish" />
         <PackageReference Include="QRCoder" />
         <PackageReference Include="FSharp.Core" />
+        <PackageReference Include="LibVLCSharp" />
+    </ItemGroup>
+
+    <!-- libvlc ships with the app on Windows and macOS. On Linux it is the system's (the vlc or libvlc package). -->
+    <ItemGroup Condition="('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('Windows'))) Or $(RuntimeIdentifier.StartsWith('win'))">
+        <PackageReference Include="VideoLAN.LibVLC.Windows" />
+    </ItemGroup>
+    <ItemGroup Condition="('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('OSX'))) Or $(RuntimeIdentifier.StartsWith('osx'))">
+        <PackageReference Include="VideoLAN.LibVLC.Mac" />
     </ItemGroup>
 
 </Project>

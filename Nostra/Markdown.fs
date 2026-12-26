@@ -92,7 +92,9 @@ module Markdown =
                 addAtom (fun _ -> Code code)
             elif m.Groups["image"].Success then
                 let url = m.Groups["image"].Value
-                addAtom (fun emphasis -> Part (Content.ImagePart url, emphasis))
+                // A video in an image's syntax is still a video
+                let part = if Content.isVideoUrl url then Content.VideoPart url else Content.ImagePart url
+                addAtom (fun emphasis -> Part (part, emphasis))
             elif m.Groups["link"].Success then
                 let label, url = decodeEntities m.Groups["label"].Value, m.Groups["link"].Value
                 addAtom (fun emphasis -> Link (label, url, emphasis))

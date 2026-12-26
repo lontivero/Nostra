@@ -103,18 +103,30 @@ module RelayPage =
     let private isLink (text: string) =
         text.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || text.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
 
-    // A value that is a link opens in the browser
+    // An email address, as relays give their contact: "someone@example.com" or a "mailto:" link
+    let private emailAddress (text: string) =
+        let address = text.Trim()
+        let address =
+            if address.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase) then address.Substring "mailto:".Length
+            else address
+        if System.Text.RegularExpressions.Regex.IsMatch(address, @"^[^@\s:/]+@[^@\s:/]+\.[^@\s:/.]+$") then Some address else None
+
+    let private clickableText (value: string) (tip: string) (target: string) : IView =
+        TextBlock.create (Attrs.wrappedText @ [
+            TextBlock.text value
+            TextBlock.foreground Colors.link
+            TextBlock.cursor (new Cursor(StandardCursorType.Hand))
+            ToolTip.tip tip
+            TextBlock.onPointerPressed (fun e -> e.Handled <- true; Feed.openUrlInBrowser target)
+        ])
+
+    // A value that is a link opens in the browser, and an email address in the mail client
     let private valueText (value: string) : IView =
-        if isLink value then
-            TextBlock.create (Attrs.wrappedText @ [
-                TextBlock.text value
-                TextBlock.foreground Colors.link
-                TextBlock.cursor (new Cursor(StandardCursorType.Hand))
-                ToolTip.tip "Open in the browser"
-                TextBlock.onPointerPressed (fun e -> e.Handled <- true; Feed.openUrlInBrowser value)
-            ])
+        if isLink value then clickableText value "Open in the browser" value
         else
-            TextBlock.create (Attrs.wrappedText @ [ TextBlock.text value ])
+            match emailAddress value with
+            | Some address -> clickableText address "Write an email (opens the mail client)" $"mailto:{address}"
+            | None -> TextBlock.create (Attrs.wrappedText @ [ TextBlock.text value ])
 
     // A line of a card: what, in bold, then its value
     let private row (label: string) (value: IView) : IView =

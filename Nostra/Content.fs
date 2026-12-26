@@ -7,15 +7,24 @@ module Content =
   // a sentence leaves out the sentence's period while a link ending in "/" keeps it.
   let private contentRegex = Regex(@"\bnostr:(?<nip27>(?:note|npub|naddr|nevent|nprofile)1\w+)\b|#(?<hashtag>\w+)\b|\b(?<reference>https?:\/\/\S*[^\s.,;:!?'"")\]}>])", RegexOptions.Compiled)
   let private imageExtensions = [| ".jpg"; ".jpeg"; ".png"; ".gif"; ".webp" |]
+  let private videoExtensions = [| ".mp4"; ".webm"; ".mov"; ".m4v"; ".mkv"; ".ogv" |]
 
-  let private isImageUrl (url: string) =
+  // Whether the link's path, without its query, ends in one of the extensions
+  let private endsIn (extensions: string[]) (url: string) =
       let urlLower = url.ToLowerInvariant()
       let baseUrl = match urlLower.IndexOf('?') with | -1 -> urlLower | idx -> urlLower.Substring(0, idx)
-      imageExtensions |> Array.exists (fun ext -> baseUrl.EndsWith(ext))
+      extensions |> Array.exists (fun ext -> baseUrl.EndsWith(ext))
+
+  let private isImageUrl = endsIn imageExtensions
+
+  /// Whether a link is to a video file, by its extension
+  let isVideoUrl = endsIn videoExtensions
 
   type ContentPart =
       | TextPart of string
       | ImagePart of string
+      /// A link to a video file
+      | VideoPart of string
       | UrlPart of string
       | HashtagPart of string
       | MentionPart of AuthorId * relays: string list
@@ -55,6 +64,8 @@ module Content =
                   let url = referenceGroup.Value
                   if isImageUrl url then
                       parts.Add(ImagePart url)
+                  elif isVideoUrl url then
+                      parts.Add(VideoPart url)
                   else
                       parts.Add(UrlPart url)
 
@@ -66,6 +77,34 @@ module Content =
                   parts.Add(TextPart text)
 
           parts |> Seq.toList
+
+  /// What a note says of the files it links to, in its "imeta" tags (NIP-92), by their URL:
+  /// each tag's fields ("m" its type, "dim", "blurhash", "image" or "thumb" a picture of it...),
+  /// with the first value of each. A tag without a "url" is left out, and of two tags for the
+  /// same file the first is kept.
+  let mediaOf (tags: Tag list) : Map<string, Map<string, string>> =
+      tags
+      |> List.choose (function
+          | Tag ("imeta", entries) ->
+              let fields =
+                  entries
+                  |> List.choose (fun entry ->
+                      match entry.IndexOf ' ' with
+                      | -1 -> None
+                      | space -> Some (entry.Substring(0, space), entry.Substring(space + 1).Trim()))
+                  |> List.distinctBy fst
+                  |> Map.ofList
+              fields |> Map.tryFind "url" |> Option.map (fun url -> url, fields)
+          | _ -> None)
+      |> List.distinctBy fst
+      |> Map.ofList
+
+  /// The address of a picture of a file, from what a note says of it (see mediaOf): its "image"
+  /// (NIP-94's preview), or else its "thumb"
+  let previewOf (fields: Map<string, string>) =
+      [ "image"; "thumb" ]
+      |> List.tryPick (fun key -> Map.tryFind key fields)
+      |> Option.filter (fun url -> url.StartsWith "https://" || url.StartsWith "http://")
 
   /// The tags a text note needs for what its content references: a "p" tag for each profile
   /// it mentions (NIP-27), a "q" tag for each note it quotes (NIP-18) plus a "p" tag for the
@@ -84,7 +123,7 @@ module Content =
                       :: (author |> Option.map AuthorId.toHex |> Option.toList)
               Tag ("q", quoted) :: (author |> Option.map Tag.authorTag |> Option.toList)
           | HashtagPart hashtag -> [ Tag ("t", [ hashtag.ToLowerInvariant() ]) ]
-          | TextPart _ | ImagePart _ | UrlPart _ -> [])
+          | TextPart _ | ImagePart _ | VideoPart _ | UrlPart _ -> [])
       |> List.distinct
 
   /// Adds to a note the tags of what its content references (see referenceTags), each once
