@@ -122,6 +122,21 @@ Concepts:
   `Chosen` (the app connected it), `AccountRelay` (it is in an account's NIP-65 list), `Publishing`,
   and `Named` (a subscription made with `SubscribeOn` names it, like a NIP-19 relay hint: it gets
   that subscription only, and closes with it if nothing else needs it).
+- **Reconnecting**: listening on a relay (`RelayClient.startListening`) lasts as long as the
+  connection, and Ndk hears how it ended (`RelayDisconnected`, ignored for a connection Ndk closed
+  or that another replaced). The relay turns `Failed` ("connection lost: ..."), the events it had
+  not answered are refused, and the subscriptions waiting for its EOSE stop waiting.
+  - A failed relay the app chose or an account lists (`keepsTrying`) is tried again after
+    `retryDelay`: 1 s, doubled at each failure in a row, up to a minute. One open only for a
+    subscription that names it, or to publish, is not, as before.
+  - `State.RelayFailures` holds the count, forgotten once a connection lasts `steadyAfter` (30 s)
+    or nothing needs the relay. `RetryRelay` carries the count it was scheduled for, so a stale one
+    is ignored.
+  - A change of network (`NetworkChange.NetworkAddressChanged`, as when a laptop wakes up) tries
+    them all at once (`RetryFailedRelays`). A connection that died silently, as over a sleep, is found
+    by the socket's pings (`Client.keepAlive`: every 20 s, 10 s to answer): TCP alone takes ~15 min.
+  - A fake `RelayClient` in a test must not return from `startListening` while its connection should
+    stay open: Ndk takes that for the relay closing it.
 - **Subscription owner**: `Application`, `Account of AuthorId` or `NamedRelaysOnly` (the relays the
   subscription names, and no others: a relay's notes). An account's subscriptions also
   go to its NIP-65 relays. `RemoveAccount` closes them, and drops relays nothing else needs.

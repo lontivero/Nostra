@@ -1264,7 +1264,9 @@ type ``The app hears from Ndk in the order relays answer``() =
                     lock gate (fun () ->
                         for message in waiting do onMessage (Ok message)
                         waiting.Clear ()
-                        listener.Value <- Some onMessage) }
+                        listener.Value <- Some onMessage)
+                    // Listening lasts as long as the connection, which this relay never closes
+                    do! Async.Sleep Threading.Timeout.Infinite }
                 disconnect = fun () -> async { () } } }
 
     [<Fact>]
@@ -1475,7 +1477,8 @@ type ``A spam filter judges what relays send``() =
                         lock gate (fun () ->
                             for message in waiting do onMessage (Ok message)
                             waiting.Clear ()
-                            listener.Value <- Some onMessage) }
+                            listener.Value <- Some onMessage)
+                        do! Async.Sleep Threading.Timeout.Infinite }
                     disconnect = fun () -> async { () } } }
         let heard = Collections.Concurrent.ConcurrentQueue<string>()
         let library =
@@ -1715,3 +1718,224 @@ type ``Profile pictures are replaced, never removed``() =
 
         File.Exists leftover |> should equal false
         ImageCache.tryLoadCurrent author "https://a.example/old.jpg" reopened |> should equal (Some [| 1uy |])
+
+
+type ``Relays are connected again when they fail or lose their connection``() =
+
+    let feed = [Nostra.Client.Request.Filter.all]
+
+    /// The application chose these relays, each one is connected, and it subscribed to "feed"
+    let chosen (relays: Uri list) =
+        let state, _ = updateAll [ for relay in relays -> ConnectToRelay relay ] (State.empty dummyConnector)
+        let connectedState, _ = connected relays state
+        update (Subscribe (Application, "feed", feed)) connectedState |> fst
+
+    let clientOf (relay: Uri) (state: LibraryState) =
+        (RelayPool.tryGetRelay relay state.RelayPool).Value.Client.Value
+
+    let statusOf (relay: Uri) (state: LibraryState) =
+        RelayPool.tryGetRelay relay state.RelayPool |> Option.map _.Status
+
+    let retries effects =
+        effects |> List.choose (function DispatchAfter (delay, RetryRelay (uri, failures)) -> Some (uri, failures, delay) | _ -> None)
+
+    let allEose effects = effects |> List.choose (function AllEoseReceived id -> Some id | _ -> None)
+
+    let ackEffects effects =
+        effects |> List.choose (function NotifyAckListeners (uri, eventId, accepted, _, _) -> Some (uri, eventId, accepted) | _ -> None)
+
+    /// The relay's connection broke
+    let drop (relay: Uri) (state: LibraryState) =
+        update (RelayDisconnected (relay, clientOf relay state, "reset")) state
+
+    /// The relay lost its connection, was tried again and connected
+    let reconnected (relay: Uri) (state: LibraryState) =
+        let dropped, _ = drop relay state
+        let retried, _ = update (RetryRelay (relay, 1)) dropped
+        connected [relay] retried
+
+    [<Fact>]
+    let ``A relay that loses its connection is marked failed and tried again a second later`` () =
+        let dropped, effects = drop testUri1 (chosen [testUri1])
+
+        statusOf testUri1 dropped |> should equal (Some (Failed "connection lost: reset"))
+        retries effects |> should equal [testUri1, 1, TimeSpan.FromSeconds 1.0]
+
+    [<Fact>]
+    let ``A relay tried again connects and gets its subscriptions again`` () =
+        let dropped, _ = drop testUri1 (chosen [testUri1])
+
+        let retried, retryEffects = update (RetryRelay (testUri1, 1)) dropped
+        let finalState, effects = connected [testUri1] retried
+
+        connectEffects retryEffects |> should equal [testUri1]
+        subscribedOn "feed" finalState effects |> should equal [string testUri1]
+        effects |> List.exists (function StartListeningEffect _ -> true | _ -> false) |> should equal true
+
+    [<Fact>]
+    let ``The end of a connection that another replaced changes nothing`` () =
+        let state = chosen [testUri1]
+        let old = clientOf testUri1 state
+        let replaced, _ = reconnected testUri1 state
+
+        let finalState, effects = update (RelayDisconnected (testUri1, old, "reset")) replaced
+
+        effects |> should be Empty
+        statusOf testUri1 finalState |> should equal (Some Connected)
+
+    [<Fact>]
+    let ``The end of a connection Ndk closed changes nothing`` () =
+        let state = chosen [testUri1]
+        let client = clientOf testUri1 state
+        let closed, _ = update (DisconnectFromRelay testUri1) state
+
+        let finalState, effects = update (RelayDisconnected (testUri1, client, "aborted")) closed
+
+        effects |> should be Empty
+        RelayPool.hasRelay testUri1 finalState.RelayPool |> should equal false
+
+    [<Fact>]
+    let ``Each failure in a row doubles the wait, up to a minute`` () =
+        [1; 2; 3; 4; 7; 20] |> List.map (retryDelay >> _.TotalSeconds) |> should equal [1.0; 2.0; 4.0; 8.0; 60.0; 60.0]
+
+    [<Fact>]
+    let ``A relay that fails to connect again waits longer`` () =
+        let dropped, _ = drop testUri1 (chosen [testUri1])
+        let retried, _ = update (RetryRelay (testUri1, 1)) dropped
+
+        let _, effects = update (RelayFailed (testUri1, "refused")) retried
+
+        retries effects |> should equal [testUri1, 2, TimeSpan.FromSeconds 2.0]
+
+    [<Fact>]
+    let ``A relay that drops a new connection at once waits longer`` () =
+        let flapping, _ = reconnected testUri1 (chosen [testUri1])
+
+        let _, effects = drop testUri1 flapping
+
+        retries effects |> should equal [testUri1, 2, TimeSpan.FromSeconds 2.0]
+
+    [<Fact>]
+    let ``A relay forgets its failures once a connection lasts`` () =
+        let steady, effects = reconnected testUri1 (chosen [testUri1])
+        let client = clientOf testUri1 steady
+        effects
+        |> List.exists (function
+            | DispatchAfter (delay, RelayStayedConnected (uri, c)) -> delay = steadyAfter && uri = testUri1 && obj.ReferenceEquals (c, client)
+            | _ -> false)
+        |> should equal true
+
+        let lasted, _ = update (RelayStayedConnected (testUri1, client)) steady
+        let _, dropEffects = drop testUri1 lasted
+
+        lasted.RelayFailures |> should be Empty
+        retries dropEffects |> should equal [testUri1, 1, TimeSpan.FromSeconds 1.0]
+
+    [<Fact>]
+    let ``A retry for an older failure is ignored`` () =
+        let dropped, _ = drop testUri1 (chosen [testUri1])
+        let retried, _ = update (RetryRelay (testUri1, 1)) dropped
+        let failedAgain, _ = update (RelayFailed (testUri1, "refused")) retried
+
+        let _, effects = update (RetryRelay (testUri1, 1)) failedAgain
+
+        connectEffects effects |> should be Empty
+
+    [<Fact>]
+    let ``A relay of an account is tried again`` () =
+        let _, account, listed = accountListing [testUri2] (State.empty dummyConnector)
+        let added, _ = update (AddAccount account) listed
+
+        let _, effects = update (RelayFailed (testUri2, "refused")) added
+
+        retries effects |> should equal [testUri2, 1, TimeSpan.FromSeconds 1.0]
+
+    [<Fact>]
+    let ``A relay open only for a subscription that names it is not tried again`` () =
+        let hinted = Uri "wss://hinted.example.com"
+        let named, _ = update (SubscribeOn (Application, "find", [hinted], feed)) (chosen [testUri1])
+
+        let _, effects = update (RelayFailed (hinted, "refused")) named
+
+        retries effects |> should be Empty
+
+    [<Fact>]
+    let ``A change of network tries the failed relays at once`` () =
+        let dropped, _ = drop testUri1 (chosen [testUri1])
+
+        let _, effects = update RetryFailedRelays dropped
+
+        connectEffects effects |> should equal [testUri1]
+
+    [<Fact>]
+    let ``The failures of a relay nothing needs are forgotten`` () =
+        let dropped, _ = drop testUri1 (chosen [testUri1])
+
+        let finalState, _ = update (DisconnectFromRelay testUri1) dropped
+
+        finalState.RelayFailures |> should be Empty
+        RelayPool.hasRelay testUri1 finalState.RelayPool |> should equal false
+
+    [<Fact>]
+    let ``The events a relay had not answered are refused when it loses its connection`` () =
+        let event = createTestEvent DateTime.UtcNow "hello"
+        let published, _ = update (PublishTo ([testUri1], event)) (chosen [testUri1])
+
+        let dropped, effects = drop testUri1 published
+        let _, timeoutEffects = update (PublishTimedOut (testUri1, event.Id)) dropped
+
+        ackEffects effects |> should equal [testUri1, event.Id, false]
+        dropped.AwaitingOk |> should be Empty
+        timeoutEffects |> should be Empty
+
+    [<Fact>]
+    let ``A subscription stops waiting for a relay that lost its connection`` () =
+        let answered, _ = update (RelayMessageReceived (testUri1, Nostra.Client.Response.RMEOSE "feed")) (chosen [testUri1; testUri2])
+
+        let _, effects = drop testUri2 answered
+
+        allEose effects |> should equal ["feed"]
+
+    [<Fact>]
+    let ``A named relay tried again is not waited for again`` () =
+        let named, _ = update (SubscribeOn (Application, "find", [testUri2], feed)) (chosen [testUri1; testUri2])
+        let answered, _ = update (RelayMessageReceived (testUri1, Nostra.Client.Response.RMEOSE "find")) named
+        let dropped, dropEffects = drop testUri2 answered
+        let retried, _ = update (RetryRelay (testUri2, 1)) dropped
+
+        let _, effects = update (RelayFailed (testUri2, "refused")) retried
+
+        allEose dropEffects |> should equal ["find"]
+        allEose effects |> should be Empty
+
+    [<Fact>]
+    let ``Ndk connects again to a relay that closed the connection`` () =
+        let connections = ref 0
+        // A relay that closes the first connection at once, and keeps the next
+        let closingOnce : ConnectToRelay =
+            fun _ _ -> async {
+                let connection = Threading.Interlocked.Increment &connections.contents
+                return
+                    { createMockClient () with
+                        startListening = fun _ _ -> async {
+                            if connection > 1 then do! Async.Sleep Threading.Timeout.Infinite } } }
+        let library =
+            Library.create closingOnce (Path.GetTempPath ()) EventStore.noOp
+                Library.noOpAllEoseHandler Library.noOpSubscriptionClosedHandler Threading.CancellationToken.None
+        let status () = RelayPool.tryGetRelay testUri1 (library.GetRelayPool ()) |> Option.map _.Status
+
+        library.Connect testUri1
+        let deadline = DateTime.UtcNow.AddSeconds 10.0
+        while (connections.Value < 2 || status () <> Some Connected) && DateTime.UtcNow < deadline do
+            Threading.Thread.Sleep 20
+
+        connections.Value |> should equal 2
+        status () |> should equal (Some Connected)
+
+    [<Fact>]
+    let ``A connection that broke says why, and one that stopped answering says so`` () =
+        let broken = AggregateException (Net.WebSockets.WebSocketException "The remote party closed the WebSocket connection")
+        let silent = AggregateException (Threading.Tasks.TaskCanceledException ())
+
+        EffectExecutor.listeningError broken |> should equal "The remote party closed the WebSocket connection"
+        EffectExecutor.listeningError silent |> should equal "the relay stopped answering"

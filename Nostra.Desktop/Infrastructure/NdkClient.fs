@@ -127,7 +127,8 @@ module NdkClient =
         ndk.Library.Dispatch (Msg.AddAckListener (State.newListenerId (), fun (uri: Uri) eventId accepted reason ->
             handlers.OnPublishResult uri.OriginalString eventId accepted reason))
 
-    /// Connects a relay and keeps it connected until `disconnect`. A relay that failed is tried again.
+    /// Connects a relay and keeps it connected until `disconnect`: Ndk connects it again when it
+    /// fails or loses its connection. A relay that failed is tried again at once.
     let connect (url: string) (ndk: NdkClient) : Result<unit, string> =
         match tryUri url with
         | None -> Error $"Invalid relay URL: {url}"
