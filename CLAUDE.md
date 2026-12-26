@@ -8,7 +8,7 @@ records instead of classes, pipelines, Option/Result, companion modules next to 
 
 | Project | What it is | Depends on |
 |---|---|---|
-| `Nostra` | Protocol: keys, events, tags, filters, NIP-19 (`Shareable`, naddr included), NIP-13 proof of work (`Event.proofOfWork`), NIP-11 relay information (`RelayInformation`), note content (`Content`, `Markdown`), relay client, Blossom media servers (`Blossom`, see below) | none |
+| `Nostra` | Protocol: keys, events, tags, filters, NIP-19 (`Shareable`, naddr included), NIP-13 proof of work (`Event.proofOfWork`, mined with `Event.withProofOfWork`), NIP-11 relay information (`RelayInformation`), note content (`Content`, `Markdown`), relay client, Blossom media servers (`Blossom`, see below) | none |
 | `Nostra.Ndk` | Relay pool, accounts, subscriptions, dedup, event store. One file: `Library.fs` | Nostra |
 | `Nostra.Desktop` | Avalonia + FuncUI Elmish client | Nostra, Nostra.Ndk |
 | `Nostra.Relay` | sqlite relay | Nostra |
@@ -152,7 +152,18 @@ Concepts:
 - **Subscription owner**: `Application`, `Account of AuthorId` or `NamedRelaysOnly` (the relays the
   subscription names, and no others: a relay's notes). An account's subscriptions also
   go to its NIP-65 relays. `RemoveAccount` closes them, and drops relays nothing else needs.
+- **What a relay did with a subscription**: `State.EoseReceived` records the relays that sent its EOSE,
+  `State.ClosedByRelay` those that ended it (CLOSED, which counts as EOSE too) with their reason.
+  `subscriptionsOn uri state` lists the subscriptions a connected relay gets (`RelaySubscription`:
+  its id, the `Subscription`, whether it goes there only as a relay it names, and its progress:
+  `Sending`, `Live` or `Closed reason`). A CLOSED is forgotten once the relay no longer gets the
+  subscription (`forgetClosed`, after every message: closed, no longer sent there, or the connection
+  lost). A subscription made again with the same id forgets both records for it: the relays answer anew.
 - `State.Users`: the latest profile, contacts and relay list of each author, keyed by pubkey bytes.
+  Each remembers the event it was read from (`ProfileFrom`, `FollowsFrom`, `RelaysFrom`, a `Stamp`),
+  and only an event that replaces it (`EventStore.replaces`: later, or the lower id in the same
+  second) changes it: relays send outdated versions, which used to replace newer ones in any order.
+  `holdsUserMetadata` says whether an event is the one kept.
   A follow list is kept as the bytes of its keys (`UserMetadata.Follows`, set with `withFollows`),
   and made into `AuthorId`s only when `Contacts` is read: making one checks it is a point of the
   curve, which is slow, and the web of trust counts the bytes. Read `Contacts` only for the few
@@ -195,14 +206,19 @@ wiring in `MainWindow`. Folders, in compile order:
 - `Domain/`: `Profile`, `Note`, cached variants, view models.
 - `Infrastructure/Types.fs`: `Account` (with `Account.parseKey` for nsec, npub or hex public key),
   `FeedEvent` (with `Media`, what its "imeta" tags say of the files it links to: `Content.mediaOf`), `AppPage`, `NoteSource` (what a list of notes shows), the relay and stats types, and what others did with a note:
-  `Reaction`, `Zap`, `NoteRepost`, collected per note in `NoteInteractions`.
+  `Reaction`, `Zap`, `NoteRepost`, collected per note in `NoteInteractions`; and what the account is
+  told of: `Notification` (its `NotificationAction`), and when it last looked (`NotificationsSeen`).
 - `Infrastructure/AccountStore.fs`: the accounts file (`~/.local/share/nostra/accounts.json` on
   Linux, next to Ndk's `events.jsonl`): each account's public key and nsec, and the account shown last.
   Names and pictures come from the stored profiles. Written whole through a temporary file created
   with mode 0600; a file that cannot be read is moved aside (`setAside`) rather than overwritten.
 - `Infrastructure/SettingsStore.fs`: the settings file, `settings.json` next to the accounts file
-  (`pathNextTo`): Settings > Content's choice for each kind of picture. Written when a choice
+  (`pathNextTo`): Settings > Content's choice for each kind of picture, and each account's proof
+  of work ("proofOfWork": bits by the hex of its public key, left out at 0). Written when a choice
   changes; a setting it lacks, or a value the app does not know, keeps its default.
+- `Infrastructure/NotificationsStore.fs`: `notifications.json`, next to the accounts file: when each
+  saved account last looked at its notifications (see Notifications). An entry it cannot read is left
+  out: that account's notifications count as never seen.
 - `Infrastructure/PictureCache.fs`: `PictureCache`, the pictures kept on disk, a folder for each
   kind under `~/.local/share/nostra/pictures`, each file named after the SHA-256 of its URL; and
   `PictureSource`, what a picture control is given to load: its URL, or `cachedIn folder url` for
@@ -218,9 +234,13 @@ wiring in `MainWindow`. Folders, in compile order:
 - `Infrastructure/DomainStore.fs`: central store of profiles, notes, contacts and bookmarks, changed through `StoreMsg`,
   and of relays' information documents (`relayDocument`, `setRelayDocument`, keyed by
   `RelayInformation.normalizeUrl`: `DocumentLoading`, `DocumentLoaded` with its JSON, `DocumentFailed`),
-  and their logs (`relayLog`, `logRelay`: the latest `RelayLog.size` entries of each relay).
+  and their logs (`relayLog`, `logRelay`: the latest `RelayLog.size` entries of each relay), and
+  the subscriptions each connected relay gets (`relaySubscriptions`: None while it is not connected),
+  set from every relay snapshot.
 - `Infrastructure/NdkClient.fs`: the app's wrapper around Ndk. `Handlers` receives the callbacks.
-  `Owners` maps each subscription id to its account. `watch` polls a relay snapshot every second.
+  `Owners` maps each subscription id to its account. `watch` polls a relay snapshot every second
+  (`Snapshot`: the relays' statuses, counts, and `RelaySubscriptions`, Ndk's `subscriptionsOn` for
+  each connected relay).
   Ndk takes its all-EOSE and CLOSED callbacks when it is created (`createWith`), so they go through
   references (`AllEoseHandler`, `SubscriptionClosedHandler`) that `attach` sets.
   `createWith` sets the app's spam filter (`spamFilter`: follows trusted; others' notes and comments hidden
@@ -229,10 +249,13 @@ wiring in `MainWindow`. Folders, in compile order:
   relays it names (up to 8), which Ndk connects for it, and `subscribeOnly` sends it to them alone.
 - `Infrastructure/NostrService.fs`: filters and subscriptions (`fetchAccountMetadata`,
   `subscribeMetadataOnly`, `subscribeEventsOnly`, `subscribeThread`, `subscribeSeenOn`,
-  `subscribeAuthorPage`, `subscribeNoteList`, `subscribeLookup`, `fetchProfiles`, `fetchEvents`, `fetchFollowLists`; `noteFilter`, `hasHashtag`, and for
+  `subscribeAuthorPage`, `subscribeNoteList`, `subscribeLookup`, `fetchProfiles`, `fetchEvents`, `fetchFollowLists`,
+  `subscribeNotifications`, `fetchNotifiedNotes`; `noteFilter`, `hasHashtag`, and for
   an naddr `addressFilter` and `isAt`),
-  `classifyEvent`, NIP-10 `extractReplyTo`/`extractRoot`, reactions, reposts and zap receipts
-  (`zapOf`, `bolt11Sats`), signing `Publication`s, NIP-05, relay information documents
+  `subscriptionPurpose` (what one of the app's subscriptions is for, in words, by its id's prefix:
+  a new kind of subscription needs a line there),
+  `classifyEvent`, `notificationOf` (with `mayNotify`, its cheap check), NIP-10 `extractReplyTo`/`extractRoot`, reactions, reposts and zap receipts
+  (`zapOf`, `bolt11Sats`), signing `Publication`s (with proof of work), NIP-05, relay information documents
   (`fetchRelayDocument`, NIP-11; some relays refuse a request without a User-Agent), URL previews and full-size pictures
   for the image viewer (`downloadPicture`), and uploads to the account's media servers (`uploadMedia`).
   - A link to a post on X (`tweetId`) is read with X's oEmbed API (publish.x.com/oembed): x.com's
@@ -240,6 +263,11 @@ wiring in `MainWindow`. Folders, in compile order:
     (jf.x.com/images/media-preview/<id>), asked for only when the post has a pic.x.com link. The
     embed has no profile picture: the card shows the author's initial.
 - `Views/`: one module per screen. `Navigation` is the sidebar and owns the account list and `CurrentAccount`.
+  Its menu's icons are emoji, except the notifications bell, a path (`bellIcon`) so that it takes a color.
+  `History` holds the pages shown before the current one, the latest first (at most `historyLimit`, 20).
+  The other pages (Notifications, Bookmarks, Search, Settings) have a "← Back" button left of their
+  title (`Common.backButton`, `Common.headerWithBack`) that sends `GoBack`, to Home when the history
+  is empty. Home, the feed, has none: its pages have their own.
   `Home` contains `Feed`, the compose box, the thread (`Thread.fs`), an author's page (`Author.fs`) and
   lists of notes (`NoteList.fs`: an author's, or a hashtag's), a relay's page (`RelayPage.fs`), the image viewer (`ImageViewer.fs`)
   and the video player (`VideoPlayer.fs`).
@@ -257,8 +285,8 @@ wiring in `MainWindow`. Folders, in compile order:
     loads or when it has none. `relayIcon` passes it a relay's NIP-11 icon; a media server's row
     passes its favicon. `relayRow` draws a relay as its icon, name and address, which opens
     its page on a click, with extra controls on its right. Every list of relays uses it.
-  - A note card's header has its author, its age, and its proof of work (`FeedEvent.ProofOfWork`,
-    a pickaxe and the bits) when it has a "nonce" tag. Reply, Repost and Quote are icons, drawn as paths.
+  - A note card's header has its author and its age. Its proof of work shows on its Event Info page
+    (see Event Info). Reply, Repost and Quote are icons, drawn as paths.
   - A repost (kind 6) has the repost icon, in green, under the reposter's picture, and "reposted"
     after their name. The note it reposts is drawn as a quote.
   - Settings > Account shows the current account's npub, nprofile (with up to 3 relays of its
@@ -279,6 +307,8 @@ wiring in `MainWindow`. Folders, in compile order:
     or cancel. What is sent is trimmed.
   - A picture or video pasted in it, dropped on it or chosen with "Attach" is uploaded to the
     account's media servers (see Media servers).
+  - "PoW", right of "Preview", is the note's proof of work in bits: the account's (see Proof of
+    work) until changed for this note (`ComposerProofOfWork`, reset on send or cancel).
   - "Preview" (`ToggleComposerPreview`, `ComposerPreview`, kept for the next note) shows over
     the buttons how the note will look, as it is typed: `Feed.noteCard` draws the trimmed text as
     a note of the account shown (`composePreview`, a `FeedEvent` with a zero id), with a bar in
@@ -346,6 +376,14 @@ which stay hidden where they were, and Back takes it away. A thread can open ove
   `WatchThread`/`UnwatchThread`, `WatchAuthor`/`UnwatchAuthor` and `LoadNotes`/`UnwatchNotes`.
   The pages themselves only say `Close`.
 - `ThreadMsg`, `AuthorMsg`, `NotesMsg`, `ImageMsg`, `VideoMsg` and `RelayMsg` go to the topmost page of their kind (`changeTopmost`).
+- Another page opens one of Home's (a notification's thread, what Search found, a relay of
+  Settings) with App's `openInHome`: `Home.OpenFrom (page, feedMsg)` opens it over Home's pages
+  and sends `ShowHome` when it opened something (a repost from Notifications opens nothing).
+  `Home.Model.Returns` remembers how many pages were under it and the page it came from: closing
+  it sends `ReturnTo`, and App goes back there (`Navigation.GoBackTo`). Nothing opened in Home may
+  show in place of a page under it (`onTopMayChange`): a notification's note opens in a thread of
+  its own even over a thread, which Back would otherwise go through first. A reply or a quote opens
+  the compose box, with nothing to go back from.
 - Hidden pages are drawn too, after the feed and in the order they were opened: FuncUI matches
   children by position, so this keeps their controls, and their scroll positions, when one closes.
 
@@ -353,14 +391,19 @@ which stay hidden where they were, and Back takes it away. A thread can open ove
 `Feed.eventInfoView`. It draws a note (the kinds a note card draws: notes, reposts, comments,
 highlights) with `Feed.noteCard` (kind and date in place of its buttons), and another event with a
 card of what it says (`contentsCard`), then cards in the style of Settings > Account
-(`Common.infoCard`): its ids with the nevent's QR code (and its note id for a note), its author, the
+(`Common.infoCard`): its ids with the nevent's QR code (and its note id for a note), its proof of work
+in bits when it has a NIP-13 "nonce" tag (`FeedEvent.ProofOfWork`), and the app it was
+published with when its NIP-89 "client" tag says (`clientOf`: the name, also after the date under a
+note, and the app's kind 31990 handler as an naddr when the tag gives its address), its author, the
 relays it was seen on and the signed event (its content when it has one, and its JSON; a repost's
 real content, not the link its `FeedEvent` holds). Every value can be copied
 (`copyableField`, `copyableBox` for each relay). Its relays come from
 `NdkClient.seenOn`, like the thread's: App's `EventInfoShown` opens a subscription for the note's id
 (`subscribeSeenOn`, ids prefixed "info-", its events dropped) so the relays that have it send it
 again, and every relay snapshot adds the new ones through `Feed.EventInfoRelaysSeen`.
-`EventInfoClosed` and `leaveAccount` close it.
+It is closed once every relay answered (`isOneShot`): a relay that answered will not send that
+event again, and an open subscription takes one of the few each relay allows. `EventInfoClosed`
+and `leaveAccount` close it sooner.
 - Any event Ndk holds can be shown: `Feed.InspectEvent` (an event id) goes up to App as Home's
   `InspectEvent`, which finds it with `NdkClient.tryEvent` and sends `Feed.ViewEventInfo`. Nothing
   happens for an event Ndk does not hold. Ndk holds every event a relay sent that the spam filter
@@ -508,6 +551,25 @@ They are saved in settings.json (`SettingsStore`).
 - The loader's memory cache is keyed by source, so a picture whose choice changes between
   `Display` and `DisplayAndCache` is downloaded again.
 
+**Proof of work** (Settings > Content, "Publishing"). Each account has a number of bits (0 to
+`ProofOfWork.maxBits`, 32) of NIP-13 proof of work for the events it publishes: notes, replies,
+reposts and its list of media servers. The authorizations sent to media servers (kind 24242) get none.
+- App keeps them by account (`Model.ProofOfWork`, `ProofOfWork.ofAccount`), saved in settings.json.
+  `showAccount` copies the account's into `Settings.Model.ProofOfWork`, which the card shows;
+  `ProofOfWorkChanged` comes back through the `SettingsMsg` branch of update, which saves the file.
+  It is disabled for an account without its secret key.
+- The input is `Common.proofOfWorkInput` (a `NumericUpDown`), in Settings and in the compose box.
+  It hears the values the view sets too, which are the model's already.
+- `NostrService.signPublication` takes the bits; `Event.withProofOfWork` (in Nostra) adds the "nonce"
+  tag `["nonce", n, bits]`, trying nonces on every core but one. Only the nonce changes between
+  tries: what is hashed before and after it is serialized once. On 16 cores, 20 bits take ~0.1 s,
+  24 bits 1-3 s; each bit doubles it.
+- App's `publish` sends `MinePublication` when there are bits: it runs off the UI thread with a
+  `CancellationTokenSource` (`Model.Mining`, a `Mining` each) and answers `PublicationMined`, which
+  publishes the event. Home shows a line for each with a Cancel (`CancelMining`, then
+  `StopMining`); a canceled note goes back to the compose box (its `onFailure`), unless another
+  account is shown by then. Settings > Media says when its list is being computed.
+
 **Media servers** (Settings > Media, `MediaServers.fs`). The Blossom servers the account uploads
 its pictures and videos to, the default one first. The list is the account's kind 10063 event
 (BUD-03) on its relays, not a setting of the app's: other clients go by the same list, and a server
@@ -565,6 +627,12 @@ its text on GitHub); its limitations, fees and policies; and the document's JSON
 - `RelayInformation.parse` is lenient: relays send numbers as text, nulls, empty strings and keys
   of their own. A limitation is a `Number`, a `Flag` or `Text`.
 - A relay without an icon in its document shows a letter: the site's favicon is not tried.
+- "Subscriptions": what the app asks of the relay now, from the store's `relaySubscriptions` (so
+  up to a second late). Each subscription shows what it is for (`subscriptionPurpose`), its id, whom
+  it is for, a label for its progress (Sending until EOSE, Live, or Closed with the relay's reason),
+  each filter's fields in words (a few accounts by name, or how many) and, on "Show request"
+  (`ShownRequests`, `ToggleRequest`), the REQ the relay got as JSON, to copy. The description gives
+  the relay's `max_subscriptions` when its document states one.
 - At the bottom, "Notices and errors": the latest 20 things the relay told the app or that went
   wrong with it, since the app started (`RelayLogEntry`, in the store's `RelayLogs`): its NOTICEs, the
   subscriptions it ended with a reason (CLOSED; an empty CLOSED answering the app's CLOSE is not
@@ -586,6 +654,48 @@ refused and cleared from the box. Search finds nothing itself: `Find` makes App 
   key: `ThreadShown` and `AuthorShown` subscribe on them too.
 - Home shows a page Search opened even without an account (`Home.showsPage`).
 
+**Notifications** (`Notifications.fs`). What others did that concerns the account shown, each an
+event of someone else's that tags it ("p"), read by `NostrService.notificationOf`: replies (NIP-10;
+"Replied to your note", or "in a thread you are in" when the note it answers is someone else's),
+comments (NIP-22), quotes (a "q" tag naming the account as the author, or no author), mentions (a
+note that tags it without replying or quoting), reactions (only when the last "p" tag is the
+account, as NIP-25 says: reactions copy the reacted note's other "p" tags), zaps (the receipt's "p"
+is who was paid; a zap of the profile has no note) and direct messages: NIP-04 (kind 4) and NIP-17
+gift wraps (`Kind.GiftWrap`, 1059, whose sender is sealed inside). The app cannot read either yet.
+Reposts are not notifications.
+- `showAccount` opens `subscribeNotifications` (ids prefixed "notifications-", a limit for each
+  group of kinds so reactions leave room for replies; kept until Ndk removes the account). Direct
+  messages go in a subscription of their own ("messages-"): a relay that wants a login (NIP-42,
+  which the app cannot give yet) refuses the whole request with CLOSED "auth-required:", and asked
+  with the rest, the public notifications were lost with them. `showAccount` also reads
+  what Ndk stored (`storedNotifications`, off the UI thread, once Ndk has the account
+  (`NdkClient.awaitAccount`): the spam filter trusts the accounts and whom they follow). Stored
+  ones go through `NdkClient.accepted`.
+- Ndk passes an event on once, with the first subscription that brought it, so `onEvent` checks
+  every event (`mayNotify`, then `notificationOf` for each of `NdkClient.accounts`), whatever
+  subscription brought it: a reply in the feed or a thread is a notification too
+  (`NotificationReceived`). The notifications subscription's notes go to no feed; its reactions
+  and zaps count for their notes as anywhere.
+- `receiveNotifications` sends the notes among them to `Feed.ThreadNotesReceived` (the page draws
+  them with `Feed.noteCard`, from the feed's cache) and asks for the profiles of who did them
+  (`Feed.ProfilesWanted`). The notes they are about are wanted once (`NotesWanted`), batched
+  (`QueueNotifiedNotes`), taken from Ndk or fetched (`fetchNotifiedNotes`, ids prefixed "notified-",
+  for the feed's cache only). The newest `Notifications.limit` (300) are kept.
+- New: dated after the account last looked (`NotificationsSeen.At`), or less than a margin before
+  it (1 h, as relays deliver late; 2 days more for a gift wrap, dated back) and not among those it
+  saw then (`Ids`, which also keeps a future-dated one from staying new). Never looked: all new.
+- Opening the page (`Opened`, from Navigation's `PageChanged`) and leaving it (`Left`: what came
+  while it was open) mark them seen, saved in `notifications.json` (not for a visited account).
+  `SeenBefore` keeps the earlier time: the page tints and dots the ones new since then.
+- The bell (`Navigation.view`'s `unread`) is amber, with a red count (99+ above 99), while any are
+  new, and not while the page is shown. A switch of account on the page marks the old account's
+  seen and opens the new one's.
+- A note card's messages go through App's `FromNotifications`: Home opens what they open (a
+  thread, an author's page, a picture...) and the app goes to Home, until Back on that page goes
+  back to Notifications (see Pages over the feed). A click on a reaction or zap
+  opens the note's thread (`ShowNote`), once the note is loaded; a click on a profile picture opens the
+  author's page.
+
 **Child module pattern.** Each view module has `Model`, `Msg`, `ExternalMsg`, `init` and
 `update : Msg -> Model -> Model * ExternalMsg`. App wraps child messages (`HomeMsg`, ...) and reacts
 to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App does.
@@ -595,7 +705,10 @@ to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App 
 2. `App.initializeNostrClient` turns the event (with its subscription id and owner) into an App
    `Msg` with `classifyEvent`: `NostrEventReceived (owner, note)`, `NostrProfileReceived`,
    `NostrContactsReceived` or `NostrRelayListReceived`. Reposts, reactions, zaps and the notes of a
-   thread subscription go straight to the feed's messages.
+   thread subscription go straight to the feed's messages. Before that, an event that tells the
+   account something also becomes `NotificationReceived` (see Notifications). A profile, follow list
+   or relay list older than the one Ndk keeps for its author is dropped (`NdkClient.isNewestOf`):
+   Ndk passes it on all the same, as a new event.
 3. `MainWindow` posts every dispatch to the UI thread with `Dispatcher.UIThread.Post`.
 
 **Account startup ("metadata first").**
@@ -609,7 +722,12 @@ to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App 
    for them. The subscription is recorded in `PendingMetadataSubscriptions`. It also asks for
    their follow lists (`fetchFollowLists`, ids prefixed "follows-", once per author while the
    account is shown: `FollowListsAsked`), which Ndk keeps for the web of trust; the app drops them.
-3. Its EOSE (`MetadataEoseReceived`) starts `subscribeEventsOnly` for the notes and reposts (kinds 1 and 6).
+3. Its EOSE (`MetadataEoseReceived`) starts `subscribeEventsOnly` for the notes and reposts (kinds 1 and 6),
+   at once when Ndk holds every contact's profile and relay list. The feed has one such subscription
+   (`FeedSubscription`, through `subscribeFeed`): a follow list arriving later (the stored one at
+   startup, then a newer one from a relay) closes the one made before, and drops the metadata
+   subscription still pending for the earlier list. Both stayed open before, and relays sent every
+   note twice.
 4. Missing notes and profiles are batched: `QueueNoteFetches` and `QueueProfileFetches`, then the
    `FetchQueued*` messages after 300 ms.
 

@@ -1939,3 +1939,128 @@ type ``Relays are connected again when they fail or lose their connection``() =
 
         EffectExecutor.listeningError broken |> should equal "The remote party closed the WebSocket connection"
         EffectExecutor.listeningError silent |> should equal "the relay stopped answering"
+
+
+type ``The subscriptions a relay gets``() =
+
+    let feed = [Nostra.Client.Request.Filter.all]
+
+    /// The application chose these relays, each one is connected, and it subscribed to "feed"
+    let chosen (relays: Uri list) =
+        let state, _ = updateAll [ for relay in relays -> ConnectToRelay relay ] (State.empty dummyConnector)
+        let connectedState, _ = connected relays state
+        update (Subscribe (Application, "feed", feed)) connectedState |> fst
+
+    let received (relay: Uri) message (state: LibraryState) =
+        update (RelayMessageReceived (relay, message)) state |> fst
+
+    let progress (relay: Uri) (state: LibraryState) =
+        subscriptionsOn relay state |> List.map (fun subscription -> subscription.Id, subscription.Progress)
+
+    let clientOf (relay: Uri) (state: LibraryState) =
+        (RelayPool.tryGetRelay relay state.RelayPool).Value.Client.Value
+
+    [<Fact>]
+    let ``A connected relay lists the subscriptions it gets, sending until its EOSE`` () =
+        let state = chosen [testUri1; testUri2]
+
+        let answered = received testUri1 (Nostra.Client.Response.RMEOSE "feed") state
+
+        progress testUri1 answered |> should equal ["feed", Live]
+        progress testUri2 answered |> should equal ["feed", Sending]
+        (subscriptionsOn testUri1 answered |> List.exactlyOne).Subscription.Filters |> should equal feed
+
+    [<Fact>]
+    let ``A relay that ends a subscription says why, until the subscription is sent again`` () =
+        let state = chosen [testUri1; testUri2]
+
+        let closed = received testUri1 (Nostra.Client.Response.RMClosed ("feed", "auth-required: log in first")) state
+        let resent, _ = update (Subscribe (Application, "feed", feed)) closed
+
+        progress testUri1 closed |> should equal ["feed", Closed "auth-required: log in first"]
+        progress testUri2 closed |> should equal ["feed", Sending]
+        progress testUri1 resent |> should equal ["feed", Sending]
+
+    [<Fact>]
+    let ``What a relay said of a subscription is forgotten once it loses its connection, or the subscription closes`` () =
+        let closed = received testUri1 (Nostra.Client.Response.RMClosed ("feed", "rate-limited")) (chosen [testUri1])
+
+        let dropped, _ = update (RelayDisconnected (testUri1, clientOf testUri1 closed, "reset")) closed
+        let unsubscribed, _ = update (Unsubscribe "feed") closed
+
+        subscriptionsOn testUri1 dropped |> should be Empty
+        dropped.ClosedByRelay |> should be Empty
+        unsubscribed.ClosedByRelay |> should be Empty
+
+    [<Fact>]
+    let ``A relay a subscription names lists it as named`` () =
+        let named, _ = update (SubscribeOn (NamedRelaysOnly, "relay-notes", [testUri2], feed)) (chosen [testUri1])
+
+        let connectedState, _ = connected [testUri2] named
+
+        subscriptionsOn testUri2 connectedState |> List.map (fun s -> s.Id, s.Named) |> should equal ["relay-notes", true]
+        subscriptionsOn testUri1 connectedState |> List.map (fun s -> s.Id, s.Named) |> should equal ["feed", false]
+
+
+type ``An author's profile, follow list and relay list are the newest received``() =
+
+    let secret = SecretKey.createNewRandom ()
+    let author = SecretKey.getPubKey secret
+    let someone () = SecretKey.getPubKey (SecretKey.createNewRandom ())
+
+    let signedAt (createdAt: DateTime) kind tags content =
+        Event.sign secret { Event.create kind tags content with CreatedAt = createdAt }
+
+    let minutesAgo (minutes: float) = DateTime.UtcNow.AddMinutes -minutes
+
+    let followList (createdAt: DateTime) (follows: AuthorId list) =
+        signedAt createdAt Kind.Contacts [ for follow in follows -> Tag ("p", [ AuthorId.toHex follow ]) ] ""
+
+    let receiveAll (events: Event list) =
+        updateAll [ for event in events -> EventReceived (testUri1, "metadata", event) ] (State.empty dummyConnector) |> fst
+
+    let userOf (state: LibraryState) = state.Users.[AuthorId.toBytes author]
+
+    let followsOf (state: LibraryState) = (userOf state).Contacts |> List.map AuthorId.toHex
+
+    [<Fact>]
+    let ``An older follow list a relay sends after a newer one changes nothing`` () =
+        let alice, bob = someone (), someone ()
+        let newer = followList (minutesAgo 1.0) [ alice; bob ]
+        let older = followList (minutesAgo 60.0) [ alice ]
+
+        let state = receiveAll [ newer; older ]
+
+        followsOf state |> should equal [ AuthorId.toHex alice; AuthorId.toHex bob ]
+        holdsUserMetadata newer state |> should equal true
+        holdsUserMetadata older state |> should equal false
+
+    [<Fact>]
+    let ``A newer follow list replaces an older one`` () =
+        let alice, bob = someone (), someone ()
+
+        let state = receiveAll [ followList (minutesAgo 60.0) [ alice ]; followList (minutesAgo 1.0) [ alice; bob ] ]
+
+        followsOf state |> should equal [ AuthorId.toHex alice; AuthorId.toHex bob ]
+
+    [<Fact>]
+    let ``An older profile or relay list changes nothing either`` () =
+        let state =
+            receiveAll [
+                signedAt (minutesAgo 1.0) Kind.Metadata [] """{"name":"new"}"""
+                signedAt (minutesAgo 60.0) Kind.Metadata [] """{"name":"old"}"""
+                signedAt (minutesAgo 1.0) Kind.RelayList [ Tag ("r", [ "wss://new.example" ]) ] ""
+                signedAt (minutesAgo 60.0) Kind.RelayList [ Tag ("r", [ "wss://old.example" ]) ] "" ]
+
+        (userOf state).Profile.Value.Name |> should equal "new"
+        (userOf state).Relays |> List.map fst |> should equal [ Uri "wss://new.example" ]
+
+    [<Fact>]
+    let ``Of two follow lists made in the same second, the one with the lower id is kept`` () =
+        let createdAt = DateTime.UtcNow
+        let one = followList createdAt [ someone () ]
+        let other = followList createdAt [ someone () ]
+        let lower, higher = if EventId.toHex one.Id < EventId.toHex other.Id then one, other else other, one
+
+        holdsUserMetadata lower (receiveAll [ lower; higher ]) |> should equal true
+        holdsUserMetadata lower (receiveAll [ higher; lower ]) |> should equal true

@@ -3,6 +3,7 @@ namespace Nostra
 open System
 open System.Security.Cryptography
 open System.Text
+open System.Threading
 open Microsoft.FSharp.Core
 open NBitcoin.Secp256k1
 open Thoth.Json.Net
@@ -21,6 +22,9 @@ type Kind =
     | ChannelMessage = 42
     | HideMessage = 43
     | MuteUser = 44
+    /// A gift wrap (NIP-59): an event sealed for the one its "p" tag names, such as a private
+    /// message (NIP-17). Signed by a key made for it, and dated up to 2 days back.
+    | GiftWrap = 1_059
     /// A comment (NIP-22): "E" names the root of its thread, "e" the event it answers
     | Comment = 1_111
     | GitPatch = 1_617
@@ -270,3 +274,74 @@ module Event =
             | 0 -> None
             | bits -> Some bits
         else None
+    // Whether a hash starts with at least `target` zero bits
+    let private startsWithZeroBits (target: int) (hash: byte[]) =
+        let whole = target / 8
+        let mutable zero = true
+        let mutable index = 0
+        while zero && index < whole do
+            zero <- hash[index] = 0uy
+            index <- index + 1
+        let rest = target % 8
+        zero && (rest = 0 || hash[whole] >>> (8 - rest) = 0uy)
+
+    // Tries the nonces start, start + step, start + 2 step... between `prefix` and `suffix` until
+    // one makes the hash start with `target` zero bits, which goes in `found`, another worker found
+    // one, or the work is canceled
+    let private mineFrom (prefix: byte[]) (suffix: byte[]) (target: int) (start: int64) (step: int64) (found: int64 ref) (cancellation: CancellationToken) =
+        // An int64 has at most 19 digits
+        let buffer = Array.zeroCreate<byte> (prefix.Length + 19 + suffix.Length)
+        Buffer.BlockCopy(prefix, 0, buffer, 0, prefix.Length)
+        let hash = Array.zeroCreate<byte> 32
+        let mutable nonce = start
+        let mutable digits = 0
+        let mutable tries = 0
+        while Volatile.Read &found.contents = -1L && not (tries % 1024 = 0 && cancellation.IsCancellationRequested) do
+            let mutable length = 1
+            let mutable rest = nonce / 10L
+            while rest > 0L do
+                length <- length + 1
+                rest <- rest / 10L
+            // The suffix moves only when the nonce gets a digit more
+            if length <> digits then
+                Buffer.BlockCopy(suffix, 0, buffer, prefix.Length + length, suffix.Length)
+                digits <- length
+            let mutable value = nonce
+            for position in prefix.Length + length - 1 .. -1 .. prefix.Length do
+                buffer[position] <- byte (48L + value % 10L)
+                value <- value / 10L
+            SHA256.HashData(ReadOnlySpan<byte>(buffer, 0, prefix.Length + length + suffix.Length), Span<byte>(hash)) |> ignore
+            if startsWithZeroBits target hash then
+                Interlocked.CompareExchange(&found.contents, nonce, -1L) |> ignore
+            nonce <- nonce + step
+            tries <- tries + 1
+
+    /// The event with a "nonce" tag that makes its id start with at least `target` zero bits, and
+    /// that says it aimed at that many (NIP-13). A nonce tag it had is replaced. Nonces are tried on
+    /// every core but one, at a low priority: each bit doubles the work. The calling thread waits
+    /// for them. Throws OperationCanceledException when canceled.
+    let withProofOfWork (author: AuthorId) (target: int) (cancellation: CancellationToken) (event: UnsignedEvent) : UnsignedEvent =
+        let withNonce (nonce: string) =
+            let others = event.Tags |> List.filter (fun (Tag (key, _)) -> key <> "nonce")
+            { event with Tags = others @ [ Tag ("nonce", [ nonce; string target ]) ] }
+        // Only the nonce changes from one try to the next: what is hashed before and after it
+        // stays the same. `["nonce","` is found once: in the other tags and the content, quotes
+        // are escaped.
+        let serialized = serializeForEventId author (withNonce "0")
+        let marker = "[\"nonce\",\""
+        let at = serialized.IndexOf(marker, StringComparison.Ordinal) + marker.Length
+        let prefix = Encoding.UTF8.GetBytes(serialized.Substring(0, at))
+        // After the "0"
+        let suffix = Encoding.UTF8.GetBytes(serialized.Substring(at + 1))
+        let workers = max 1 (Environment.ProcessorCount - 1)
+        let found = ref -1L
+        let threads =
+            [ for index in 0 .. workers - 1 ->
+                Thread(
+                    ThreadStart(fun () -> mineFrom prefix suffix target (int64 index) (int64 workers) found cancellation),
+                    IsBackground = true,
+                    Priority = ThreadPriority.BelowNormal) ]
+        for thread in threads do thread.Start()
+        for thread in threads do thread.Join()
+        cancellation.ThrowIfCancellationRequested()
+        withNonce (string found.Value)

@@ -191,6 +191,54 @@ module NoteInteractions =
         | "-" -> "👎"
         | content -> content
 
+/// What someone did that the account is told of (see `NostrService.notificationOf`)
+type NotificationAction =
+    /// A note replying to the account's note, or to a note in a thread it is in (NIP-10)
+    | Replied of FeedEvent
+    /// A comment (NIP-22) answering the account's note, or a note in a thread it is in
+    | Commented of FeedEvent
+    /// A note quoting one of the account's notes (a "q" tag, NIP-18)
+    | Quoted of FeedEvent
+    /// A note naming the account that neither replies nor quotes
+    | Mentioned of FeedEvent
+    /// A reaction (NIP-25) to the account's note, as `NoteInteractions.emoji` shows it
+    | Reacted of emoji: string
+    /// A zap (NIP-57) of the account's note, or of the account
+    | Zapped of sats: int64 * comment: string
+    /// A direct message (NIP-04, kind 4). The app cannot read it yet.
+    | DirectMessage
+    /// A private message (NIP-17), in a gift wrap (kind 1059) that seals its sender inside and
+    /// is dated up to 2 days back. The app cannot open it yet.
+    | PrivateMessage
+
+/// Something the account is told of: an event of someone else's that tags it ("p")
+type Notification = {
+    /// The event's
+    Id: EventId
+    /// Who did it. None: a private message, whose sender is sealed inside, or an anonymous zap
+    From: AuthorId option
+    CreatedAt: DateTime
+    /// The note it is about: the one replied to, commented on, quoted, reacted to or zapped
+    About: EventId option
+    Action: NotificationAction
+}
+
+module Notification =
+    /// The note of a reply, comment, quote or mention, which shows as a note card
+    let note (notification: Notification) =
+        match notification.Action with
+        | Replied note | Commented note | Quoted note | Mentioned note -> Some note
+        | Reacted _ | Zapped _ | DirectMessage | PrivateMessage -> None
+
+/// When an account last looked at its notifications: the ones that came after are new
+type NotificationsSeen = {
+    /// When (UTC)
+    At: DateTime
+    /// The notifications (event ids, hex) it saw then that were dated close enough to `At` to
+    /// count as new otherwise: relays deliver late, and gift wraps are dated back
+    Ids: Set<string>
+}
+
 // Connection status (for NostrService compatibility)
 type ConnectionStatus =
     | Disconnected
@@ -301,3 +349,30 @@ module PictureSettings =
         | NotePictures -> { settings with NotePictures = choice }
         | LinkPreviewPictures -> { settings with LinkPreviewPictures = choice }
         | FullSizePictures -> { settings with FullSizePictures = choice }
+
+/// The proof of work (NIP-13) the accounts give the events they publish, in bits, by the hex of
+/// their public key (Settings > Content). An account it does not name gives none.
+module ProofOfWork =
+    /// Each bit doubles the work: 32 bits take minutes
+    let maxBits = 32
+
+    let clamp (bits: int) = bits |> max 0 |> min maxBits
+
+    let ofAccount (account: AuthorId) (settings: Map<string, int>) =
+        settings |> Map.tryFind (AuthorId.toHex account) |> Option.defaultValue 0
+
+    let withAccount (account: AuthorId) (bits: int) (settings: Map<string, int>) =
+        match clamp bits with
+        | 0 -> settings |> Map.remove (AuthorId.toHex account)
+        | bits -> settings |> Map.add (AuthorId.toHex account) bits
+
+/// An event of an account's whose proof of work is being computed, to be published after
+type Mining = {
+    Id: int
+    /// What it is, as its delivery is called: "Note", "Reply"...
+    What: string
+    Bits: int
+    /// The account that signs it
+    Account: AuthorId
+    Cancellation: System.Threading.CancellationTokenSource
+}

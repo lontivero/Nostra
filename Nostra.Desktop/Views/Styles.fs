@@ -49,12 +49,19 @@ module Styles =
         let inlineCodeBackground = SolidColorBrush(Color.FromArgb(28uy, 255uy, 255uy, 255uy)) :> IBrush
         let quoteBar = SolidColorBrush(Color.FromRgb(90uy, 94uy, 102uy)) :> IBrush
 
-        // The proof of work of a note: the color of gold
+        // Gold: zaps in the notifications
         let proofOfWork = SolidColorBrush(Color.FromRgb(214uy, 168uy, 74uy)) :> IBrush
         // Over the compose box while files are dragged over it: what it covers shows through a little
         let dropHintBackground = SolidColorBrush(Color.FromArgb(225uy, 32uy, 34uy, 37uy)) :> IBrush
         // What went wrong without being an error, such as a note a relay refused
         let warning = SolidColorBrush(Color.FromRgb(230uy, 145uy, 56uy)) :> IBrush
+        // Readable on the dark cards, as Brushes.Green is not
+        let success = SolidColorBrush(Color.FromRgb(67uy, 181uy, 129uy)) :> IBrush
+        // The sidebar's bell while there are new notifications, and the count beside it
+        let notification = SolidColorBrush(Color.FromRgb(250uy, 176uy, 5uy)) :> IBrush
+        let notificationBadge = SolidColorBrush(Color.FromRgb(237uy, 66uy, 69uy)) :> IBrush
+        // Under a notification that is new since the page was last looked at
+        let newNotificationBackground = SolidColorBrush(Color.FromArgb(22uy, 250uy, 176uy, 5uy)) :> IBrush
 
         // Account and popup colors
         let mutedText = SolidColorBrush(Color.FromRgb(114uy, 118uy, 125uy)) :> IBrush

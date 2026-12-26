@@ -24,6 +24,30 @@ module Common =
             TextBlock.margin (Spacing.bottom 15.0)
         ])
 
+    /// The Back button at the left of a page's title, as Home's pages have it
+    let backButton (onBack: unit -> unit) =
+        Button.create [
+            Button.dock Dock.Left
+            Button.verticalAlignment VerticalAlignment.Center
+            Button.content "← Back"
+            Button.margin (Thickness(0.0, 0.0, 12.0, 0.0))
+            Button.onClick (fun _ -> onBack ())
+        ]
+
+    /// A page's title, with the Back button at its left
+    let headerWithBack (title: string) (onBack: unit -> unit) =
+        DockPanel.create [
+            DockPanel.dock Dock.Top
+            DockPanel.margin (Spacing.bottom 15.0)
+            DockPanel.children [
+                backButton onBack
+                TextBlock.create (Attrs.heading @ [
+                    TextBlock.verticalAlignment VerticalAlignment.Center
+                    TextBlock.text title
+                ])
+            ]
+        ]
+
     let monospace = FontFamily("Cascadia Mono, Consolas, DejaVu Sans Mono, monospace")
 
     /// How long before `now` something was posted at `createdAt`, in its largest unit:
@@ -324,6 +348,24 @@ module Common =
                 ]
             )
         ])
+
+    /// The bits of proof of work (NIP-13) to give events, from 0 to `ProofOfWork.maxBits`, typed
+    /// or stepped. `onChange` is the one of the first render, as the control keeps its handler.
+    /// It also hears the values the view sets, which are the model's already.
+    let proofOfWorkInput (bits: int) (enabled: bool) (onChange: int -> unit) : IView =
+        NumericUpDown.create [
+            NumericUpDown.minimum 0M
+            NumericUpDown.maximum (decimal ProofOfWork.maxBits)
+            NumericUpDown.increment 1M
+            NumericUpDown.formatString "0"
+            NumericUpDown.value (Nullable (decimal bits))
+            NumericUpDown.isEnabled enabled
+            NumericUpDown.width 120.0
+            NumericUpDown.init (fun input ->
+                input.ValueChanged.Add (fun e ->
+                    // Empty while the text is erased
+                    if e.NewValue.HasValue then onChange (ProofOfWork.clamp (int e.NewValue.Value))))
+        ]
 
     /// Two views side by side, each half as wide
     let sideBySide (left: IView) (right: IView) : IView =
