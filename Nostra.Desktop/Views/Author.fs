@@ -18,7 +18,7 @@ open Styles
 /// whether they follow the current account, the accounts they follow that it follows too, their
 /// public key, their nprofile, their relay list and the events of their profile and lists, whose
 /// Info shows a list as it reads (ListPage.fs). Settings > Account shows the account's own page
-/// (`content`), with its secret key.
+/// (`content`), with its secret key and what edits its profile (`Own`, ProfileEditor.fs).
 module Author =
 
     /// One of the events the page lists: their profile and their lists (replaceable events,
@@ -93,6 +93,23 @@ module Author =
         | ShowFeedOf of AuthorId
         /// Show the notes they posted
         | ShowNotesOf of AuthorId
+
+    /// The account's profile being edited, on its own page: the page draws its picture, banner,
+    /// name and NIP-05 as they will be, and the form in place of the about
+    type Editing = {
+        Profile: UserProfile
+        Banner: string option
+        Form: IView
+    }
+
+    /// What Settings > Account adds to the account's own page (`content`)
+    type Own = {
+        /// After Notes, or in place of every button while the profile is edited (`Editing`)
+        Buttons: IView list
+        /// Under the about: what became of the profile published from here
+        Lines: IView list
+        Editing: Editing option
+    }
 
     let isShowing (author: AuthorId) (model: Model) = AuthorId.equals author model.Author
 
@@ -189,10 +206,12 @@ module Author =
 
     /// The picture over the banner's lower edge, then the name, NIP-05, whether they follow the
     /// current account, and the buttons to view their notes and their feed, and to follow them.
-    /// `followBlocked`: why the account's follow list cannot change now, if it cannot.
-    let private head (model: Model) (profile: UserProfile option) (isFollowed: bool) (followBlocked: string option) dispatch : IView =
+    /// `followBlocked`: why the account's follow list cannot change now, if it cannot. `own`: what
+    /// Settings > Account adds to the account's own page.
+    let private head (model: Model) (profile: UserProfile option) (isFollowed: bool) (followBlocked: string option) (own: Own option) dispatch : IView =
         let details = model.Details
         let isYou = details |> Option.exists _.IsYou
+        let isEditing = own |> Option.exists _.Editing.IsSome
         Grid.create [
             Grid.columnDefinitions "Auto,*,Auto"
             Grid.margin (Thickness(20.0, -overlap, 20.0, 0.0))
@@ -244,13 +263,16 @@ module Author =
                     StackPanel.margin (Spacing.top (overlap + 8.0))
                     StackPanel.spacing 8.0
                     StackPanel.children [
-                        // The notes they posted, on your own page too
+                        // The notes they posted, on your own page too. Hidden rather than left out
+                        // while the profile is edited: the buttons after it keep their places.
                         Button.create (Attrs.secondaryButton @ [
                             Button.padding (Thickness(14.0, 6.0))
                             Button.content "Notes"
+                            Button.isVisible (not isEditing)
                             ToolTip.tip "The notes they posted, newest first."
                             Button.onClick (fun _ -> dispatch ViewNotes)
                         ])
+                        yield! own |> Option.map _.Buttons |> Option.defaultValue []
                         if not isYou then
                             Button.create (Attrs.secondaryButton @ [
                                 Button.padding (Thickness(14.0, 6.0))
@@ -460,25 +482,43 @@ module Author =
         ]
 
     /// What the page shows, without its title and outside a ScrollViewer: Settings > Account shows
-    /// the account's own. `followed` holds the accounts the current account follows, by public key
-    /// bytes, and `followBlocked` says why its follow list cannot change now, if it cannot.
-    /// `keyCards` go after the public key and the nprofile, such as the account's secret key.
-    let content (store: DomainStore) (feed: Feed.Model) (followed: Set<byte[]>) (followBlocked: string option) (keyCards: IView list) (model: Model) feedDispatch dispatch : IView =
-        let profile = Feed.profileOf store feed model.Author
+    /// the account's own, with what it adds (`own`). `followed` holds the accounts the current
+    /// account follows, by public key bytes, and `followBlocked` says why its follow list cannot
+    /// change now, if it cannot. `keyCards` go after the public key and the nprofile, such as the
+    /// account's secret key.
+    let content (store: DomainStore) (feed: Feed.Model) (followed: Set<byte[]>) (followBlocked: string option) (own: Own option) (keyCards: IView list) (model: Model) feedDispatch dispatch : IView =
+        let editing = own |> Option.bind _.Editing
+        let profile =
+            match editing with
+            | Some editing -> Some editing.Profile
+            | None -> Feed.profileOf store feed model.Author
+        let bannerUrl =
+            match editing with
+            | Some editing -> editing.Banner
+            | None -> model.Details |> Option.bind _.Banner
         let isFollowed = followed.Contains (NostrService.authorIdToBytes model.Author)
         StackPanel.create [
             StackPanel.orientation Orientation.Vertical
             StackPanel.children [
-                banner model.Author feed.Pictures.ProfilePictures (model.Details |> Option.bind _.Banner)
-                head model profile isFollowed followBlocked dispatch
-                match profile |> Option.bind _.About with
-                | Some about when not (String.IsNullOrWhiteSpace about) ->
-                    SelectableTextBlock.create [
-                        SelectableTextBlock.margin (Thickness(20.0, 12.0, 20.0, 0.0))
-                        SelectableTextBlock.textWrapping TextWrapping.Wrap
-                        SelectableTextBlock.text about
+                banner model.Author feed.Pictures.ProfilePictures bannerUrl
+                head model profile isFollowed followBlocked own dispatch
+                // Always there, so the cards after it keep their controls
+                StackPanel.create [
+                    StackPanel.orientation Orientation.Vertical
+                    StackPanel.spacing 8.0
+                    StackPanel.margin (Thickness(20.0, 12.0, 20.0, 0.0))
+                    StackPanel.children [
+                        match editing, profile |> Option.bind _.About with
+                        | Some editing, _ -> editing.Form
+                        | None, Some about when not (String.IsNullOrWhiteSpace about) ->
+                            SelectableTextBlock.create [
+                                SelectableTextBlock.textWrapping TextWrapping.Wrap
+                                SelectableTextBlock.text about
+                            ]
+                        | None, _ -> ()
+                        yield! own |> Option.map _.Lines |> Option.defaultValue []
                     ]
-                | _ -> ()
+                ]
                 StackPanel.create [
                     StackPanel.orientation Orientation.Vertical
                     StackPanel.spacing 12.0
@@ -507,7 +547,7 @@ module Author =
                         Border.create [
                             // Room for the scroll bar
                             Border.margin (Thickness(0.0, 0.0, 16.0, 12.0))
-                            Border.child (content store feed followed followBlocked [] model feedDispatch dispatch)
+                            Border.child (content store feed followed followBlocked None [] model feedDispatch dispatch)
                         ]
                     )
                 ]

@@ -375,7 +375,7 @@ module App =
                   if not user.Contacts.IsEmpty then
                       NostrContactsReceived (account, user.Contacts) ]
             | None -> []
-        // Its media servers, follow list and relay list: the latest Ndk holds, as events are newest first
+        // Its media servers, follow list, relay list and profile: the latest Ndk holds, as events are newest first
         let storedList kind =
             NdkClient.events model.Ndk
             |> List.tryFind (fun event -> event.Kind = kind && AuthorId.equals event.PubKey account)
@@ -383,7 +383,7 @@ module App =
             [ yield! storedList Kind.BlossomServerList
                      |> Option.map (fun event -> NostrMediaServersReceived (account, event.CreatedAt, Blossom.serversOf event))
                      |> Option.toList
-              for kind in [ Kind.Contacts; Kind.RelayList ] do
+              for kind in [ Kind.Contacts; Kind.RelayList; Kind.Metadata ] do
                   yield! storedList kind |> Option.map NostrListReceived |> Option.toList ]
         let model =
             { model with
@@ -603,12 +603,37 @@ module App =
     let private toAccountRelays (msg: AccountRelays.Msg) =
         SettingsMsg (Settings.AccountRelaysMsg msg)
 
+    /// What a delivery of the account's profile is called, published or broadcast. Settings >
+    /// Account shows what the relays did with it.
+    let private profileWhat = "The profile"
+
+    let private toProfileEditor (msg: ProfileEditor.Msg) =
+        SettingsMsg (Settings.ProfileEditorMsg msg)
+
+    /// Uploads a file to the account's media servers (Settings > Media), in the order of its list,
+    /// off the UI thread, and answers with what the server says of it or why none took it
+    let private uploadToMediaServers (model: Model) (media: ClipboardMedia.Media) (answer: Result<Blossom.BlobDescriptor, string> -> Msg) =
+        let mediaServers = model.Settings.MediaServers
+        match Navigation.currentAccount model.Navigation |> Option.bind _.SecretKey, mediaServers.Servers with
+        | None, _ ->
+            Cmd.ofMsg (answer (Error "the account has no secret key here, and uploads are signed with it"))
+        | Some _, [] when mediaServers.Status = MediaServers.Searching ->
+            Cmd.ofMsg (answer (Error "the list of media servers has not come from your relays yet: try again in a moment"))
+        | Some _, [] ->
+            Cmd.ofMsg (answer (Error "there is no media server to upload it to: add one in Settings > Media"))
+        | Some secret, servers ->
+            UICmd.ofAsyncEither
+                (fun () -> uploadMedia secret servers media.ContentType media.Bytes) ()
+                answer
+                (fun ex -> answer (Error ex.Message))
+
     /// The relays answered for the account's lists, or took too long: they can be changed now
     let private accountListsSearched (account: AuthorId) =
         Cmd.batch [
             Cmd.ofMsg (toMediaServers MediaServers.SearchEnded)
             Cmd.ofMsg (toFollows Follows.SearchEnded)
             Cmd.ofMsg (toAccountRelays AccountRelays.SearchEnded)
+            Cmd.ofMsg (toProfileEditor ProfileEditor.SearchEnded)
             Cmd.ofMsg (SettingsMsg (Settings.ProfileMsg (Author.SearchEnded account))) ]
 
     /// What a delivery shows besides the status: StatusMessage is not drawn yet
@@ -619,6 +644,8 @@ module App =
             Cmd.ofMsg (toFollows (Follows.DeliveryChanged (deliveryStatus delivery)))
         elif delivery.What = relayListWhat then
             Cmd.ofMsg (toAccountRelays (AccountRelays.DeliveryChanged (deliveryStatus delivery)))
+        elif delivery.What = profileWhat then
+            Cmd.ofMsg (toProfileEditor (ProfileEditor.DeliveryChanged (deliveryStatus delivery)))
         else
             Cmd.none
 
@@ -722,20 +749,7 @@ module App =
             | None ->
                 Cmd.batch [ restoreDraft; Cmd.ofMsg (SetStatusMessage "Cannot reply: the note is not available anymore") ]
         | Home.UploadMedia (id, media) ->
-            let answer result = HomeMsg (Home.MediaUploaded (id, result))
-            let mediaServers = model.Settings.MediaServers
-            match Navigation.currentAccount model.Navigation |> Option.bind _.SecretKey, mediaServers.Servers with
-            | None, _ ->
-                Cmd.ofMsg (answer (Error "the account has no secret key here, and uploads are signed with it"))
-            | Some _, [] when mediaServers.Status = MediaServers.Searching ->
-                Cmd.ofMsg (answer (Error "the list of media servers has not come from your relays yet: try again in a moment"))
-            | Some _, [] ->
-                Cmd.ofMsg (answer (Error "there is no media server to upload it to: add one in Settings > Media"))
-            | Some secret, servers ->
-                UICmd.ofAsyncEither
-                    (fun () -> uploadMedia secret servers media.ContentType media.Bytes) ()
-                    answer
-                    (fun ex -> answer (Error ex.Message))
+            uploadToMediaServers model media (fun result -> HomeMsg (Home.MediaUploaded (id, result)))
         | Home.Repost note ->
             match NdkClient.tryEvent note.Id model.Ndk with
             | Some noteEvent ->
@@ -1061,6 +1075,48 @@ module App =
                 | _ ->
                     Cmd.ofMsg (toFollows (Follows.DeliveryChanged "Not sent: the list shown is still being published. Broadcast it once it is."))
             | None -> Cmd.none
+        | Settings.ProfileChanged (content, tags, publishedAt) ->
+            match Navigation.currentAccount model.Navigation with
+            | Some { PublicKey = account; SecretKey = Some _ } ->
+                // To the enabled relays too, connected or not, as the lists
+                let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
+                let notSent = Cmd.ofMsg (toProfileEditor (ProfileEditor.DeliveryChanged "Not published: there is no relay to send it to."))
+                let bits = accountProofOfWork model
+                Cmd.batch [
+                    // The app draws the new profile at once: Ndk does not pass on what is published
+                    // from here. As a stored one: Ndk downloads the pictures of the profiles relays
+                    // send, not of this one, so the app has its picture downloaded.
+                    match Thoth.Json.Net.Decode.fromString Profile.Decode.profile content with
+                    | Ok profile -> Cmd.ofMsg (StoredProfileLoaded (account, profile))
+                    | Error _ -> ()
+                    if bits > 0 then
+                        Cmd.ofMsg (toProfileEditor (ProfileEditor.DeliveryChanged $"Computing its proof of work ({bits} bits) before publishing it…"))
+                    publish model profileWhat (ReplaceableList (Kind.Metadata, tags, content, publishedAt)) bits enabledRelays notSent
+                ]
+            | _ ->
+                Cmd.ofMsg (toProfileEditor (ProfileEditor.DeliveryChanged "Not published: the account has no secret key here."))
+        | Settings.BroadcastProfile ->
+            match currentAccount model with
+            | Some account ->
+                // The profile as published, signed already: no key is needed to send it again
+                let latest =
+                    NdkClient.events model.Ndk
+                    |> List.tryFind (fun event -> event.Kind = Kind.Metadata && AuthorId.equals event.PubKey account)
+                match latest, model.Settings.ProfileEditor.PublishedAt with
+                | Some event, Some shown when event.CreatedAt >= shown ->
+                    let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
+                    let accountRelays =
+                        NdkClient.tryUser account model.Ndk
+                        |> Option.map (fun user -> user.Relays |> List.map (fun (uri, _) -> uri.OriginalString))
+                        |> Option.defaultValue []
+                    let notSent = Cmd.ofMsg (toProfileEditor (ProfileEditor.DeliveryChanged "Not sent: there is no relay to send it to."))
+                    publishEvent model profileWhat event (enabledRelays @ accountRelays) notSent
+                | _ ->
+                    Cmd.ofMsg (toProfileEditor (ProfileEditor.DeliveryChanged "Not sent: the profile shown is still being published. Broadcast it once it is."))
+            | None -> Cmd.none
+        | Settings.UploadProfilePicture (field, id, media) ->
+            uploadToMediaServers model media (fun result ->
+                toProfileEditor (ProfileEditor.PictureUploaded (field, id, result |> Result.map _.Url)))
         | Settings.OpenAuthor author ->
             openInHome model (Feed.ViewAuthor author)
         | Settings.Open feedMsg ->
@@ -1561,6 +1617,7 @@ module App =
                 match event.Kind with
                 | Kind.Contacts -> model, Cmd.ofMsg (toFollows (Follows.ListReceived event))
                 | Kind.RelayList -> model, Cmd.ofMsg (toAccountRelays (AccountRelays.ListReceived event))
+                | Kind.Metadata -> model, Cmd.ofMsg (toProfileEditor (ProfileEditor.ProfileReceived event))
                 | _ -> model, Cmd.none
             | _ -> model, Cmd.none
 
@@ -1840,6 +1897,8 @@ module App =
                     model, Cmd.ofMsg (toFollows (Follows.DeliveryChanged "Not published: its proof of work was canceled. Your relays still have the list before this change."))
                 elif what = relayListWhat then
                     model, Cmd.ofMsg (toAccountRelays (AccountRelays.DeliveryChanged "Not published: its proof of work was canceled. Your relays still have the list before this change."))
+                elif what = profileWhat then
+                    model, Cmd.ofMsg (toProfileEditor (ProfileEditor.DeliveryChanged "Not published: its proof of work was canceled. Your relays still have your profile before this change."))
                 else
                     model, onFailure
             | None, _ ->
@@ -1994,6 +2053,11 @@ module App =
     let initializeNostrClient (ndk: NdkClient.NdkClient) (dispatch: Msg -> unit) =
         dispatchRef <- Some dispatch
         let toFeed = Home.FeedMsg >> HomeMsg >> dispatch
+        // An account's own profile goes to Settings > Account's editor too, with the whole event
+        let profileReceived (author: AuthorId) (profile: Nostra.Profile) (event: Event) =
+            dispatch (NostrProfileReceived (author, profile))
+            if NdkClient.accounts ndk |> List.exists (AuthorId.equals author) then
+                dispatch (NostrListReceived event)
         let onEvent relayUrl subscriptionId owner event =
             // Whatever subscription brought it: Ndk passes an event on once, with the first that
             // did, and a reply in the feed or a thread is a notification as well
@@ -2035,7 +2099,7 @@ module App =
             // for the account's when the page is the account's own
             | update when isAuthorPageSubscription subscriptionId ->
                 match update with
-                | ProfileEvent (author, profile) -> dispatch (NostrProfileReceived (author, profile))
+                | ProfileEvent (author, profile) -> profileReceived author profile event
                 | _ -> ()
             | NoteEvent note -> dispatch (NostrEventReceived (owner, note))
             | RepostEvent (item, repost) ->
@@ -2043,7 +2107,7 @@ module App =
                 toFeed (Feed.RepostReceived repost)
             | ReactionEvent reaction -> toFeed (Feed.ReactionReceived reaction)
             | ZapEvent zap -> toFeed (Feed.ZapReceived zap)
-            | ProfileEvent (author, profile) -> dispatch (NostrProfileReceived (author, profile))
+            | ProfileEvent (author, profile) -> profileReceived author profile event
             | ContactsEvent (author, contacts) ->
                 dispatch (NostrContactsReceived (author, contacts))
                 dispatch (NostrListReceived event)

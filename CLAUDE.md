@@ -8,7 +8,7 @@ records instead of classes, pipelines, Option/Result, companion modules next to 
 
 | Project | What it is | Depends on |
 |---|---|---|
-| `Nostra` | Protocol: keys, events, tags, filters, NIP-19 (`Shareable`, naddr included), NIP-13 proof of work (`Event.proofOfWork`, mined with `Event.withProofOfWork`), NIP-11 relay information (`RelayInformation`), NIP-02 follow lists (`FollowList`: who a list follows, and following or unfollowing an author while keeping its other tags), NIP-65 relay lists (`RelayList`: its relays and their use, changing one while keeping the other tags, and `parseUrl` for what a user types), note content (`Content`, `Markdown`), relay client, Blossom media servers (`Blossom`, see below) | none |
+| `Nostra` | Protocol: keys, events, tags, filters, NIP-19 (`Shareable`, naddr included), NIP-13 proof of work (`Event.proofOfWork`, mined with `Event.withProofOfWork`), NIP-11 relay information (`RelayInformation`), NIP-02 follow lists (`FollowList`: who a list follows, and following or unfollowing an author while keeping its other tags), NIP-65 relay lists (`RelayList`: its relays and their use, changing one while keeping the other tags, and `parseUrl` for what a user types), profiles (`Profile`; `Profile.Fields` reads and changes the text fields of a kind 0's content, keeping its other fields as written, and the deprecated `displayName` and `username` with theirs), note content (`Content`, `Markdown`), relay client, Blossom media servers (`Blossom`, see below) | none |
 | `Nostra.Ndk` | Relay pool, accounts, subscriptions, dedup, event store. One file: `Library.fs` | Nostra |
 | `Nostra.Desktop` | Avalonia + FuncUI Elmish client | Nostra, Nostra.Ndk |
 | `Nostra.Relay` | sqlite relay | Nostra |
@@ -232,7 +232,8 @@ wiring in `MainWindow`. Folders, in compile order:
 - `Infrastructure/Vlc.fs`: libvlc (`Vlc.instance`, `Vlc.frameSize`), the memory a player decodes
   frames into (`VideoFrames`) and the frames taken for video cards (`VideoFrame.grab`). See Video player.
 - `Infrastructure/ClipboardMedia.fs`: what the compose box uploads (see Media servers): `tryRead` a
-  clipboard, `paste` in a text box, `attach` files dropped or chosen, `pick` in a file dialog.
+  clipboard, `paste` in a text box, `attach` files dropped or chosen, `pick` in a file dialog;
+  `pickPicture` one picture, for the profile's picture or banner (see Profile).
 - `Infrastructure/DomainStore.fs`: central store of profiles, notes, contacts and bookmarks, changed through `StoreMsg`,
   and of relays' information documents (`relayDocument`, `setRelayDocument`, keyed by
   `RelayInformation.normalizeUrl`: `DocumentLoading`, `DocumentLoaded` with its JSON, `DocumentFailed`),
@@ -313,7 +314,7 @@ wiring in `MainWindow`. Folders, in compile order:
     (`accountPageDetails`), and ends its search with the account's lists (`accountListsSearched`).
     What it opens goes to Home (`Settings.Open`, `Settings.Inspect`, `Settings.ShowList`): the
     account's notes for "Notes" (`Feed.ViewNotes`), and for an Info of its Events a list's page or
-    Event Info, as on an author's page.
+    Event Info, as on an author's page. "Edit profile" and "Broadcast" follow "Notes" (see Profile).
   - A note's content is read by `Markdown.parse` (headings, quotes, code, rules, nested list items,
     bold, italic, code, links and HTML entities), and the text in it by `Content.parseContent`
     (mentions, hashtags, links, images, videos, quoted notes). Plain text reads the same. `Feed` caches both
@@ -459,7 +460,9 @@ servers (`EventLists.isList`) opens its own page (`Feed.ShowList`, see Lists' pa
 Event Info (`Feed.InspectEvent`).
 - `Author.content` is the page without its title or ScrollViewer, with cards to put after the
   nprofile: Settings > Account shows the account's own with its secret key. The cards say "you"
-  there (`Details.IsYou`).
+  there (`Details.IsYou`). It also takes an `Author.Own`, what Settings adds to the account's page:
+  buttons after "Notes", lines under the about and, while the profile is edited (`Author.Editing`),
+  the form in place of the about and the profile as it will be, which the page draws.
 - Buttons: "Notes" opens the page of the notes they posted (see below), on the account's own page
   too. "Feed" visits their account (see Multiple accounts): it shows their home feed without adding
   them. It is disabled once the search ends without a follow list (`Author.followsNobody`): that
@@ -603,7 +606,7 @@ They are saved in settings.json (`SettingsStore`).
 
 **Proof of work** (Settings > Content, "Publishing"). Each account has a number of bits (0 to
 `ProofOfWork.maxBits`, 32) of NIP-13 proof of work for the events it publishes: notes, replies,
-reposts and its lists of media servers, follows and relays. The authorizations sent to media servers (kind
+reposts, its profile and its lists of media servers, follows and relays. The authorizations sent to media servers (kind
 24242) get none.
 - App keeps them by account (`Model.ProofOfWork`, `ProofOfWork.ofAccount`), saved in settings.json.
   `showAccount` copies the account's into `Settings.Model.ProofOfWork`, which the card shows;
@@ -695,6 +698,35 @@ Unfollow. "Info", beside "Broadcast", shows the list's event in Event Info.
   never had it get it. It needs no secret key. What the relays did with the list shows under the
   box (`DeliveryChanged`, from the deliveries of `followListWhat`).
 - Without the secret key, the list is shown and can be broadcast; its buttons are hidden.
+
+**Profile** (Settings > Account, `ProfileEditor.fs`). The account's profile (kind 0: NIP-01, NIP-24),
+edited on its own page there. "Edit profile" and "Broadcast" follow "Notes" (`ProfileEditor.own`,
+an `Author.Own`). Editing, the page draws the banner, picture, name and NIP-05 as typed (a field
+that reads right), Cancel and Save take the buttons' place ("Notes" is hidden, not left out), and
+a form takes the about's: display name, name, about, picture, banner, NIP-05, lightning address
+(lud16) and website. A picture, banner or website must be an http(s) address, a NIP-05 or lightning
+address name@domain (`Field.problemOf`); Save waits for them and for uploads.
+- `ProfileEditor.Model` works as `Follows.Model` does: the content and tags as published, the
+  stored profile then the relays' (`ProfileReceived`, from `NostrListReceived`: `showAccount` sends
+  Ndk's, and `initializeNostrClient` sends every profile of one of Ndk's accounts), the newest
+  kept; it cannot change while `Searching` (ended with the lists by `accountListsSearched`).
+- Save writes only the fields changed since editing began (`changes`, trimmed; a field left as it
+  was stays as written), into the content as it is then (`Profile.Fields.withChanges`): an empty
+  field is taken out, and the fields the form does not edit (other clients', lud06...) and the tags
+  (NIP-39 "i"...) are kept. Dated by `AccountList.publicationTime`, it is published as a
+  `ReplaceableList` of kind 0 with the account's proof of work, to the app's enabled relays and the
+  account's write relays (Settings' `ProfileChanged`). App also sends `StoredProfileLoaded` with it
+  (Ndk downloads the pictures of relays' profiles only, and the app then has its picture downloaded):
+  the page, the switcher and the feed draw it at once.
+- "Upload", beside the picture and the banner, opens the file dialog for one picture
+  (`ClipboardMedia.pickPicture`); App uploads it to the account's media servers as the compose box
+  does (`uploadToMediaServers`, `UploadProfilePicture`) and its address goes in the box
+  (`PictureUploaded`, with the upload's id: an address typed meanwhile wins). A file that is not a
+  picture is refused.
+- "Broadcast" sends Ndk's newest kind 0 of the account, signed already, to the app's enabled relays
+  and every relay of its relay list; it needs no secret key. What the relays did shows under the
+  about (`DeliveryChanged`, from the deliveries of `profileWhat`).
+- Without the secret key, "Edit profile" is disabled with the reason.
 
 **Relays** (Settings > Relays). Two lists, the account's and the app's:
 - "Your relays" (`AccountRelays.fs`): the account's relay list (NIP-65, kind 10002) on its relays.
@@ -824,7 +856,7 @@ to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App 
 2. `App.initializeNostrClient` turns the event (with its subscription id and owner) into an App
    `Msg` with `classifyEvent`: `NostrEventReceived (owner, note)`, `NostrProfileReceived`,
    `NostrContactsReceived` and `NostrRelayListReceived` (each with `NostrListReceived`, the whole
-   event, for Settings > Follows and Relays). Reposts, reactions, zaps and the notes of a
+   event, for Settings > Follows and Relays; so does an account's own profile, for its editor). Reposts, reactions, zaps and the notes of a
    thread subscription go straight to the feed's messages. Before that, an event that tells the
    account something also becomes `NotificationReceived` (see Notifications). A profile, follow list
    or relay list older than the one Ndk keeps for its author is dropped (`NdkClient.isNewestOf`):
@@ -913,6 +945,9 @@ to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App 
   twice the spacing (`inLine`), so their lines are as tall as the others.
 - `Shareable.decode` (and `decodeNpub`, `decodeNsec`...) returns None for malformed text: it
   used to throw.
+- A control given the same property twice (`Attrs.caption @ [ TextBlock.foreground Colors.error ]`:
+  `caption` and `tinyText` have a foreground) gets the last when it is created, but a later render's
+  patch kept the first: a red error turned grey. Give such a line its font size, not the style.
 
 ## Other docs
 

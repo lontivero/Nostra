@@ -29,6 +29,8 @@ module Settings =
         MediaServers: MediaServers.Model
         // The accounts the account follows, published as its kind 3 event
         Follows: Follows.Model
+        // The account's profile, published as its kind 0 event, edited on the Account tab
+        ProfileEditor: ProfileEditor.Model
         // The nsec being typed. It is cleared as soon as it is submitted.
         SecretKeyInput: string
         // Why the last key submitted was not taken. Whether the account has a key is the
@@ -52,6 +54,7 @@ module Settings =
         | AccountRelaysMsg of AccountRelays.Msg
         | MediaServersMsg of MediaServers.Msg
         | FollowsMsg of Follows.Msg
+        | ProfileEditorMsg of ProfileEditor.Msg
         | UpdateSecretKeyInput of string
         | SubmitSecretKey
         | ForgetSecretKey
@@ -86,6 +89,12 @@ module Settings =
         | RelayListChanged of Tag list * content: string * publishedAt: System.DateTime
         // App sends the account's relay list again, as published
         | BroadcastRelayList
+        // The account's profile changed: App publishes it
+        | ProfileChanged of content: string * Tag list * publishedAt: System.DateTime
+        // App sends the account's profile again, as published
+        | BroadcastProfile
+        // App uploads a file for the profile's picture or banner to the account's media servers
+        | UploadProfilePicture of ProfileEditor.Field * id: int * ClipboardMedia.Media
         // An author was clicked: their page is wanted, in Home
         | OpenAuthor of AuthorId
         // What a feed message opens, in Home: an author's page, a relay's, a list of notes
@@ -103,6 +112,7 @@ module Settings =
         AccountRelays = AccountRelays.init ()
         MediaServers = MediaServers.init ()
         Follows = Follows.init ()
+        ProfileEditor = ProfileEditor.init ()
         SecretKeyInput = ""
         KeyRefusal = None
         ShowSecretKey = false
@@ -112,7 +122,7 @@ module Settings =
     }
 
     /// The tab for another account: what was typed or refused for the previous one is dropped, and
-    /// so are its lists of relays, media servers and follows, its proof of work and its page, which App sets when it shows the account
+    /// so are its lists of relays, media servers and follows, its profile, its proof of work and its page, which App sets when it shows the account
     let forAnotherAccount (model: Model) =
         { model with
             SecretKeyInput = ""
@@ -120,6 +130,7 @@ module Settings =
             ShowSecretKey = false
             MediaServers = MediaServers.init ()
             Follows = Follows.init ()
+            ProfileEditor = ProfileEditor.init ()
             AccountRelays = AccountRelays.init ()
             ProofOfWork = 0
             Profile = None }
@@ -203,6 +214,16 @@ module Settings =
                 | Follows.OpenAuthor author -> OpenAuthor author
                 | Follows.InspectList -> InspectList Kind.Contacts
             { model with Follows = follows }, externalMsg
+
+        | ProfileEditorMsg subMsg ->
+            let editor, extMsg = ProfileEditor.update subMsg model.ProfileEditor
+            let externalMsg =
+                match extMsg with
+                | ProfileEditor.NoOp -> NoOp
+                | ProfileEditor.ProfileChanged (content, tags, publishedAt) -> ProfileChanged (content, tags, publishedAt)
+                | ProfileEditor.BroadcastProfile -> BroadcastProfile
+                | ProfileEditor.UploadPicture (field, id, media) -> UploadProfilePicture (field, id, media)
+            { model with ProfileEditor = editor }, externalMsg
 
         // A follow of the account's was clicked: their page opens in Home, not in place of the account's
         | ProfileMsg (Author.ShowAuthor author) ->
@@ -310,11 +331,15 @@ module Settings =
                   yield! refusal ]
 
     /// The account shown, as its author page shows it (Author.content: its banner, name, keys,
-    /// lists and events), with its secret key after its public key and nprofile. `followed` holds
-    /// the accounts it follows, by public key bytes.
+    /// lists and events), with its secret key after its public key and nprofile, and the buttons
+    /// and form to edit its profile (ProfileEditor.fs). `followed` holds the accounts it follows,
+    /// by public key bytes.
     let private accountTabView (model: Model) (store: Store.DomainStore) (feed: Feed.Model) (followed: Set<byte[]>) (account: Account option) (accountsFile: string) dispatch : IView =
         match account, model.Profile with
         | Some account, Some profile ->
+            let own =
+                ProfileEditor.own model.ProfileEditor account.SecretKey.IsSome account.PublicKey
+                    (Feed.profileOf store feed account.PublicKey) feed.Pictures.ProfilePictures (ProfileEditorMsg >> dispatch)
             ScrollViewer.create [
                 ScrollViewer.verticalScrollBarVisibility Primitives.ScrollBarVisibility.Auto
                 ScrollViewer.content (
@@ -322,7 +347,7 @@ module Settings =
                         // Room for the scroll bar
                         Border.margin (Thickness(0.0, 0.0, 16.0, 12.0))
                         Border.child (
-                            Author.content store feed followed None [ secretKeyCard model account accountsFile dispatch ] profile
+                            Author.content store feed followed None (Some own) [ secretKeyCard model account accountsFile dispatch ] profile
                                 (ProfileFeedMsg >> dispatch) (ProfileMsg >> dispatch))
                     ])
             ]
@@ -402,7 +427,7 @@ module Settings =
     let private proofOfWorkCard (model: Model) (account: Account option) dispatch : IView =
         let canPublish = account |> Option.exists _.SecretKey.IsSome
         let description =
-            "Each event the account publishes (notes, replies, reposts and its list of media servers) gets an id that "
+            "Each event the account publishes (notes, replies, reposts, its profile and its lists) gets an id that "
             + "starts with this many zero bits (NIP-13). Some relays only take events with some, and some clients "
             + "rank them higher. Each bit doubles the time it takes to compute: 20 bits take a moment, 30 take "
             + "minutes. 0 gives none. The compose box can give a note another number."
