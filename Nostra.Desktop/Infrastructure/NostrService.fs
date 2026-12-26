@@ -173,7 +173,7 @@ module NostrService =
     /// was paid ("bolt11") and the zap request ("description"): its author sent the zap, its
     /// content is the comment and its "amount" tag the amount asked, in millisats. The receipt is
     /// not checked against the zapped author's LNURL server.
-    let zapOf (receipt: Event) : Zap option =
+    let private zapReceipt (receipt: Event) =
         let tagValue key =
             receipt.Tags |> List.tryPick (function Tag (name, value :: _) when name = key -> Some value | _ -> None)
         let request =
@@ -189,14 +189,20 @@ module NostrService =
                         | true, millisats -> Some (millisats / 1000L)
                         | _ -> None
                     | _ -> None))
-        let sats = tagValue "bolt11" |> Option.bind bolt11Sats |> Option.orElse askedSats
-        match Tag.findEvents receipt.Tags |> List.tryLast, sats with
+        {| Sender = request |> Option.map _.PubKey
+           Sats = tagValue "bolt11" |> Option.bind bolt11Sats |> Option.orElse askedSats
+           Comment = request |> Option.map _.Content |> Option.defaultValue ""
+           Note = Tag.findEvents receipt.Tags |> List.tryLast |}
+
+    let zapOf (receipt: Event) : Zap option =
+        let zap = zapReceipt receipt
+        match zap.Note, zap.Sats with
         | Some note, Some sats ->
             Some { Id = receipt.Id
                    Note = note
-                   Sender = request |> Option.map _.PubKey
+                   Sender = zap.Sender
                    Sats = sats
-                   Comment = request |> Option.map _.Content |> Option.defaultValue ""
+                   Comment = zap.Comment
                    CreatedAt = receipt.CreatedAt }
         | _ -> None
 
@@ -258,16 +264,104 @@ module NostrService =
             zapOf event |> Option.map ZapEvent |> Option.defaultValue OtherEvent
         | _ -> OtherEvent
 
+    /// The kinds of events that tell someone something (see `notificationOf`): replies, quotes
+    /// and mentions (notes), comments (NIP-22), reactions, zap receipts, and direct messages:
+    /// NIP-04's, and NIP-17's in gift wraps
+    let notificationKinds = [ Kind.Text; Kind.Comment; Kind.Reaction; Kind.ZapReceipt; Kind.Encrypted; Kind.GiftWrap ]
+
+    /// Whether an event may tell someone something: it is of a notification kind, and tags
+    /// someone ("p"). Cheaper than `notificationOf`, which it comes before.
+    let mayNotify (event: Event) =
+        List.contains event.Kind notificationKinds
+        && event.Tags |> List.exists (function Tag ("p", _ :: _) -> true | _ -> false)
+
+    // The note of the account a note quotes (NIP-18): a "q" tag that names the account as the
+    // quoted note's author, or names no author. A "q" tag of an addressable event names it by
+    // its address, which is not a note.
+    let private quotedNoteOf (accountHex: string) (event: Event) =
+        event.Tags
+        |> List.tryPick (function
+            | Tag ("q", quoted :: rest) ->
+                match List.tryItem 1 rest with
+                | Some author when not (String.IsNullOrWhiteSpace author) && author.ToLowerInvariant() <> accountHex -> None
+                | _ -> EventId.parse quoted |> Result.toOption
+            | _ -> None)
+
+    /// What an event of someone else's tells the account it tags ("p"), seen on `relays`:
+    /// - a note that replies (NIP-10) to the account's note or in a thread it is in, that quotes
+    ///   its note, or that only names it; a comment (NIP-22);
+    /// - a reaction to its note: NIP-25 makes the last "p" tag the reacted note's author, and
+    ///   reactions also copy the other "p" tags of the note;
+    /// - a zap of its note or of the account: the receipt's "p" tag names who was paid, and its
+    ///   author is the zap's server, not who paid;
+    /// - a direct message (NIP-04), or a gift wrap (NIP-17), whose sender is sealed inside.
+    /// None for the account's own events, and for those that do not tag it.
+    let notificationOf (relays: string list) (account: AuthorId) (event: Event) : Notification option =
+        let accountHex = AuthorId.toHex account
+        let tagged = event.Tags |> List.choose (function Tag ("p", key :: _) -> Some (key.ToLowerInvariant()) | _ -> None)
+        let notification from about action =
+            Some { Id = event.Id; From = from; CreatedAt = event.CreatedAt; About = about; Action = action }
+        let byOthers = not (AuthorId.equals event.PubKey account)
+        if not (List.contains accountHex tagged) then None
+        else
+            match event.Kind with
+            | Kind.Text when byOthers ->
+                let note = toFeedEvent relays event
+                match note.ReplyTo, quotedNoteOf accountHex event with
+                | Some parent, _ -> notification (Some event.PubKey) (Some parent) (Replied note)
+                | None, Some quoted -> notification (Some event.PubKey) (Some quoted) (Quoted note)
+                | None, None -> notification (Some event.PubKey) None (Mentioned note)
+            | Kind.Comment when byOthers ->
+                let note = toFeedEvent relays event
+                notification (Some event.PubKey) note.ReplyTo (Commented note)
+            | Kind.Reaction when byOthers && List.tryLast tagged = Some accountHex ->
+                reactionOf event
+                |> Option.bind (fun reaction -> notification (Some event.PubKey) (Some reaction.Note) (Reacted (NoteInteractions.emoji reaction)))
+            | Kind.ZapReceipt ->
+                let zap = zapReceipt event
+                match zap.Sats with
+                | Some sats when not (zap.Sender |> Option.exists (AuthorId.equals account)) ->
+                    notification zap.Sender zap.Note (Zapped (sats, zap.Comment))
+                | _ -> None
+            | Kind.Encrypted when byOthers -> notification (Some event.PubKey) None DirectMessage
+            // Signed by a key made for it: its sender is inside
+            | Kind.GiftWrap -> notification None None PrivateMessage
+            | _ -> None
+
     let private newSubscriptionId (prefix: string) =
         let guidStr = Guid.NewGuid().ToString("N")
         $"{prefix}-{guidStr[..7]}"
 
     /// Subscriptions that only fetch stored events. They are closed once every relay has
     /// answered, so Ndk neither keeps them open nor replays them to relays that connect later.
-    let private oneShotPrefixes = [ "metadata-"; "search-"; "profile-"; "fetch-"; "lookup-"; "notes-"; "follows-" ]
+    let private oneShotPrefixes = [ "metadata-"; "search-"; "profile-"; "fetch-"; "lookup-"; "notes-"; "follows-"; "notified-"; "info-" ]
 
     let isOneShot (subscriptionId: SubscriptionId) =
         oneShotPrefixes |> List.exists (fun (prefix: string) -> subscriptionId.StartsWith prefix)
+
+    // What each kind of subscription is for, by the prefix of its id (see newSubscriptionId). The
+    // longer prefix first: "account-metadata-" before "metadata-".
+    let private purposes = [
+        "account-metadata-", "The account's profile, follow list, relay list and media servers"
+        "metadata-", "The profiles and relay lists of the accounts followed"
+        "events-", "The home feed: notes and reposts of the accounts followed"
+        "feed-", "An author subscribed to: their notes, reposts and profile, and notes mentioning them"
+        "follows-", "The follow lists of the accounts followed, for the web of trust"
+        "profile-", "Profiles the app needs"
+        "fetch-", "Events the app needs"
+        "thread-", "The thread shown: the note, its replies, reposts, reactions and zaps"
+        "info-", "The note whose info is shown, to learn which relays have it"
+        "author-", "The author whose page is shown"
+        "notes-", "A list of notes: an author's, a hashtag's or a relay's"
+        "lookup-", "What Search looks for"
+        "notifications-", "The account's notifications: replies, comments, quotes, mentions, reactions and zaps"
+        "messages-", "The account's direct messages, apart from its other notifications: a relay may want a login for them"
+        "notified-", "The notes notifications are about"
+    ]
+
+    /// What one of the app's subscriptions is for, in words, from its id
+    let subscriptionPurpose (subscriptionId: SubscriptionId) =
+        purposes |> List.tryPick (fun (prefix, purpose) -> if subscriptionId.StartsWith prefix then Some purpose else None)
 
     /// The subscription of the follow lists of the authors an account follows: Ndk keeps them for
     /// the account's web of trust (see `NdkClient.spamFilter`), and the app shows nothing of them
@@ -323,7 +417,9 @@ module NostrService =
 
     /// Asks the relays for a note, so that each relay that has it sends it and is listed as one it
     /// came from. A note loaded from this computer has none until then: the feed asks only for
-    /// notes newer than the ones stored. Kept open until it is closed, like a thread's.
+    /// notes newer than the ones stored. Closed once every relay answered (`isOneShot`): an id
+    /// names one event, which a relay that answered will not send again, and a subscription left
+    /// open takes one of the few each relay allows. Relays that connect later are not asked.
     let subscribeSeenOn (ndk: NdkClient.NdkClient) (account: AuthorId option) (note: EventId) =
         let subscriptionId = newSubscriptionId "info"
         NdkClient.subscribe account subscriptionId [ Filter.all |> Filter.ids [note] ] ndk
@@ -430,9 +526,11 @@ module NostrService =
             Some subscriptionId
 
     /// Subscribe to the notes and reposts (NIP-18) of authors, for the feed. Used after metadata
-    /// is loaded.
-    let subscribeEventsOnly (ndk: NdkClient.NdkClient) (account: AuthorId option) (authors: AuthorId list) (since: DateTime) =
-        if not authors.IsEmpty then
+    /// is loaded. None when there are no authors.
+    let subscribeEventsOnly (ndk: NdkClient.NdkClient) (account: AuthorId option) (authors: AuthorId list) (since: DateTime) : SubscriptionId option =
+        if authors.IsEmpty then
+            None
+        else
             let eventsFilter =
                 Filter.all
                 |> Filter.kinds [Kind.Text; Kind.Repost]
@@ -440,7 +538,9 @@ module NostrService =
                 |> Filter.since since
                 |> Filter.limit 50
 
-            NdkClient.subscribe account (newSubscriptionId "events") [eventsFilter] ndk
+            let subscriptionId = newSubscriptionId "events"
+            NdkClient.subscribe account subscriptionId [eventsFilter] ndk
+            Some subscriptionId
 
     /// Subscribe to an author's notes and reposts, the notes mentioning them, and their profile
     let subscribeToAuthor (ndk: NdkClient.NdkClient) (account: AuthorId option) (author: AuthorId) (since: DateTime) =
@@ -527,6 +627,43 @@ module NostrService =
                 |> Filter.authors authors
 
             NdkClient.subscribe account (newSubscriptionId "fetch") [relayListFilter] ndk
+
+    /// The subscription of an account's notifications. Its notes are for the notifications and
+    /// the feed's cache, not for the feed: most are replies, and the others name the account
+    /// without being by an author it follows.
+    let isNotificationsSubscription (subscriptionId: SubscriptionId) =
+        subscriptionId.StartsWith "notifications-" || subscriptionId.StartsWith "messages-"
+
+    /// Subscribes, for the account, to what tags it ("p"): the newest notes and comments,
+    /// reactions, zap receipts and direct messages, and what comes after. Each kind has a limit
+    /// of its own, so reactions, the most numerous, leave room for the replies. Ndk keeps them
+    /// open until the account is removed. Relays send what Ndk stored again, and Ndk ignores it:
+    /// the stored notifications are read from Ndk.
+    /// Direct messages are asked in a subscription of their own ("messages-"): a relay may want
+    /// a login (NIP-42) for them, which the app cannot give yet, and it refuses the whole
+    /// request (CLOSED "auth-required:"), the public notifications with them.
+    let subscribeNotifications (ndk: NdkClient.NdkClient) (account: AuthorId) =
+        let tagging kinds count =
+            Filter.all |> Filter.kinds kinds |> Filter.referenceAuthor [ account ] |> Filter.limit count
+        NdkClient.subscribe (Some account) (newSubscriptionId "notifications")
+            [ tagging [ Kind.Text; Kind.Comment ] 100
+              tagging [ Kind.Reaction ] 100
+              tagging [ Kind.ZapReceipt ] 50 ]
+            ndk
+        NdkClient.subscribe (Some account) (newSubscriptionId "messages")
+            [ tagging [ Kind.Encrypted; Kind.GiftWrap ] 50 ]
+            ndk
+
+    /// The subscription of the notes notifications are about: they are for the feed's cache,
+    /// which the notifications draw them from, not for the feed
+    let isNotifiedNotesSubscription (subscriptionId: SubscriptionId) =
+        subscriptionId.StartsWith "notified-"
+
+    /// Asks once for the notes notifications are about, by id: at most 100 in a subscription, as
+    /// an account's first run brings hundreds
+    let fetchNotifiedNotes (ndk: NdkClient.NdkClient) (account: AuthorId option) (eventIds: EventId list) =
+        for chunk in List.chunkBySize 100 eventIds do
+            NdkClient.subscribe account (newSubscriptionId "notified") [ Filter.all |> Filter.ids chunk ] ndk
 
     /// What the user publishes. Relay hints name a relay where the other note can be found, or "".
     /// `media` are the files uploaded for a note's text.

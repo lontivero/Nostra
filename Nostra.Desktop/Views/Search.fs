@@ -176,11 +176,11 @@ module Search =
             TextBlock.text text
         ])
 
-    let view (model: Model) (isConnected: bool) dispatch =
+    let view (model: Model) (isConnected: bool) (onBack: unit -> unit) dispatch =
         DockPanel.create [
             DockPanel.margin Spacing.medium
             DockPanel.children [
-                header "Search"
+                headerWithBack "Search" onBack
                 StackPanel.create [
                     StackPanel.dock Dock.Top
                     StackPanel.children [

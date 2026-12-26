@@ -2,6 +2,7 @@ namespace Nostra.Desktop
 
 open Avalonia
 open Avalonia.Controls
+open Avalonia.Controls.Shapes
 open Avalonia.FuncUI.DSL
 open Avalonia.FuncUI.Types
 open Avalonia.Layout
@@ -22,6 +23,8 @@ module Navigation =
 
     type Model = {
         CurrentPage: AppPage
+        // The pages shown before the current one, the latest first: Back goes to the first
+        History: AppPage list
         // In the order they were added
         Accounts: Account list
         // The public key of the account the app shows: one of Accounts, or the one visited
@@ -37,6 +40,10 @@ module Navigation =
 
     type Msg =
         | NavigateTo of AppPage
+        // Goes to the page shown before the current one
+        | GoBack
+        // Goes back to a page shown before, as when a page Home opened over it closes
+        | GoBackTo of AppPage
         | ToggleAccountSwitcher
         | OpenAccountSwitcher
         | SwitchAccount of AuthorId
@@ -56,6 +63,7 @@ module Navigation =
 
     let init () = {
         CurrentPage = HomePage
+        History = []
         Accounts = []
         CurrentAccount = None
         Visit = None
@@ -154,10 +162,30 @@ module Navigation =
             AccountSwitched (model.CurrentAccount, visit.ReturnTo)
         | None -> model, NoOp
 
+    /// How many pages Back can go through
+    let historyLimit = 20
+
+    /// Back on `page`, the latest time it was shown: what was shown before it is what Back goes
+    /// to next. A page the history lost is shown, and the history kept.
+    let private goBackTo (page: AppPage) (model: Model) =
+        let history =
+            match List.tryFindIndex ((=) page) model.History with
+            | Some index -> List.skip (index + 1) model.History
+            | None -> model.History
+        { model with CurrentPage = page; History = history; ShowAccountSwitcher = false }, PageChanged page
+
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
+        | NavigateTo page when page = model.CurrentPage ->
+            { model with ShowAccountSwitcher = false }, PageChanged page
         | NavigateTo page ->
-            { model with CurrentPage = page; ShowAccountSwitcher = false }, PageChanged page
+            { model with
+                CurrentPage = page
+                History = model.CurrentPage :: model.History |> List.truncate historyLimit
+                ShowAccountSwitcher = false }, PageChanged page
+        // Home, where the app starts, when the history is empty
+        | GoBack -> goBackTo (List.tryHead model.History |> Option.defaultValue HomePage) model
+        | GoBackTo page -> goBackTo page model
         | ToggleAccountSwitcher ->
             { model with
                 ShowAccountSwitcher = not model.ShowAccountSwitcher
@@ -184,34 +212,96 @@ module Navigation =
         | EndVisit ->
             endVisit model
 
-    let private menuItem (currentPage: AppPage) (page: AppPage) (icon: string) (label: string) dispatch =
+    /// A menu item: its icon, its label, and a badge at its right end
+    let private menuItemWith (currentPage: AppPage) (page: AppPage) (icon: IView) (label: string) (badge: IView option) dispatch =
         let isSelected = currentPage = page
         Button.create [
             Button.classes (if isSelected then ["nav-item"; "selected"] else ["nav-item"])
             Button.horizontalAlignment HorizontalAlignment.Stretch
-            Button.horizontalContentAlignment HorizontalAlignment.Left
+            Button.horizontalContentAlignment HorizontalAlignment.Stretch
             Button.padding (Thickness(15.0, 10.0))
             Button.background (if isSelected then Colors.selectedBackground else Brushes.Transparent)
             Button.onClick (fun _ -> dispatch (NavigateTo page))
             Button.content (
-                StackPanel.create [
-                    StackPanel.orientation Orientation.Horizontal
-                    StackPanel.spacing 12.0
-                    StackPanel.children [
-                        TextBlock.create [
-                            TextBlock.text icon
-                            TextBlock.fontSize FontSizes.medium
-                            TextBlock.width 20.0
-                        ]
-                        TextBlock.create [
-                            TextBlock.text label
-                            TextBlock.fontSize FontSizes.normal
-                            TextBlock.foreground (if isSelected then Colors.selectedText else Colors.normalText)
+                DockPanel.create [
+                    DockPanel.children [
+                        match badge with
+                        | Some badge -> Border.create [ Border.dock Dock.Right; Border.child badge ]
+                        | None -> ()
+                        StackPanel.create [
+                            StackPanel.orientation Orientation.Horizontal
+                            StackPanel.spacing 12.0
+                            StackPanel.children [
+                                Border.create [
+                                    Border.width 20.0
+                                    Border.verticalAlignment VerticalAlignment.Center
+                                    Border.child icon
+                                ]
+                                TextBlock.create [
+                                    TextBlock.text label
+                                    TextBlock.fontSize FontSizes.normal
+                                    TextBlock.verticalAlignment VerticalAlignment.Center
+                                    TextBlock.foreground (if isSelected then Colors.selectedText else Colors.normalText)
+                                ]
+                            ]
                         ]
                     ]
                 ]
             )
         ]
+
+    let private menuItem (currentPage: AppPage) (page: AppPage) (icon: string) (label: string) dispatch =
+        let emoji =
+            TextBlock.create [
+                TextBlock.text icon
+                TextBlock.fontSize FontSizes.medium
+            ]
+        menuItemWith currentPage page emoji label None dispatch
+
+    // A bell, drawn with round strokes in a box of 16 by 16: its dome and flared rim, the knob on
+    // top and the clapper under it. A path, unlike an emoji, takes a color.
+    let private bellIcon =
+        lazy (Geometry.Parse "M 2.5,12 H 13.5 L 12,10 V 6.8 A 4,4 0 0 0 4,6.8 V 10 Z M 8,1.3 V 2.8 M 6.5,13.6 A 1.5,1.5 0 0 0 9.5,13.6")
+
+    /// Notifications, with a bell that turns amber and a count of the new ones while there are any
+    let private notificationsItem (currentPage: AppPage) (unread: int) dispatch =
+        let brush = if unread > 0 then Colors.notification else Colors.normalText
+        let bell =
+            Path.create [
+                Path.data bellIcon.Value
+                Path.width 17.0
+                Path.height 17.0
+                Path.stretch Stretch.Uniform
+                Path.stroke brush
+                Path.strokeThickness 1.5
+                Path.strokeLineCap PenLineCap.Round
+                Path.strokeJoin PenLineJoin.Round
+                if unread > 0 then Path.fill brush
+            ]
+        let badge =
+            if unread = 0 then None
+            else
+                Some (
+                    Border.create [
+                        Border.minWidth 20.0
+                        Border.height 18.0
+                        Border.padding (Thickness(6.0, 0.0))
+                        Border.cornerRadius (CornerRadius 9.0)
+                        Border.verticalAlignment VerticalAlignment.Center
+                        Border.background Colors.notificationBadge
+                        ToolTip.tip (if unread = 1 then "1 new notification" else $"{unread} new notifications")
+                        Border.child (
+                            TextBlock.create [
+                                TextBlock.text (if unread > 99 then "99+" else string unread)
+                                TextBlock.fontSize FontSizes.tiny
+                                TextBlock.fontWeight FontWeight.Bold
+                                TextBlock.foreground Brushes.White
+                                TextBlock.horizontalAlignment HorizontalAlignment.Center
+                                TextBlock.verticalAlignment VerticalAlignment.Center
+                            ])
+                    ]
+                    :> IView)
+        menuItemWith currentPage NotificationsPage bell "Notifications" badge dispatch
 
     let private avatarImage (url: string) (size: float) =
         let imageView =
@@ -450,8 +540,9 @@ module Navigation =
             ]
             :> IView)
 
-    /// `showsPictures`: whether profile pictures are shown (Settings > Content)
-    let view (model: Model) (stats: ConnectionStats) (showsPictures: bool) dispatch =
+    /// `showsPictures`: whether profile pictures are shown (Settings > Content). `unread`: how
+    /// many notifications are new.
+    let view (model: Model) (stats: ConnectionStats) (showsPictures: bool) (unread: int) dispatch =
         DockPanel.create [
             DockPanel.dock Dock.Left
             DockPanel.width Dimensions.sidebarWidth
@@ -501,7 +592,7 @@ module Navigation =
                     StackPanel.margin (Thickness(0.0, 10.0, 0.0, 0.0))
                     StackPanel.children [
                         menuItem model.CurrentPage HomePage "🏠" "Home" dispatch
-                        menuItem model.CurrentPage NotificationsPage "🔔" "Notifications" dispatch
+                        notificationsItem model.CurrentPage unread dispatch
                         menuItem model.CurrentPage BookmarksPage "🔖" "Bookmarks" dispatch
                         menuItem model.CurrentPage SearchPage "🔍" "Search" dispatch
                         menuItem model.CurrentPage SettingsPage "⚙" "Settings" dispatch

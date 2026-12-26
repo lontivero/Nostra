@@ -22,6 +22,9 @@ type Kind =
     | HideMessage = 43
     | MuteUser = 44
     /// A comment (NIP-22): "E" names the root of its thread, "e" the event it answers
+    /// A gift wrap (NIP-59): an event sealed for the one its "p" tag names, such as a private
+    /// message (NIP-17). Signed by a key made for it, and dated up to 2 days back.
+    | GiftWrap = 1_059
     | Comment = 1_111
     | GitPatch = 1_617
     | GitPullRequest = 1_618

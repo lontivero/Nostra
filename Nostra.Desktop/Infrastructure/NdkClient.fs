@@ -29,11 +29,13 @@ module NdkClient =
     }
 
     /// The part of Ndk's state the app shows: relay statuses, keyed like Ndk's relay pool,
-    /// the number of open subscriptions, and the number of events Ndk holds.
+    /// the number of open subscriptions, the number of events Ndk holds, and the subscriptions
+    /// each connected relay gets, keyed like the statuses.
     type Snapshot = {
         Relays: Map<string, RelayPool.RelayStatus>
         Subscriptions: int
         StoredEvents: int
+        RelaySubscriptions: Map<string, State.RelaySubscription list>
     }
 
     /// A handle to a running Ndk library. Two handles are equal only when they are the same one.
@@ -213,6 +215,21 @@ module NdkClient =
     let removeAccount (account: AuthorId) (ndk: NdkClient) =
         ndk.Library.RemoveAccount account
 
+    /// The accounts Ndk has, as of the last message it handled: `addAccount` takes effect a moment later
+    let accounts (ndk: NdkClient) = ndk.Library.GetState().Accounts
+
+    /// Waits up to 5 s for Ndk to have the account, after `addAccount`. The spam filter goes by
+    /// the accounts and whom they follow: what it judges before is judged without them.
+    let awaitAccount (account: AuthorId) (ndk: NdkClient) =
+        let rec poll attempt = async {
+            if accounts ndk |> List.exists (AuthorId.equals account) then return true
+            elif attempt < 100 then
+                do! Async.Sleep 50
+                return! poll (attempt + 1)
+            else return false
+        }
+        poll 0
+
     /// What Ndk knows about each author (profile, contacts, relay list), from its event store
     /// and from relays, keyed by public key bytes.
     let users (ndk: NdkClient) = ndk.Library.GetUsers ()
@@ -235,6 +252,12 @@ module NdkClient =
         let wanted = EventId.toBytes eventId
         events ndk |> List.tryFind (fun event -> EventId.toBytes event.Id = wanted)
 
+    /// Whether this profile, follow list or relay list is the newest of its author's that Ndk
+    /// received: relays may send older versions, which must not replace it. Ndk publishes its
+    /// state before it calls back, so an event it just took is found.
+    let isNewestOf (event: Event) (ndk: NdkClient) =
+        State.holdsUserMetadata event (ndk.Library.GetState ())
+
     /// The relays an event was received from, as the URLs the app connected with
     let seenOn (eventId: EventId) (ndk: NdkClient) =
         ndk.Library.SeenOn eventId |> List.map _.OriginalString |> List.sort
@@ -243,7 +266,11 @@ module NdkClient =
         let state = ndk.Library.GetState ()
         { Relays = state.RelayPool.Relays |> Map.map (fun _ relay -> relay.Status)
           Subscriptions = state.Subscriptions.Count
-          StoredEvents = state.Events.Length }
+          StoredEvents = state.Events.Length
+          RelaySubscriptions =
+            state.RelayPool.Relays
+            |> Map.filter (fun _ relay -> relay.Status = RelayPool.Connected)
+            |> Map.map (fun _ relay -> State.subscriptionsOn relay.Uri state) }
 
     /// Ndk gap: there is no listener for relay status changes, so Ndk's state is polled and
     /// `onChange` is called whenever it differs from the previous poll.

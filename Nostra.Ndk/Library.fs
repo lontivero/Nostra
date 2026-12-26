@@ -60,12 +60,15 @@ module EventStore =
         Save = fun _ -> ()
     }
 
+    /// `replaces`, for events known by their date and id
+    let replacesAt (newerAt: DateTime, newerId: EventId) (olderAt: DateTime, olderId: EventId) =
+        newerAt > olderAt || (newerAt = olderAt && EventId.toHex newerId < EventId.toHex olderId)
+
     /// Whether `newer` replaces `older`, two replaceable events (NIP-01: profiles, follow lists,
     /// relay lists...) of one author and kind: the later one does, and of two made in the same
     /// second, the one with the lower id
     let replaces (newer: Event) (older: Event) =
-        newer.CreatedAt > older.CreatedAt
-        || (newer.CreatedAt = older.CreatedAt && EventId.toHex newer.Id < EventId.toHex older.Id)
+        replacesAt (newer.CreatedAt, newer.Id) (older.CreatedAt, older.Id)
 
     /// What a replaceable event replaces: its author's event of the same kind
     let private replaceableKey (event: Event) =
@@ -602,6 +605,9 @@ module State =
         OnCount: Map<ListenerId, Uri -> SubscriptionId -> int -> unit>
     }
 
+    /// The event a profile, follow list or relay list was read from: when it was made, and its id
+    type Stamp = Stamp of createdAt: DateTime * EventId
+
     /// Complete user metadata: profile, follow list, and relays
     type UserMetadata = {
         Profile: Profile option
@@ -613,13 +619,20 @@ module State =
         FollowedAuthors: Lazy<AuthorId list>
         /// The user's relay list (NIP-65)
         Relays: (Uri * RelayUsage) list
+        /// The events `Profile`, `Follows` and `Relays` were read from. Relays may send older
+        /// versions: one replaces them only when it replaces their event (`EventStore.replaces`).
+        ProfileFrom: Stamp option
+        FollowsFrom: Stamp option
+        RelaysFrom: Stamp option
     }
     with
         /// The authors the follow list names, those of its keys that are public keys
         member this.Contacts = this.FollowedAuthors.Value
 
     module UserMetadata =
-        let empty = { Profile = None; Follows = []; FollowedAuthors = Lazy<_>.CreateFromValue []; Relays = [] }
+        let empty =
+            { Profile = None; Follows = []; FollowedAuthors = Lazy<_>.CreateFromValue []; Relays = []
+              ProfileFrom = None; FollowsFrom = None; RelaysFrom = None }
 
         let private authorOfKey (key: byte[]) =
             match NBitcoin.Secp256k1.ECXOnlyPubKey.TryCreate key with
@@ -684,6 +697,10 @@ module State =
         Events: Event list  // Sorted by CreatedAt descending (newer first)
         Users: Map<byte[], UserMetadata>  // User metadata keyed by author pubkey bytes
         EoseReceived: Map<SubscriptionId, Set<string>>  // Track which relays (by URI string) sent EOSE per subscription
+        /// The subscriptions relays ended (CLOSED), with what each said, by relay URI string as
+        /// EoseReceived. Kept while the relay is connected and gets the subscription: forgotten
+        /// when it is sent again, or no longer goes there.
+        ClosedByRelay: Map<SubscriptionId, Map<string, string>>
         /// What is done with each event a relay sends: everything is accepted until the
         /// application sets a filter (SetSpamFilter)
         SpamFilter: SpamFilter.SpamFilter
@@ -717,6 +734,7 @@ module State =
         Events = []
         Users = Map.empty
         EoseReceived = Map.empty
+        ClosedByRelay = Map.empty
         SpamFilter = SpamFilter.acceptAll
         DownloadsProfilePictures = true
         Hidden = []
@@ -763,18 +781,27 @@ module State =
                 countFollowers 1 follows counts) Map.empty
         { state with FollowersAmongFollows = counts }
 
-    /// Record what a metadata, contacts or relay-list event says about its author.
+    // Whether an event replaces the one a record was read from
+    let private replacesRecord (event: Event) (from: Stamp option) =
+        match from with
+        | Some (Stamp (createdAt, id)) -> EventStore.replacesAt (event.CreatedAt, event.Id) (createdAt, id)
+        | None -> true
+
+    /// Record what a metadata, contacts or relay-list event says about its author, unless the
+    /// author's record was read from a newer one of its kind: relays may send older versions.
     /// Other events, and metadata events whose content does not parse, change nothing.
     let recordUserMetadata (event: Event) (state: LibraryState) =
+        let user = getOrCreateUser event.PubKey state
+        let stamp = Some (Stamp (event.CreatedAt, event.Id))
         match event.Kind with
-        | Kind.Metadata ->
+        | Kind.Metadata when replacesRecord event user.ProfileFrom ->
             match Thoth.Json.Net.Decode.fromString Profile.Decode.profile event.Content with
-            | Ok profile -> updateUser event.PubKey (fun u -> { u with Profile = Some profile }) state
+            | Ok profile -> updateUser event.PubKey (fun u -> { u with Profile = Some profile; ProfileFrom = stamp }) state
             | Error _ -> state
-        | Kind.Contacts ->
+        | Kind.Contacts when replacesRecord event user.FollowsFrom ->
             let follows = UserMetadata.followsOf event.Tags
-            let previous = (getOrCreateUser event.PubKey state).Follows
-            let recorded = updateUser event.PubKey (UserMetadata.withFollows follows) state
+            let previous = user.Follows
+            let recorded = updateUser event.PubKey (fun u -> { UserMetadata.withFollows follows u with FollowsFrom = stamp }) state
             if isAccount event.PubKey state then
                 // Who the accounts follow changed
                 countFollowersAmongFollows recorded
@@ -783,10 +810,23 @@ module State =
                 { recorded with FollowersAmongFollows = counts }
             else
                 recorded
-        | Kind.RelayList ->
+        | Kind.RelayList when replacesRecord event user.RelaysFrom ->
             let relays = Tag.findRelayList event.Tags
-            updateUser event.PubKey (fun u -> { u with Relays = relays }) state
+            updateUser event.PubKey (fun u -> { u with Relays = relays; RelaysFrom = stamp }) state
         | _ -> state
+
+    /// Whether `Users` holds what this profile, follow list or relay list says: it is the newest
+    /// of its author's that Ndk received, and not an older version a relay sent
+    let holdsUserMetadata (event: Event) (state: LibraryState) =
+        state.Users
+        |> Map.tryFind (AuthorId.toBytes event.PubKey)
+        |> Option.bind (fun user ->
+            match event.Kind with
+            | Kind.Metadata -> user.ProfileFrom
+            | Kind.Contacts -> user.FollowsFrom
+            | Kind.RelayList -> user.RelaysFrom
+            | _ -> None)
+        |> Option.exists (fun (Stamp (_, id)) -> EventId.toBytes id = EventId.toBytes event.Id)
 
     let newListenerId () = ListenerId (Guid.NewGuid())
 
@@ -858,6 +898,76 @@ module State =
         let currentSet = state.EoseReceived |> Map.tryFind subId |> Option.defaultValue Set.empty
         let newSet = Set.add uriStr currentSet
         { state with EoseReceived = Map.add subId newSet state.EoseReceived }
+
+    /// Record that a relay ended a subscription (CLOSED), and what it said
+    let recordClosed (uri: Uri) (subId: SubscriptionId) (message: string) (state: LibraryState) =
+        let closed = state.ClosedByRelay |> Map.tryFind subId |> Option.defaultValue Map.empty
+        { state with ClosedByRelay = Map.add subId (Map.add (uri.ToString()) message closed) state.ClosedByRelay }
+
+    /// Whether a relay is connected and gets this subscription
+    let private getsNow (subId: SubscriptionId) (subscription: Subscription) (relay: RelayInfo) =
+        match relay.Status, relay.Client with
+        | Connected, Some _ -> receivesSubscription subId subscription relay.Reasons
+        | _ -> false
+
+    /// Forgets what relays said of the subscriptions they no longer get: closed, no longer sent
+    /// there, or the relay's connection lost. A relay that gets one again starts anew.
+    let forgetClosed (state: LibraryState) =
+        if Map.isEmpty state.ClosedByRelay then
+            state
+        else
+            let closedByRelay =
+                state.ClosedByRelay
+                |> Map.toList
+                |> List.choose (fun (subId, relays) ->
+                    match state.Subscriptions |> Map.tryFind subId with
+                    | Some subscription ->
+                        let kept =
+                            relays
+                            |> Map.filter (fun key _ ->
+                                state.RelayPool.Relays |> Map.tryFind key |> Option.exists (getsNow subId subscription))
+                        if Map.isEmpty kept then None else Some (subId, kept)
+                    | None -> None)
+                |> Map.ofList
+            { state with ClosedByRelay = closedByRelay }
+
+    /// What a relay did with a subscription it gets
+    type SubscriptionProgress =
+        /// Nothing yet: it is sending the events it holds
+        | Sending
+        /// It sent the events it held (EOSE), and sends the new ones as they come
+        | Live
+        /// It ended the subscription (CLOSED), saying why
+        | Closed of reason: string
+
+    /// A subscription a connected relay gets
+    type RelaySubscription = {
+        Id: SubscriptionId
+        Subscription: Subscription
+        /// It goes there only because it names the relay (`RelayReason.Named`), as a relay hint,
+        /// and not as one of its owner's relays
+        Named: bool
+        Progress: SubscriptionProgress
+    }
+
+    /// The subscriptions a relay gets, in the order of their ids: none while it is not connected
+    let subscriptionsOn (uri: Uri) (state: LibraryState) : RelaySubscription list =
+        match tryGetRelay uri state.RelayPool with
+        | Some relay ->
+            let key = relay.Uri.ToString()
+            [ for KeyValue (subId, subscription) in state.Subscriptions do
+                if getsNow subId subscription relay then
+                    let closed = state.ClosedByRelay |> Map.tryFind subId |> Option.bind (Map.tryFind key)
+                    let eose = state.EoseReceived |> Map.tryFind subId |> Option.exists (Set.contains key)
+                    { Id = subId
+                      Subscription = subscription
+                      Named = not (receives subscription.Owner relay.Reasons)
+                      Progress =
+                        match closed with
+                        | Some reason -> Closed reason
+                        | None when eose -> Live
+                        | None -> Sending } ]
+        | None -> []
 
 
 // ============================================================================
@@ -1059,7 +1169,11 @@ module Update =
                     elif previous |> Option.exists (fun old -> receivesSubscription subId old relay.Reasons) then
                         UnsubscribeOnRelayEffect (client, subId)
                 | _ -> () ]
-        { state with Subscriptions = Map.add subId subscription state.Subscriptions },
+        // Sent again: what relays said of the one it replaces is forgotten
+        { state with
+            Subscriptions = Map.add subId subscription state.Subscriptions
+            EoseReceived = Map.remove subId state.EoseReceived
+            ClosedByRelay = Map.remove subId state.ClosedByRelay },
         effects
 
     /// Sends an event on a connected relay, which then has `okTimeout` to answer it
@@ -1409,7 +1523,7 @@ module Update =
                 // (some relays send CLOSE instead of EOSE)
 
                 // Record as EOSE and check if all relays are done
-                let stateWithEose = recordEose uri subId state
+                let stateWithEose = recordEose uri subId state |> recordClosed uri subId message
                 let allEose = allRelaysReceivedEose subId stateWithEose
 
                 let closedEffect = SubscriptionClosed (uri, subId, message)
@@ -1643,13 +1757,14 @@ module Update =
                 ({ state with Hidden = stillHidden }, [])
 
     /// Pure function: (State, Msg) -> (State, Effect list). After every message the hidden
-    /// events are judged again if what the filter goes by changed, and the pool is brought in
-    /// line with why each relay should be open.
+    /// events are judged again if what the filter goes by changed, the pool is brought in line
+    /// with why each relay should be open, and what relays said of the subscriptions they no
+    /// longer get is forgotten.
     let update (msg: Msg) (state: LibraryState) : LibraryState * Effect list =
         let newState, effects = step msg state
         let judged, releaseEffects = judgeHiddenAgain state newState
         let reconciled, poolEffects = reconcile judged
-        reconciled, effects @ releaseEffects @ poolEffects
+        forgetClosed reconciled, effects @ releaseEffects @ poolEffects
 
 
 // ============================================================================

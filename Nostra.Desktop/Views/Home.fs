@@ -71,10 +71,16 @@ module Home =
         ComposerPreview: bool
         // The pages shown in place of the feed, the one on top first
         Pages: Page list
+        // The pages opened for another of the app's pages (Notifications, Search, Settings), the
+        // latest first: how many pages were under each, and the page to go back to when it closes
+        Returns: (int * AppPage) list
     }
 
     type Msg =
         | FeedMsg of Feed.Msg
+        // What a feed message sent from another of the app's pages opens, as a page over Home's
+        // own: closing it goes back to that page
+        | OpenFrom of AppPage * Feed.Msg
         | ThreadMsg of Thread.Msg
         | AuthorMsg of Author.Msg
         | NotesMsg of NoteList.Msg
@@ -156,6 +162,10 @@ module Home =
         | LoadPicture of string
         // No page shows an author's notes anymore
         | UnwatchNotes
+        // Home opened what another page asked for: the app shows Home
+        | ShowHome
+        // The page opened for another of the app's pages closed: the app goes back to that page
+        | ReturnTo of AppPage
         | Batch of ExternalMsg list
 
     let rec private fromFeed (feedMsg: Feed.ExternalMsg) =
@@ -190,6 +200,7 @@ module Home =
         Mention = None
         ComposerPreview = false
         Pages = []
+        Returns = []
     }
 
     let private asThread = function ThreadPage thread -> Some thread | _ -> None
@@ -264,9 +275,25 @@ module Home =
           | Some (Some page) -> WatchRelay page.Url
           | Some None | None -> () ]
 
-    /// Home with these pages, and what App must ask for them, before `more`
+    /// Home with these pages, and what App must ask for them, before `more`. When the page opened
+    /// for another of the app's pages closes, the app goes back to that page.
     let private withPages (pages: Page list) (more: ExternalMsg list) (model: Model) =
-        { model with Pages = pages }, batchOf (watchChanges model.Pages pages @ more)
+        let returns, back =
+            match model.Returns with
+            | (under, page) :: returns when pages.Length < model.Pages.Length && pages.Length <= under -> returns, [ ReturnTo page ]
+            | returns -> returns, []
+        { model with Pages = pages; Returns = returns }, batchOf (watchChanges model.Pages pages @ more @ back)
+
+    /// How many pages are under the latest page opened for another of the app's pages: nothing
+    /// opened in Home may show in their place, as Back on that page goes back to the other one
+    let private underReturn (model: Model) =
+        match model.Returns with
+        | (under, _) :: _ -> under
+        | [] -> 0
+
+    /// Whether the page on top may show something else in its place, as a thread shows another
+    /// note: not when it lies under a page opened for another of the app's pages
+    let private onTopMayChange (model: Model) = model.Pages.Length > underReturn model
 
     /// The topmost page `pick` finds, changed: `change` gives what takes its place, or None to
     /// take it away
@@ -279,6 +306,17 @@ module Home =
             | None -> page :: changeTopmost pick change below
 
     let private isInfo = function InfoPage -> true | _ -> false
+
+    /// Home without the note's info page, wherever it is: the pages opened for another of the
+    /// app's pages above it have one page fewer under them
+    let private withoutInfo (model: Model) =
+        match List.tryFindIndex isInfo model.Pages with
+        | Some index ->
+            let fromBottom = model.Pages.Length - 1 - index
+            { model with
+                Pages = List.removeAt index model.Pages
+                Returns = model.Returns |> List.map (fun (under, page) -> (if fromBottom < under then under - 1 else under), page) }
+        | None -> model
 
     /// Home for another account: its feed and follows are dropped, and so is the draft, which
     /// must not be published as the other account
@@ -312,8 +350,21 @@ module Home =
             | Some (NEvent (quoted, _, _, _)) when EventId.toHex quoted = EventId.toHex eventId -> ""
             | _ -> reference.Value)
 
-    let update (msg: Msg) (model: Model) : Model * ExternalMsg =
+    let rec update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
+        | OpenFrom (page, feedMsg) ->
+            let shown (model, extMsg) =
+                model, match extMsg with NoOp -> ShowHome | extMsg -> Batch [ extMsg; ShowHome ]
+            match feedMsg with
+            // A reply or a quote is written in the compose box, over the feed
+            | Feed.ReplyRequested _ | Feed.QuoteRequested _ -> update (FeedMsg feedMsg) model |> shown
+            | _ ->
+                let opened, extMsg = update (FeedMsg feedMsg) { model with Returns = (model.Pages.Length, page) :: model.Returns }
+                match opened.Returns with
+                | (under, _) :: _ when opened.Pages.Length > under -> shown (opened, extMsg)
+                // It opened nothing, as a repost, which is only published: nothing to go back from
+                | _ :: returns -> { opened with Returns = returns }, extMsg
+                | [] -> opened, extMsg
         | FeedMsg subMsg ->
             let newFeed, extMsg = Feed.update subMsg model.Feed
             let model = { model with Feed = newFeed }
@@ -328,27 +379,28 @@ module Home =
             // A note opens over the page on top; on a thread, Back goes back to that thread's note
             | Feed.OpenThread note ->
                 match model.Pages with
-                | ThreadPage thread :: _ when Thread.isShowing note.Id thread -> model, NoOp
-                | ThreadPage thread :: below -> withPages (ThreadPage (Thread.show note thread) :: below) [] model
+                | ThreadPage thread :: _ when Thread.isShowing note.Id thread && onTopMayChange model -> model, NoOp
+                | ThreadPage thread :: below when onTopMayChange model -> withPages (ThreadPage (Thread.show note thread) :: below) [] model
                 | pages -> withPages (ThreadPage (Thread.init note) :: pages) [] model
             | Feed.OpenAuthor (author, relays) ->
                 let model, extMsg =
                     match model.Pages with
-                    | AuthorPage page :: _ when Author.isShowing author page -> model, NoOp
-                    | AuthorPage page :: below -> withPages (AuthorPage (Author.show author page) :: below) [] model
+                    | AuthorPage page :: _ when Author.isShowing author page && onTopMayChange model -> model, NoOp
+                    | AuthorPage page :: below when onTopMayChange model -> withPages (AuthorPage (Author.show author page) :: below) [] model
                     // Their page is just under the one on top, as under their notes: back to it
-                    | _ :: (AuthorPage page :: _ as below) when Author.isShowing author page -> withPages below [] model
+                    | _ :: (AuthorPage page :: _ as below) when Author.isShowing author page && below.Length > underReturn model ->
+                        withPages below [] model
                     | pages -> withPages (AuthorPage (Author.init author) :: pages) [] model
                 // The relays a mention named go first: WatchAuthor looks for the author there
                 if relays.IsEmpty then model, extMsg
                 else model, batchOf [ AuthorRelayHints (author, relays); extMsg ]
             | Feed.OpenHashtag tag ->
                 match model.Pages with
-                | NotesPage page :: _ when NoteList.isShowing (WithHashtag tag) page -> model, NoOp
+                | NotesPage page :: _ when NoteList.isShowing (WithHashtag tag) page && onTopMayChange model -> model, NoOp
                 | pages -> withPages (NotesPage (NoteList.init (WithHashtag tag)) :: pages) [] model
             | Feed.OpenRelay relay ->
                 match model.Pages with
-                | RelayPage page :: _ when RelayPage.isShowing relay page -> model, NoOp
+                | RelayPage page :: _ when RelayPage.isShowing relay page && onTopMayChange model -> model, NoOp
                 | pages -> withPages (RelayPage (RelayPage.init relay) :: pages) [] model
             | Feed.OpenImages (urls, index) ->
                 let page, extMsg = ImageViewer.start urls index
@@ -356,9 +408,12 @@ module Home =
                 withPages (ImagePage page :: model.Pages) load model
             | Feed.OpenVideo url -> withPages (VideoPage (VideoPlayer.init url) :: model.Pages) [] model
             | Feed.EventInfoShown _ ->
-                withPages (InfoPage :: List.filter (isInfo >> not) model.Pages) [ fromFeed extMsg ] model
+                let model = withoutInfo model
+                withPages (InfoPage :: model.Pages) [ fromFeed extMsg ] model
             | Feed.EventInfoClosed ->
-                withPages (List.filter (isInfo >> not) model.Pages) [ fromFeed extMsg ] model
+                // Against the pages before, withPages sees whether it closed on top
+                let without = withoutInfo model
+                withPages without.Pages [ fromFeed extMsg ] { model with Returns = without.Returns }
             | _ -> model, fromFeed extMsg
 
         | ThreadMsg subMsg ->
