@@ -1478,7 +1478,7 @@ module App =
             welcomeView dispatch
         | HomePage ->
             let canPublish = Navigation.currentAccount model.Navigation |> Option.exists _.SecretKey.IsSome
-            Home.view model.Store model.Home canPublish model.Settings.Relays.Relays (HomeMsg >> dispatch)
+            Home.view model.Store model.Home canPublish (Navigation.currentAccount model.Navigation |> Option.map _.PublicKey) model.Settings.Relays.Relays (fun author -> writeRelaysOf (Some author) model) (HomeMsg >> dispatch)
 
         | NotificationsPage ->
             Notifications.view model.Notifications (NotificationsMsg >> dispatch)

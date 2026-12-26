@@ -129,40 +129,38 @@ module MediaServers =
         let favicon = server.GetLeftPart UriPartial.Authority + "/favicon.ico"
         Common.siteIcon server.Host (serverName server) (Some favicon) 28.0
 
+    // A server of the list, drawn as Settings > Relays draws a relay: a card with its icon, name
+    // and address, and its buttons on the right
     let private serverRow (editable: bool) (isDefault: bool) (server: Uri) dispatch : IView =
         Border.create [
-            Border.padding (Thickness(10.0, 8.0))
-            Border.cornerRadius Radius.large
+            Border.padding Spacing.small
+            Border.cornerRadius Radius.medium
             Border.background Colors.cardBackground
-            Border.borderThickness 1.0
-            Border.borderBrush (if isDefault then Colors.primaryButton else Brushes.Transparent)
             Border.child (
                 DockPanel.create [
                     DockPanel.children [
                         Button.create [
                             Button.dock Dock.Right
-                            Button.content "✕"
-                            Button.padding (Thickness(10.0, 4.0))
-                            Button.margin (Thickness(8.0, 0.0, 0.0, 0.0))
+                            Button.content "X"
+                            Button.padding (Thickness(8.0, 4.0))
+                            Button.margin (Thickness(5.0, 0.0, 0.0, 0.0))
                             Button.verticalAlignment VerticalAlignment.Center
-                            Button.background Brushes.Transparent
-                            Button.foreground Colors.dangerButton
                             Button.isVisible editable
                             ToolTip.tip "Take it out of the list"
                             Button.onClick (fun _ -> dispatch (RemoveServer server))
                         ]
                         if isDefault then
+                            // The size of the buttons, in the color of the one chosen
                             Border.create [
                                 Border.dock Dock.Right
                                 Border.verticalAlignment VerticalAlignment.Center
-                                Border.padding (Thickness(10.0, 4.0))
-                                Border.cornerRadius Radius.medium
+                                Border.padding (Thickness(10.0, 5.0))
+                                Border.cornerRadius Radius.small
                                 Border.background Colors.primaryButton
                                 ToolTip.tip "Uploads go to this server first"
                                 Border.child (
                                     TextBlock.create [
                                         TextBlock.text "Default"
-                                        TextBlock.fontWeight FontWeight.SemiBold
                                         TextBlock.foreground Colors.buttonText
                                     ])
                             ]
@@ -205,7 +203,8 @@ module MediaServers =
             TextBlock.isVisible text.IsSome
         ])
 
-    /// The list and the box to add a server. `canPublish`: the account has its secret key here.
+    /// The list and the box to add a server, laid out as Settings > Relays: the title, the box,
+    /// then the list, across the page. `canPublish`: the account has its secret key here.
     let view (model: Model) (canPublish: bool) dispatch : IView =
         let editable = canPublish && isEditable model
         ScrollViewer.create [
@@ -214,37 +213,14 @@ module MediaServers =
                 StackPanel.create [
                     StackPanel.orientation Orientation.Vertical
                     StackPanel.spacing 10.0
-                    StackPanel.maxWidth 720.0
-                    StackPanel.horizontalAlignment HorizontalAlignment.Left
                     StackPanel.children [
-                        TextBlock.create (Attrs.subheading @ [ TextBlock.text "Media servers" ])
-                        note Colors.muted (Some (
-                            "Blossom servers keep the pictures and videos you post. A picture pasted in a note goes to "
-                            + "the default server, or, when it does not take it, to the next one down the list. The list "
-                            + "is published on your relays, so other clients use it too."))
+                        TextBlock.create (Attrs.subheading @ [
+                            TextBlock.text "Media servers"
+                            TextBlock.margin (Spacing.bottom 10.0)
+                        ])
 
-                        note Colors.muted (
-                            match model.Status with
-                            | Searching -> Some "Looking for your list on your relays…"
-                            | Known None when model.Servers.IsEmpty -> Some "Your relays have no list of yours. The servers you add start one."
-                            | Known _ when model.Servers.IsEmpty -> Some "Your list is empty."
-                            | Known _ -> None)
-
-                        note Colors.warning (
-                            if canPublish then None
-                            else Some "This account has no secret key here: its list can be seen, not changed.")
-
-                        StackPanel.create [
-                            StackPanel.orientation Orientation.Vertical
-                            StackPanel.spacing 8.0
-                            StackPanel.children [
-                                for index, server in List.indexed model.Servers do
-                                    serverRow editable (index = 0) server dispatch
-                            ]
-                        ]
-
+                        // Right under the title: the texts after it, shown or not, cannot move it
                         DockPanel.create [
-                            DockPanel.margin (Spacing.top 6.0)
                             DockPanel.children [
                                 Button.create [
                                     Button.dock Dock.Right
@@ -254,7 +230,7 @@ module MediaServers =
                                     Button.onClick (fun _ -> dispatch AddServer)
                                 ]
                                 TextBox.create [
-                                    TextBox.placeHolderText "blossom.example.com"
+                                    TextBox.placeHolderText "https://blossom.example.com"
                                     TextBox.text model.NewServer
                                     TextBox.isEnabled editable
                                     TextBox.onTextChanged (UpdateNewServer >> dispatch)
@@ -264,9 +240,37 @@ module MediaServers =
                                 ]
                             ]
                         ]
-
                         note Colors.error model.Refusal
+
+                        note Colors.warning (
+                            if canPublish then None
+                            else Some "This account has no secret key here: its list can be seen, not changed.")
+
+                        note Colors.muted (
+                            match model.Status with
+                            | Searching -> Some "Looking for your list on your relays…"
+                            | Known None when model.Servers.IsEmpty -> Some "Your relays have no list of yours. The servers you add start one."
+                            | Known _ when model.Servers.IsEmpty -> Some "Your list is empty."
+                            | Known _ -> None)
+
+                        // As far from the box as the relays are from theirs
+                        StackPanel.create [
+                            StackPanel.orientation Orientation.Vertical
+                            StackPanel.spacing 8.0
+                            StackPanel.margin (Spacing.top 15.0)
+                            StackPanel.isVisible (not model.Servers.IsEmpty)
+                            StackPanel.children [
+                                for index, server in List.indexed model.Servers do
+                                    serverRow editable (index = 0) server dispatch
+                            ]
+                        ]
+
                         note Colors.muted model.Delivery
+
+                        note Colors.muted (Some (
+                            "Blossom servers keep the pictures and videos you post. A picture pasted in a note goes to "
+                            + "the default server, or, when it does not take it, to the next one down the list. The list "
+                            + "is published on your relays, so other clients use it too."))
                     ]
                 ]
             )

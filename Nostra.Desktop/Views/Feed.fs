@@ -150,6 +150,9 @@ module Feed =
         |> List.distinct
         |> List.truncate maxPreviewCards
 
+    /// The links of a note's content that get a preview card
+    let previewUrlsOf (content: string) = previewCardUrls (snd (parsed content))
+
     let private plainLink (url: string) =
         TextBlock.create [
             TextBlock.text url
@@ -884,6 +887,8 @@ module Feed =
         | QuoteRequested of FeedEvent
         // Notes the compose box quotes, for their short cards
         | QuotesWanted of EventId list
+        // Links the compose box's preview shows as cards (see previewUrlsOf)
+        | PreviewsWanted of string list
         // Settings > Content changed
         | PicturesChanged of PictureSettings
 
@@ -1175,6 +1180,14 @@ module Feed =
                     QuotedNotes =
                         wanted |> List.fold (fun quoted eventId -> Map.add (EventId.toBytes eventId) (maxQuoteDepth + 1) quoted) model.QuotedNotes },
                 RequestEvents wanted
+
+        // Asked for once, as for a note that arrives
+        | PreviewsWanted urls ->
+            let wanted = urls |> List.distinct |> List.filter (fun url -> not (model.UrlPreviewCache.ContainsKey url))
+            if wanted.IsEmpty then model, NoOp
+            else
+                { model with UrlPreviewCache = wanted |> List.fold (fun cache url -> Map.add url PreviewPending cache) model.UrlPreviewCache },
+                Batch [ for url in wanted -> RequestUrlPreview url ]
 
         | PicturesChanged pictures ->
             { model with Pictures = pictures }, NoOp
