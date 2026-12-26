@@ -5,6 +5,7 @@ open System.Collections.Concurrent
 open System.Collections.Generic
 open System.IO
 open System.Net.Http
+open System.Net.NetworkInformation
 open System.Net.WebSockets
 open System.Threading
 open Nostra
@@ -345,6 +346,12 @@ module RelayPool =
         | NamedRelaysOnly -> false
         | Account account -> reasons.Contains Chosen || reasons.Contains (AccountRelay (AuthorId.toBytes account))
 
+    /// Whether a relay open for these reasons is tried again when it fails to connect or loses
+    /// its connection: when the application chose it or an account lists it. A relay open only
+    /// for a subscription that names it, or to publish, is not.
+    let keepsTrying (reasons: Set<RelayReason>) =
+        reasons |> Set.exists (function Chosen | AccountRelay _ -> true | Named _ | Publishing -> false)
+
     type RelayPool = {
         Relays: Map<string, RelayInfo>
         ConnectToRelay: ConnectToRelay
@@ -353,6 +360,7 @@ module RelayPool =
     let createWebSocketConnector (logger: TextWriter) : ConnectToRelay =
         fun uri cancellationToken -> async {
             let ws = new ClientWebSocket()
+            Client.keepAlive ws
             let ctx = buildContext ws logger
             let pushToRelay = Monad.injectedWith ctx (sender ())
 
@@ -667,6 +675,10 @@ module State =
         PendingPublishes: Map<string, Event list>
         /// Events published on a relay that it has not answered yet, by relay key
         AwaitingOk: Map<string, Set<EventId>>
+        /// How many times in a row each relay failed to connect or lost its connection, by relay
+        /// key: how long it waits to be tried again (`Update.retryDelay`). Forgotten once a
+        /// connection lasts (`Update.steadyAfter`), or once nothing needs the relay.
+        RelayFailures: Map<string, int>
         Listeners: Listeners
         Subscriptions: Map<SubscriptionId, Subscription>
         Events: Event list  // Sorted by CreatedAt descending (newer first)
@@ -699,6 +711,7 @@ module State =
         Accounts = []
         PendingPublishes = Map.empty
         AwaitingOk = Map.empty
+        RelayFailures = Map.empty
         Listeners = emptyListeners
         Subscriptions = Map.empty
         Events = []
@@ -818,7 +831,8 @@ module State =
         |> Seq.fold (add Publishing) named
 
     /// Check if all connected relays that got a subscription have sent EOSE for it. The relays it
-    /// names are waited for while they connect too: they get it once connected.
+    /// names are waited for while they connect too: they get it once connected. A relay connecting
+    /// again after it failed is not: it stopped being waited for when it failed.
     let allRelaysReceivedEose (subId: SubscriptionId) (state: LibraryState) =
         match state.Subscriptions |> Map.tryFind subId with
         | Some subscription ->
@@ -827,7 +841,9 @@ module State =
                 |> Seq.filter (fun relay ->
                     match relay.Status, relay.Client with
                     | Connected, Some _ -> receivesSubscription subId subscription relay.Reasons
-                    | Connecting, _ -> relay.Reasons.Contains (Named subId)
+                    | Connecting, _ ->
+                        relay.Reasons.Contains (Named subId)
+                        && not (state.RelayFailures.ContainsKey (relayKey relay.Uri))
                     | _ -> false)
                 |> Seq.map (fun relay -> relay.Uri.ToString())
                 |> Set.ofSeq
@@ -875,12 +891,24 @@ module Msg =
 
     type Msg =
         // Relays
-        /// Connect a relay and keep it connected until DisconnectFromRelay. A relay that failed is tried again.
+        /// Connect a relay and keep it connected until DisconnectFromRelay. A relay that failed is
+        /// tried again at once.
         | ConnectToRelay of Uri
         /// Undo ConnectToRelay. The relay stays connected while an account lists it or events wait for it.
         | DisconnectFromRelay of Uri
         | RelayConnected of Uri * RelayClient
         | RelayFailed of Uri * string
+        /// The connection of a relay ended, and why: the relay closed it or it broke. Ignored
+        /// when the relay no longer has that connection, as when Ndk closed it.
+        | RelayDisconnected of Uri * RelayClient * string
+        /// Try a failed relay again, unless it failed again since it failed this many times in a
+        /// row, or it connected
+        | RetryRelay of Uri * failures: int
+        /// Try every failed relay that waits to be tried again at once: the network changed, as
+        /// it does when a laptop wakes up
+        | RetryFailedRelays
+        /// A relay still has this connection `steadyAfter` after making it: its failures are forgotten
+        | RelayStayedConnected of Uri * RelayClient
 
         // Accounts
         /// Keep the relays of an account's relay list (NIP-65) connected, following its changes
@@ -989,6 +1017,15 @@ module Update =
     /// Where the events this library publishes are recorded as seen
     let publishedUri = Uri "local://published"
 
+    /// How long a relay waits to be tried again after failing this many times in a row: a
+    /// second, doubled at each failure, up to a minute
+    let retryDelay (failures: int) =
+        TimeSpan.FromSeconds (min 60.0 (2.0 ** float (max 0 (failures - 1))))
+
+    /// How long a connection has to last for its relay's failures to be forgotten. A relay that
+    /// takes connections and drops them at once is not tried again every second.
+    let steadyAfter = TimeSpan.FromSeconds 30.0
+
     /// The subscriptions a connected relay starts or stops getting when the reasons it is open
     /// change from `before` to `after`
     let private subscriptionChanges (client: RelayClient) (before: Set<RelayReason>) (after: Set<RelayReason>) (state: LibraryState) =
@@ -1079,6 +1116,33 @@ module Update =
         { state with PendingPublishes = Map.remove key state.PendingPublishes },
         pending |> List.map (fun event -> NotifyAckListeners (uri, event.Id, false, reason, state.Listeners.OnAck))
 
+    /// The subscriptions every relay they wait for has answered in `after` and not in `before`:
+    /// the relays that failed in between are no longer waited for
+    let private newlyAnswered (before: LibraryState) (after: LibraryState) =
+        [ for subId in after.Subscriptions.Keys do
+            if allRelaysReceivedEose subId after && not (allRelaysReceivedEose subId before) then
+                AllEoseReceived subId ]
+
+    /// Marks a relay failed: it could not connect, or lost its connection. The subscriptions that
+    /// waited for it have every answer they will get. A relay the application chose or an
+    /// account lists (`keepsTrying`) is tried again after `retryDelay`.
+    let private failRelay (uri: Uri) (error: string) (state: LibraryState) =
+        let key = relayKey uri
+        let failures = (state.RelayFailures |> Map.tryFind key |> Option.defaultValue 0) + 1
+        let failed =
+            { state with
+                RelayPool = updateRelayStatus uri (Failed error) None state.RelayPool
+                RelayFailures = Map.add key failures state.RelayFailures }
+        let retry =
+            match tryGetRelay uri state.RelayPool with
+            | Some relay when keepsTrying relay.Reasons -> [ DispatchAfter (retryDelay failures, RetryRelay (uri, failures)) ]
+            | _ -> []
+        failed, newlyAnswered state failed @ retry
+
+    /// Whether a relay holds this connection
+    let private holds (client: RelayClient) (relay: RelayInfo) =
+        relay.Client |> Option.exists (fun held -> obj.ReferenceEquals (held, client))
+
     /// A relay answered an event, or ran out of time to. None when the relay was not awaiting that event.
     let private stopAwaiting (uri: Uri) (eventId: EventId) (state: LibraryState) =
         let key = relayKey uri
@@ -1122,7 +1186,11 @@ module Update =
                 else
                     addRelay uri Connecting None pool |> setReasons uri reasons,
                     effects @ [ ConnectToRelayEffect uri ]) (held, [])
-        { state with RelayPool = finalPool }, heldEffects @ connectEffects
+        // The failures of a relay nothing needs are forgotten
+        let failures =
+            if Map.isEmpty state.RelayFailures then state.RelayFailures
+            else state.RelayFailures |> Map.filter (fun key _ -> finalPool.Relays.ContainsKey key)
+        { state with RelayPool = finalPool; RelayFailures = failures }, heldEffects @ connectEffects
 
     /// Whether a subscription asks for an event by its id or its author
     let private asksFor (event: Event) (subscription: Subscription) =
@@ -1224,7 +1292,12 @@ module Update =
                 // The subscriptions its reasons call for: none when it is open only to publish
                 let subscriptionEffects = subscriptionChanges client Set.empty relay.Reasons state
                 let finalState, publishEffects = publishPending uri client connected
-                finalState, StartListeningEffect (uri, client) :: subscriptionEffects @ publishEffects
+                // A relay that failed before forgets it once this connection lasts
+                let steady =
+                    if state.RelayFailures.ContainsKey (relayKey uri) then
+                        [ DispatchAfter (steadyAfter, RelayStayedConnected (uri, client)) ]
+                    else []
+                finalState, StartListeningEffect (uri, client) :: subscriptionEffects @ publishEffects @ steady
             | relay ->
                 // Nothing needs the relay anymore: the connection is closed again
                 let pool =
@@ -1235,16 +1308,51 @@ module Update =
 
         | RelayFailed (uri, error) ->
             match tryGetRelay uri state.RelayPool with
-            | Some ({ Status = Connecting } as relay) ->
-                let failed = { state with RelayPool = updateRelayStatus uri (Failed error) None state.RelayPool }
-                let finalState, effects = failPending uri $"could not connect: {error}" failed
-                // The subscriptions that named it stop waiting for it, and may have every answer now
-                let answered =
-                    [ for reason in relay.Reasons do
-                        match reason with
-                        | Named subId when allRelaysReceivedEose subId finalState -> AllEoseReceived subId
-                        | _ -> () ]
-                finalState, effects @ answered
+            | Some { Status = Connecting } ->
+                let failed, effects = failRelay uri error state
+                let finalState, refusals = failPending uri $"could not connect: {error}" failed
+                finalState, refusals @ effects
+            | _ ->
+                state, []
+
+        | RelayDisconnected (uri, client, reason) ->
+            match tryGetRelay uri state.RelayPool with
+            | Some ({ Status = Connected } as relay) when holds client relay ->
+                let error = $"connection lost: {reason}"
+                // The events it had not answered will not be answered
+                let key = relayKey uri
+                let unanswered = state.AwaitingOk |> Map.tryFind key |> Option.defaultValue Set.empty
+                let refusals = [ for eventId in unanswered -> NotifyAckListeners (uri, eventId, false, error, state.Listeners.OnAck) ]
+                let failed, effects = failRelay uri error { state with AwaitingOk = Map.remove key state.AwaitingOk }
+                failed, refusals @ effects
+            | _ ->
+                // A connection Ndk closed, or that another one replaced
+                state, []
+
+        | RetryRelay (uri, failures) ->
+            match tryGetRelay uri state.RelayPool with
+            | Some { Status = Failed _ } when state.RelayFailures |> Map.tryFind (relayKey uri) = Some failures ->
+                // Removed, so that `reconcile` connects it again if it is still needed
+                { state with RelayPool = removeRelay uri state.RelayPool }, []
+            | _ ->
+                state, []
+
+        | RetryFailedRelays ->
+            let waiting =
+                state.RelayPool.Relays.Values
+                |> Seq.filter (fun relay ->
+                    match relay.Status with
+                    | Failed _ -> keepsTrying relay.Reasons
+                    | Connecting | Connected -> false)
+                |> Seq.map _.Uri
+                |> Seq.toList
+            // Removed, so that `reconcile` connects them again
+            { state with RelayPool = waiting |> List.fold (fun pool uri -> removeRelay uri pool) state.RelayPool }, []
+
+        | RelayStayedConnected (uri, client) ->
+            match tryGetRelay uri state.RelayPool with
+            | Some ({ Status = Connected } as relay) when holds client relay ->
+                { state with RelayFailures = Map.remove (relayKey uri) state.RelayFailures }, []
             | _ ->
                 state, []
 
@@ -1564,6 +1672,18 @@ module EffectExecutor =
         |> Async.Parallel
         |> Async.Ignore
 
+    /// Why a connection broke, from what listening on it raised. The socket gives up on a relay
+    /// that does not answer its pings (`Client.keepAliveTimeout`) by cancelling what it was
+    /// reading, which says only "A task was canceled".
+    let rec listeningError (ex: exn) =
+        match ex with
+        | :? AggregateException as aggregate ->
+            match aggregate.InnerException with
+            | null -> aggregate.Message
+            | inner -> listeningError inner
+        | :? OperationCanceledException -> "the relay stopped answering"
+        | _ -> ex.Message
+
     /// Execute a single effect
     let rec executeEffect
         (seenEvents: SeenEvents.SeenEvents)
@@ -1607,7 +1727,17 @@ module EffectExecutor =
                     | Error err ->
                         Console.Error.WriteLine($"[{uri.Host}] Error: {err}")
 
-                client.startListening messageHandler cancellationToken |> Async.Start
+                // Listening lasts as long as the connection, and Ndk hears how it ended. On its
+                // own, so that what runs this effect does not wait for it.
+                let listening = async {
+                    let! ended = client.startListening messageHandler cancellationToken |> Async.Catch
+                    let reason =
+                        match ended with
+                        | Choice1Of2 () -> "the relay closed it"
+                        | Choice2Of2 ex -> listeningError ex
+                    dispatch (RelayDisconnected (uri, client, reason))
+                }
+                Async.Start (listening, cancellationToken)
 
             | PublishToRelayEffect (client, event) ->
                 client.publish event
@@ -1697,7 +1827,8 @@ module Library =
         RemoveEventListener: ListenerId -> unit
         AddEoseListener: (Uri -> string -> unit) -> ListenerId
         RemoveEoseListener: ListenerId -> unit
-        /// Connect a relay and keep it connected until Disconnect. A relay that failed is tried again.
+        /// Connect a relay and keep it connected until Disconnect, connecting it again when it fails
+        /// or loses its connection (see Update.retryDelay). A relay that failed is tried again at once.
         Connect: Uri -> unit
         /// Undo Connect. The relay stays connected while an account lists it or events wait for it.
         Disconnect: Uri -> unit
@@ -1814,6 +1945,16 @@ module Library =
 
         let dispatch msg = agent.Post msg
         let getState () = Volatile.Read(&current.contents)
+
+        // The relays waiting to be tried again are tried at once when the network changes, as
+        // when a laptop wakes up and joins its network again
+        try
+            let onNetworkChange = NetworkAddressChangedEventHandler(fun _ _ -> dispatch RetryFailedRelays)
+            NetworkChange.NetworkAddressChanged.AddHandler onNetworkChange
+            cancellationToken.Register(fun () -> NetworkChange.NetworkAddressChanged.RemoveHandler onNetworkChange)
+            |> ignore
+        with ex ->
+            Console.Error.WriteLine($"Network changes are not watched: {ex.Message}")
 
         {
             Dispatch = dispatch

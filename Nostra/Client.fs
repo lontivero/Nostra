@@ -301,6 +301,8 @@ module Client =
         publish: Event -> unit
         subscribe: SubscriptionId -> SubscriptionFilter list -> unit
         unsubscribe: SubscriptionId -> unit
+        /// Passes on what the relay sends until the connection ends: it returns when the relay
+        /// closes it, and fails when it breaks or `disconnect` closes it
         startListening: (Result<RelayMessage,string> -> unit) -> CancellationToken -> Async<unit>
         disconnect: unit -> Async<unit>
     }
@@ -312,8 +314,22 @@ module Client =
     [<CompiledName "StartListening">]
     let startListening callback ct relay = relay.startListening callback ct |> Async.StartAsTask
 
+    /// How often a connection pings its relay
+    let keepAliveInterval = TimeSpan.FromSeconds 20.0
+
+    /// How long a relay has to answer a ping before its connection is given up on. A connection
+    /// that died without a word, as one does while a laptop sleeps, ends after at most
+    /// `keepAliveInterval` and this, where TCP alone could take a quarter of an hour.
+    let keepAliveTimeout = TimeSpan.FromSeconds 10.0
+
+    /// Makes a socket ping its relay, and fail when the relay does not answer
+    let keepAlive (ws: ClientWebSocket) =
+        ws.Options.KeepAliveInterval <- keepAliveInterval
+        ws.Options.KeepAliveTimeout <- keepAliveTimeout
+
     let connectToRelayWithProxy uri (proxy: System.Net.IWebProxy option) =
         let ws = new ClientWebSocket()
+        keepAlive ws
         proxy |> Option.iter (fun p -> ws.Options.Proxy <- p)
         let ctx = Communication.buildContext ws Console.Out
         let pushToRelay = Monad.injectedWith ctx (Communication.sender ())
