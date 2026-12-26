@@ -54,6 +54,43 @@ type ``Simple references``(output:ITestOutputHelper) =
         |> List.choose (function Content.UrlPart url -> Some url | _ -> None)
         |> should equal [ "https://example.com/page"; "https://example.com/a?b=c"; "https://example.com/" ]
 
+    [<Fact>]
+    let ``A link to a video file is a video`` () =
+        "Watch https://example.com/clip.mp4 and https://example.com/a/b.WebM?token=1 now"
+        |> Content.parseContent
+        |> should equal [
+            Content.TextPart "Watch "
+            Content.VideoPart "https://example.com/clip.mp4"
+            Content.TextPart " and "
+            Content.VideoPart "https://example.com/a/b.WebM?token=1"
+            Content.TextPart " now" ]
+
+    [<Fact>]
+    let ``A note's imeta tags describe its files by their URL`` () =
+        let media =
+            Content.mediaOf [
+                Tag ("imeta", [ "url https://a.com/v.mp4"; "m video/mp4"; "image https://a.com/v.jpg"; "dim 1280x720" ])
+                Tag ("imeta", [ "url https://a.com/w.mp4"; "thumb https://a.com/w.jpg"; "thumb https://a.com/w2.jpg" ])
+                Tag ("imeta", [ "url https://a.com/v.mp4"; "image https://a.com/other.jpg" ])
+                Tag ("imeta", [ "m image/png"; "image https://a.com/x.jpg" ])
+                Tag ("e", [ "abc" ]) ]
+        media |> Map.keys |> List.ofSeq |> should equal [ "https://a.com/v.mp4"; "https://a.com/w.mp4" ]
+        media["https://a.com/v.mp4"]["m"] |> should equal "video/mp4"
+        media |> Map.map (fun _ fields -> Content.previewOf fields) |> Map.toList
+        |> should equal [ "https://a.com/v.mp4", Some "https://a.com/v.jpg"; "https://a.com/w.mp4", Some "https://a.com/w.jpg" ]
+
+    [<Fact>]
+    let ``A preview that is not a web address is none`` () =
+        Content.previewOf (Map.ofList [ "url", "https://a.com/v.mp4"; "image", "javascript:alert(1)" ])
+        |> should equal None
+
+    [<Fact>]
+    let ``A link that only mentions a video extension is a link`` () =
+        "https://example.com/clip.mp4/page https://example.com/?file=clip.mp4"
+        |> Content.parseContent
+        |> List.choose (function Content.UrlPart url -> Some url | _ -> None)
+        |> should equal [ "https://example.com/clip.mp4/page"; "https://example.com/?file=clip.mp4" ]
+
 type ``Composed references``(output:ITestOutputHelper) =
 
     [<Fact>]

@@ -39,6 +39,8 @@
             zlib # Aot
             jetbrains.rider
             claude-code
+            # Plays videos in the desktop app (LibVLCSharp loads it)
+            libvlc
             # Avalonia GUI dependencies
             fontconfig
             freetype
@@ -57,6 +59,7 @@
           DOTNET_NOLOGO = "1";
 
           LD_LIBRARY_PATH = lib.makeLibraryPath [
+            libvlc
             fontconfig
             freetype
             libGL

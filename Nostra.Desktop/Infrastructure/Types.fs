@@ -99,6 +99,8 @@ type FeedEvent = {
     RawJson: string
     /// The bits of proof of work of the note (NIP-13), if it claims any
     ProofOfWork: int option
+    /// What the note says of the files it links to (NIP-92 "imeta"), by URL (`Content.mediaOf`)
+    Media: Map<string, Map<string, string>>
 }
 
 /// Which notes a list of notes shows: those an author posted, those tagged with a hashtag, or

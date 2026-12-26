@@ -18,6 +18,8 @@ module PictureCache =
     // The folders of the kinds of pictures, in the picture cache
     let notes = "notes"
     let previews = "previews"
+    /// The pictures made of the videos in notes, cached with note pictures
+    let videoFrames = "video-frames"
     /// The banners of authors' pages, cached with profile pictures
     let banners = "banners"
     let fullSize = "full-size"
@@ -25,10 +27,11 @@ module PictureCache =
     /// The folder of a kind of pictures, in the default picture cache
     let folderOf (kind: string) = Path.Combine(defaultFolder, kind)
 
-    /// How long each kind's pictures are kept after they were downloaded: note pictures 15 days,
-    /// the others a week. Reading a picture does not keep it longer.
+    /// How long each kind's pictures are kept after they were downloaded: note pictures and the
+    /// pictures of their videos 15 days, the others a week. Reading a picture does not keep it longer.
     let keptFor = [
         notes, TimeSpan.FromDays 15.0
+        videoFrames, TimeSpan.FromDays 15.0
         previews, TimeSpan.FromDays 7.0
         banners, TimeSpan.FromDays 7.0
         fullSize, TimeSpan.FromDays 7.0
@@ -86,6 +89,18 @@ module PictureSource =
     /// The source of a picture of a kind whose pictures are kept in `folder` when `choice` says so
     let ofChoice (choice: PictureChoice) (folder: string) (url: string) =
         if choice = DisplayAndCache then cachedIn folder url else url
+
+    // A frame of a video is asked for by its URL after this, in place of a picture's URL
+    let private videoMarker = "nostra-video:"
+
+    /// The source of a picture of the video at `url`, a frame near its start that libvlc takes
+    /// (`VideoFrame.grab`), kept on disk when `choice` says so, with the note pictures' choice
+    let videoFrame (choice: PictureChoice) (url: string) =
+        ofChoice choice PictureCache.videoFrames (videoMarker + url)
+
+    /// The video a source's URL asks a frame of, when it asks for one
+    let videoOf (url: string) =
+        if url.StartsWith videoMarker then Some (url.Substring videoMarker.Length) else None
 
     /// The URL in a source, and the folder that keeps the picture, if one does
     let parse (source: string) : string * string option =

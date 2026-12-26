@@ -16,8 +16,16 @@ open Styles
 
 /// An author's page, shown in place of the feed: their banner, picture, name, NIP-05 and about,
 /// whether they follow the current account, the accounts they follow that it follows too, their
-/// public key, their nprofile and their relay list.
+/// public key, their nprofile, their relay list and the events of their profile and lists.
 module Author =
+
+    /// One of the events the page lists: their profile and their lists (replaceable events,
+    /// NIP-01), the latest Ndk holds of each kind
+    type PublishedEvent = {
+        Id: EventId
+        Kind: Kind
+        CreatedAt: DateTime
+    }
 
     /// What the page shows beyond the profile the feed keeps. App reads it from Ndk when the page
     /// opens, and again every second while it is open, as the relays answer.
@@ -34,6 +42,8 @@ module Author =
         CommonFollows: AuthorId list
         /// The page is the current account's own
         IsYou: bool
+        /// Their profile and lists, by kind
+        Events: PublishedEvent list
     }
 
     module Details =
@@ -45,6 +55,7 @@ module Author =
             && a.FollowsYou = b.FollowsYou
             && a.IsYou = b.IsYou
             && List.map AuthorId.toBytes a.CommonFollows = List.map AuthorId.toBytes b.CommonFollows
+            && List.map (_.Id >> EventId.toBytes) a.Events = List.map (_.Id >> EventId.toBytes) b.Events
 
     type Model = {
         Author: AuthorId
@@ -348,6 +359,49 @@ module Author =
                 ]
         ]
 
+    // Their profile and lists, each with its Info
+    let private publishedEvents (model: Model) feedDispatch : IView =
+        let events = model.Details |> Option.map _.Events |> Option.defaultValue []
+        let description =
+            match events with
+            | [] when model.Searching -> "Their profile and lists have not arrived yet: the relays are being asked for them."
+            | [] -> "None of their profile and lists was found."
+            | _ -> "Their profile and lists are events they signed, which a newer one of the same kind replaces (NIP-01). Info shows one: its ids, the relays it was seen on and its JSON."
+        Common.infoCard $"Events ({events.Length})" [] description [
+            for event in events do
+                DockPanel.create [
+                    DockPanel.children [
+                        Button.create [
+                            Button.dock Dock.Right
+                            Button.content "Info"
+                            Button.onClick (fun _ -> feedDispatch (Feed.InspectEvent event.Id))
+                        ]
+                        TextBlock.create (Attrs.tinyText @ [
+                            TextBlock.dock Dock.Right
+                            TextBlock.margin (Thickness(0.0, 0.0, 12.0, 0.0))
+                            TextBlock.verticalAlignment VerticalAlignment.Center
+                            Common.ageText event.CreatedAt
+                            ToolTip.tip (Common.fullDate event.CreatedAt)
+                        ])
+                        StackPanel.create [
+                            StackPanel.orientation Orientation.Horizontal
+                            StackPanel.spacing 8.0
+                            StackPanel.verticalAlignment VerticalAlignment.Center
+                            StackPanel.children [
+                                TextBlock.create [
+                                    TextBlock.fontWeight FontWeight.SemiBold
+                                    TextBlock.text (Feed.kindName event.Kind)
+                                ]
+                                TextBlock.create (Attrs.caption @ [
+                                    TextBlock.verticalAlignment VerticalAlignment.Center
+                                    TextBlock.text $"kind {int event.Kind}"
+                                ])
+                            ]
+                        ]
+                    ]
+                ]
+        ]
+
     let private publicKey (author: AuthorId) : IView =
         let npub = Shareable.encodeNpub author
         Common.infoCard "Public key" [] "Who they are. Share it so others can find and follow them." [
@@ -436,6 +490,7 @@ module Author =
                                         publicKey model.Author
                                         profilePointer model
                                         relays store model feedDispatch
+                                        publishedEvents model feedDispatch
                                     ]
                                 ]
                             ]

@@ -72,6 +72,11 @@ type ``Inline Markdown``() =
         |> should equal [ Paragraph [ Part (Content.ImagePart "https://example.com/cat", plain) ] ]
 
     [<Fact>]
+    let ``A video in an image's syntax is a video`` () =
+        Markdown.parse "![a cat](https://example.com/cat.mp4)"
+        |> should equal [ Paragraph [ Part (Content.VideoPart "https://example.com/cat.mp4", plain) ] ]
+
+    [<Fact>]
     let ``A link in angle brackets is a link`` () =
         Markdown.parse "<https://example.com>"
         |> should equal [ Paragraph [ Part (Content.UrlPart "https://example.com", plain) ] ]

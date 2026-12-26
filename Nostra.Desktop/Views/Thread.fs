@@ -383,13 +383,20 @@ module Thread =
             ]
         ]
 
-    // A person in a list: their picture and name, then what they did
-    let private personRow feedDispatch (author: AuthorId option) (profile: UserProfile option) (what: IView list) (date: DateTime) =
+    // A person in a list: their picture and name, then what they did, and the Info of its event
+    let private personRow feedDispatch (event: EventId) (author: AuthorId option) (profile: UserProfile option) (what: IView list) (date: DateTime) =
         Border.create (Attrs.feedEvent @ [
             Border.margin (Thickness(0.0, 3.0))
             Border.child (
                 DockPanel.create [
                     DockPanel.children [
+                        Button.create [
+                            Button.dock Dock.Right
+                            Button.margin (Thickness(10.0, 0.0, 0.0, 0.0))
+                            Button.verticalAlignment VerticalAlignment.Center
+                            Button.content "Info"
+                            Button.onClick (fun _ -> feedDispatch (Feed.InspectEvent event))
+                        ]
                         TextBlock.create (Attrs.tinyText @ [
                             TextBlock.dock Dock.Right
                             TextBlock.verticalAlignment VerticalAlignment.Center
@@ -457,7 +464,7 @@ module Thread =
                 Border.child (Feed.noteCard feedDispatch card 0 card.Author None card.Event)
             ]
         | ZapRow (zap, sender) ->
-            personRow feedDispatch zap.Sender sender [
+            personRow feedDispatch zap.Id zap.Sender sender [
                 TextBlock.create [
                     TextBlock.verticalAlignment VerticalAlignment.Center
                     TextBlock.text $"⚡ {sats zap.Sats}"
@@ -470,9 +477,9 @@ module Thread =
                     ])
             ] zap.CreatedAt
         | RepostRow (repost, profile) ->
-            personRow feedDispatch (Some repost.Author) profile [ mutedText "reposted" ] repost.CreatedAt
+            personRow feedDispatch repost.Id (Some repost.Author) profile [ mutedText "reposted" ] repost.CreatedAt
         | ReactionRow (reaction, profile) ->
-            personRow feedDispatch (Some reaction.Author) profile [
+            personRow feedDispatch reaction.Id (Some reaction.Author) profile [
                 TextBlock.create [
                     TextBlock.verticalAlignment VerticalAlignment.Center
                     TextBlock.text (NoteInteractions.emoji reaction)

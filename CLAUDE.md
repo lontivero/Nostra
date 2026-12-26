@@ -25,6 +25,8 @@ F# compiles files in `.fsproj` order. A new file must be listed after everything
 - Run the desktop app: the devshell's `LD_LIBRARY_PATH` lacks libICE and libSM, which Avalonia
   needs. For a one-off run, add them on the command line without editing `flake.nix`:
   `LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$(ls -d /nix/store/*-libICE-*/lib | grep -v -- -dev/ | head -1):$(ls -d /nix/store/*-libSM-*/lib | grep -v -- -dev/ | head -1)" timeout 25 dotnet run --no-build --project Nostra.Desktop`
+  Videos need libvlc, which the devshell has. A shell started before it was added lacks it: add
+  the lib folder of `nix build --inputs-from . nixpkgs#libvlc --no-link --print-out-paths` too.
 - Quick checks without the GUI: build, then load the built DLLs into an `.fsx` file and run it
   with `dotnet fsi`. Put the script in the scratchpad, not in the repo.
   `#r "Nostra.Desktop/bin/Debug/net10.0/<X>.dll"` for NBitcoin.Secp256k1, Thoth.Json.Net,
@@ -69,8 +71,18 @@ F# compiles files in `.fsproj` order. A new file must be listed after everything
     which goes through the tunnel and bubble phases as a real key does.
   - The mouse wheel: pass `RawMouseWheelEventArgs` the same way. Pictures to load can be served
     from the script with an `HttpListener` on localhost, made with SkiaSharp (in the bin folder).
+  - Drops: pass `RawDragEvent(DragDropDevice.Instance, RawDragEventType.DragEnter, inputRoot, point,
+    dataTransfer, effects, RawInputModifiers.None)` the same way, with a `DataTransfer` of
+    `DataTransferItem.CreateFile` items; its `Effects` then hold the answer. Files come from
+    `window.StorageProvider.TryGetFileFromPathAsync`: wait for it while calling `RunJobs`, as
+    blocking the UI thread on it never returns. A file dialog can be tested with an
+    `IStorageProvider` of the script's own; the window's would open the real one.
   - The Avalonia.Headless package in the NuGet cache is 11.x and does not work with Avalonia 12.
   - Run the script with the libICE/libSM `LD_LIBRARY_PATH` above.
+  - Videos: add LibVLCSharp to the `#r` lines. `VideoPlayer.view` can be hosted alone, and its
+    `VideoPlayerControl` driven with keys (Space, the arrows) and its seek bar's `Value`. Its
+    surface draws in a render of the window. A server of videos in a script must answer range
+    requests (206 and Content-Range): without them libvlc took no frame.
 - There is no `python3` in the devshell. Use the Edit tool, sed or `git apply`.
 - The pre-commit hook (`Contrib/trailing-spaces.nix`) strips trailing whitespace, refuses empty
   commits and runs `dotnet test` on the staged change.
@@ -182,7 +194,7 @@ wiring in `MainWindow`. Folders, in compile order:
 
 - `Domain/`: `Profile`, `Note`, cached variants, view models.
 - `Infrastructure/Types.fs`: `Account` (with `Account.parseKey` for nsec, npub or hex public key),
-  `FeedEvent`, `AppPage`, `NoteSource` (what a list of notes shows), the relay and stats types, and what others did with a note:
+  `FeedEvent` (with `Media`, what its "imeta" tags say of the files it links to: `Content.mediaOf`), `AppPage`, `NoteSource` (what a list of notes shows), the relay and stats types, and what others did with a note:
   `Reaction`, `Zap`, `NoteRepost`, collected per note in `NoteInteractions`.
 - `Infrastructure/AccountStore.fs`: the accounts file (`~/.local/share/nostra/accounts.json` on
   Linux, next to Ndk's `events.jsonl`): each account's public key and nsec, and the account shown last.
@@ -194,12 +206,15 @@ wiring in `MainWindow`. Folders, in compile order:
 - `Infrastructure/PictureCache.fs`: `PictureCache`, the pictures kept on disk, a folder for each
   kind under `~/.local/share/nostra/pictures`, each file named after the SHA-256 of its URL; and
   `PictureSource`, what a picture control is given to load: its URL, or `cachedIn folder url` for
-  one kept on disk. `ScaledImageLoader` (one for every picture) reads that folder first, and
+  one kept on disk, or `videoFrame choice url` for a frame of a video (see Video player).
+  `ScaledImageLoader` (one for every picture) reads that folder first, and
   writes what it downloads there. A file is removed some days after it was downloaded
-  (`keptFor`: note pictures 15 days, the others 7; reading it does not keep it longer) by
+  (`keptFor`: note pictures and video frames 15 days, the others 7; reading it does not keep it longer) by
   `removeExpired`, which App's `RemoveExpiredPictures` runs at `StartSession` and every hour after.
-- `Infrastructure/ClipboardMedia.fs`: what a paste in the compose box uploads (see Media servers):
-  `tryRead` a clipboard, `paste` in a text box.
+- `Infrastructure/Vlc.fs`: libvlc (`Vlc.instance`, `Vlc.frameSize`), the memory a player decodes
+  frames into (`VideoFrames`) and the frames taken for video cards (`VideoFrame.grab`). See Video player.
+- `Infrastructure/ClipboardMedia.fs`: what the compose box uploads (see Media servers): `tryRead` a
+  clipboard, `paste` in a text box, `attach` files dropped or chosen, `pick` in a file dialog.
 - `Infrastructure/DomainStore.fs`: central store of profiles, notes, contacts and bookmarks, changed through `StoreMsg`,
   and of relays' information documents (`relayDocument`, `setRelayDocument`, keyed by
   `RelayInformation.normalizeUrl`: `DocumentLoading`, `DocumentLoaded` with its JSON, `DocumentFailed`),
@@ -226,7 +241,8 @@ wiring in `MainWindow`. Folders, in compile order:
     embed has no profile picture: the card shows the author's initial.
 - `Views/`: one module per screen. `Navigation` is the sidebar and owns the account list and `CurrentAccount`.
   `Home` contains `Feed`, the compose box, the thread (`Thread.fs`), an author's page (`Author.fs`) and
-  lists of notes (`NoteList.fs`: an author's, or a hashtag's), a relay's page (`RelayPage.fs`) and the image viewer (`ImageViewer.fs`).
+  lists of notes (`NoteList.fs`: an author's, or a hashtag's), a relay's page (`RelayPage.fs`), the image viewer (`ImageViewer.fs`)
+  and the video player (`VideoPlayer.fs`).
   - `Common.fs` has the shared pieces: `copyButton` (copies to the clipboard, then shows a check
     mark for 1.5 s), `copyableBox` (a read-only text box that can be masked, with a copy button
     beside its first line), `copyableField` (a label over a `copyableBox`), `qrCode` (QRCoder's PNG,
@@ -243,13 +259,15 @@ wiring in `MainWindow`. Folders, in compile order:
     its page on a click, with extra controls on its right. Every list of relays uses it.
   - A note card's header has its author, its age, and its proof of work (`FeedEvent.ProofOfWork`,
     a pickaxe and the bits) when it has a "nonce" tag. Reply, Repost and Quote are icons, drawn as paths.
+  - A repost (kind 6) has the repost icon, in green, under the reposter's picture, and "reposted"
+    after their name. The note it reposts is drawn as a quote.
   - Settings > Account shows the current account's npub, nprofile (with up to 3 relays of its
     relay list) and nsec, each in bech32 and hex with a QR code. The hex of the nprofile is its TLV
     data. The nsec is masked until "Show" (`ShowSecretKey`, reset on tab or account change); a
     read-only account gets a box to enter its nsec instead.
   - A note's content is read by `Markdown.parse` (headings, quotes, code, rules, nested list items,
     bold, italic, code, links and HTML entities), and the text in it by `Content.parseContent`
-    (mentions, hashtags, links, images, quoted notes). Plain text reads the same. `Feed` caches both
+    (mentions, hashtags, links, images, videos, quoted notes). Plain text reads the same. `Feed` caches both
     per note (`contentBlocks`, `contentParts`).
   - Quoted notes are drawn as cards inside the note, two levels deep (`maxQuoteDepth`). The level
     below is a short card with the author and first lines, and so is a quote that has not arrived.
@@ -259,7 +277,8 @@ wiring in `MainWindow`. Folders, in compile order:
     corner opens it (`ComposerOpen`). It then sits at the top of the feed.
   - It opens by itself for a reply, a quote or a failed publish (`RestoreDraft`), and closes on send
     or cancel. What is sent is trimmed.
-  - A picture or video pasted in it is uploaded to the account's media servers (see Media servers).
+  - A picture or video pasted in it, dropped on it or chosen with "Attach" is uploaded to the
+    account's media servers (see Media servers).
   - "Preview" (`ToggleComposerPreview`, `ComposerPreview`, kept for the next note) shows over
     the buttons how the note will look, as it is typed: `Feed.noteCard` draws the trimmed text as
     a note of the account shown (`composePreview`, a `FeedEvent` with a zero id), with a bar in
@@ -299,7 +318,8 @@ wiring in `MainWindow`. Folders, in compile order:
 
 **Threads.** A click on a note's card (or "View Thread" in its menu) shows it alone, in place of
 the feed: its counts, then tabs for its replies (a tree, each reply's replies indented under it),
-zaps, reposts, reactions and the relays it came from.
+zaps, reposts, reactions and the relays it came from. Each zap, repost and reaction has an Info
+button (`Feed.InspectEvent`, see Event Info).
 - `Feed.OpenThread` makes Home put a `ThreadPage` on top, or, when a thread is on top already, show
   the note in it. The feed stays, hidden, so its scroll position is kept. Back goes to the previous
   note (`Thread.Model.History`), then closes the page.
@@ -318,26 +338,39 @@ zaps, reposts, reactions and the relays it came from.
 
 **Pages over the feed.** Nothing floats over the feed: what a note's menu opens is a page in its
 place. `Home.Model.Pages` is a stack, the page on top first: `ThreadPage`, `AuthorPage`,
-`NotesPage` (an author's notes or a hashtag's), `ImagePage` (a picture of a note), `RelayPage` (a relay's page) and `InfoPage` (a note's info;
+`NotesPage` (an author's notes or a hashtag's), `ImagePage` (a picture of a note), `VideoPage` (a video of a note), `RelayPage` (a relay's page) and `InfoPage` (a note's info;
 the note is `Feed.EventInfo`, so there is one at most). Each covers the ones opened before it,
 which stay hidden where they were, and Back takes it away. A thread can open over an author's notes and an author's page over that thread.
 - App keeps one subscription for the topmost thread (`Home.thread`) and one for the topmost author
   page (`Home.author`). Home works out what changed after each update (`watchChanges`) and sends
   `WatchThread`/`UnwatchThread`, `WatchAuthor`/`UnwatchAuthor` and `LoadNotes`/`UnwatchNotes`.
   The pages themselves only say `Close`.
-- `ThreadMsg`, `AuthorMsg`, `NotesMsg`, `ImageMsg` and `RelayMsg` go to the topmost page of their kind (`changeTopmost`).
+- `ThreadMsg`, `AuthorMsg`, `NotesMsg`, `ImageMsg`, `VideoMsg` and `RelayMsg` go to the topmost page of their kind (`changeTopmost`).
 - Hidden pages are drawn too, after the feed and in the order they were opened: FuncUI matches
   children by position, so this keeps their controls, and their scroll positions, when one closes.
 
 **Event Info.** "Info" in a note's menu sets `Feed.Model.EventInfo`, and Home shows
-`Feed.eventInfoView`. It draws the note with `Feed.noteCard` (kind and date in
-place of its buttons), then cards in the style of Settings > Account (`Common.infoCard`): its ids with the
-nevent's QR code, its author, the relays it was seen on and the raw event. Every value can be copied
+`Feed.eventInfoView`. It draws a note (the kinds a note card draws: notes, reposts, comments,
+highlights) with `Feed.noteCard` (kind and date in place of its buttons), and another event with a
+card of what it says (`contentsCard`), then cards in the style of Settings > Account
+(`Common.infoCard`): its ids with the nevent's QR code (and its note id for a note), its author, the
+relays it was seen on and the signed event (its content when it has one, and its JSON; a repost's
+real content, not the link its `FeedEvent` holds). Every value can be copied
 (`copyableField`, `copyableBox` for each relay). Its relays come from
 `NdkClient.seenOn`, like the thread's: App's `EventInfoShown` opens a subscription for the note's id
 (`subscribeSeenOn`, ids prefixed "info-", its events dropped) so the relays that have it send it
 again, and every relay snapshot adds the new ones through `Feed.EventInfoRelaysSeen`.
 `EventInfoClosed` and `leaveAccount` close it.
+- Any event Ndk holds can be shown: `Feed.InspectEvent` (an event id) goes up to App as Home's
+  `InspectEvent`, which finds it with `NdkClient.tryEvent` and sends `Feed.ViewEventInfo`. Nothing
+  happens for an event Ndk does not hold. Ndk holds every event a relay sent that the spam filter
+  accepted, whatever its kind. The thread's zaps, reposts and reactions and the author page's Events
+  card use it.
+- `contentsCard` says, by kind: a profile's fields; how many accounts a follow list names; a relay
+  list's relays (`relayRow`, with read/write); a media server list's servers; a reaction and the note
+  it is for; a zap's amount, who paid, its comment and its note; what a deletion deletes. Other kinds
+  say only that the app does not show them. `Feed.kindName` names kinds in words. The `Event` is read
+  again from the `FeedEvent`'s JSON, once (`signedEvent`, a `ConditionalWeakTable` by the JSON string).
 - A note loaded from the store has no relays: the feed asks only for notes newer than the newest
   stored (`since`), so no relay sends it again unless something asks for it by id.
 
@@ -350,6 +383,8 @@ their notes). It shows the banner, the picture over its lower edge, name, NIP-05
 follow the current account, the pictures of the accounts they follow that it follows too (a click
 opens that account's page; Back goes back through `History`), their public key, their nprofile
 (with up to 3 of the relays they write to, as Settings shows the account's) and their relay list.
+At the bottom, "Events": their profile and lists (replaceable events: kinds 0, 3 and 10000-19999),
+the latest Ndk holds of each kind (`Author.PublishedEvent`), each with an Info button.
 - Buttons: "Notes" opens the page of the notes they posted (see below), on the account's own page
   too. "Feed" visits their account (see Multiple accounts): it shows their home feed without adding
   them. It is disabled once the search ends without a follow list (`Author.followsNobody`): that
@@ -357,13 +392,14 @@ opens that account's page; Back goes back through `History`), their public key, 
   publishing nothing.
 - The profile comes from the feed's caches (`Feed.profileOf`). The rest (`Author.Details`) is read
   from Ndk's `tryUser` by `App.authorDetails`: the banner of the latest profile, the relay list and
-  the follow list, compared with `currentAccount` and `Home.FollowedAuthors`.
-- App's `AuthorShown` opens a subscription for the author's latest profile, follow list and relay
-  list (`subscribeAuthorPage`, ids prefixed "author-"). Only its profiles go on to the app: a follow
-  list must not be taken for the account's on the account's own page. Every relay snapshot reads the
-  details again and sends them when they changed (`Author.Details.same`). `Searching` ends at all-EOSE
-  or after 10 s. `AuthorClosed` and `leaveAccount` close it. Missing profiles of shared follows are
-  asked for with `Home.RequestProfile`.
+  the follow list, compared with `currentAccount` and `Home.FollowedAuthors`, and the events of the
+  Events card, from `NdkClient.events`.
+- App's `AuthorShown` opens a subscription for the author's latest profile, follow list, relay list
+  and media server list (`subscribeAuthorPage`, ids prefixed "author-"). Only its profiles go on to
+  the app: a follow list must not be taken for the account's on the account's own page. Every relay
+  snapshot reads the details again and sends them when they changed (`Author.Details.same`).
+  `Searching` ends at all-EOSE or after 10 s. `AuthorClosed` and `leaveAccount` close it. Missing
+  profiles of shared follows are asked for with `Home.RequestProfile`.
 - `Nostra.Profile.banner` reads the profile's "banner"; the decoder used to drop it.
 
 **Lists of notes** (`NoteList.fs`). A `NotesPage` lists kind 1 notes, newest first, drawn with the
@@ -407,6 +443,46 @@ Link preview cards still open the browser.
 - The toolbar's −, +, Fit and 1:1 reach the control through `ZoomRequest`, a numbered request
   (like the feed's `ScrollToTopRequests`). The control ignores the request it was created with,
   so a request made for one picture does not apply to the next.
+
+**Video player** (`VideoPlayer.fs`). A link to a video file (by its extension, `Content.isVideoUrl`:
+.mp4, .webm, .mov, .m4v, .mkv, .ogv) is a `Content.VideoPart`, which a note draws as a card 200
+high with a picture of it, a play button, the site and the file's name (`Feed.videoCard`). A click
+sends `Feed.ViewVideo`, and Home puts a `VideoPage` on top. The video starts at once.
+- The card's picture (`Feed.videoPicture`) follows the note pictures' choice in Settings > Content.
+  It is the one the note's "imeta" names (`Content.previewOf`: its "image", else its "thumb"),
+  or else a frame of the video (`PictureSource.videoFrame`, in the picture cache's `video-frames`
+  folder). Few notes name one: 1 of 12 video notes in a sample of 1,100 notes from three relays.
+  Not displayed, the card is dark and nothing is downloaded. The picture is drawn whole
+  (`Stretch.Uniform`), between bars.
+- `ScaledImageLoader` makes a frame (`VideoFrame.grab`) where it would download a picture
+  (`LoadDataFromExternalAsync`), so frames are cached in memory and on disk as pictures are.
+  `grab` opens the video in libvlc without its sound, two videos at a time, at most 640 on a side,
+  and keeps the first frame whose mean brightness is 24 of 255 or more (a fade from black is
+  darker), or else the brightest of the next 2 s; it gives up after 20 s. JPEG, about 12 KB. It
+  downloads the start of the video, through range requests: a server that does not answer them
+  gave no frame in a test.
+- Played by libvlc through LibVLCSharp, its core package only: `LibVLCSharp.Avalonia` is built for
+  Avalonia 11, and its `VideoView` is a native window that nothing can be drawn over and that does
+  not clip. libvlc ships with the app on Windows (`VideoLAN.LibVLC.Windows`) and macOS
+  (`VideoLAN.LibVLC.Mac`), referenced in the fsproj by the OS or runtime identifier; on Linux it is
+  the system's. `Vlc.instance` loads it the first time a video plays, off the UI thread; without it
+  the page says to install VLC.
+- `VideoSurface` gets the frames through libvlc's video callbacks: libvlc decodes each frame (RV32)
+  into memory of the app's, the display callback copies it aside, and one copy at a time is posted
+  to the UI thread, into a `WriteableBitmap` the control draws fitted on black. The frames are asked
+  at the video track's size (with its pixel aspect ratio, turned as libvlc's suggested size is, at
+  most 1920 on a side): libvlc's suggestion alone can be off (a 320×176 video came as 320×194).
+  The control keeps the callbacks alive while libvlc may call them.
+- `VideoPlayerControl` (a class, like `ZoomableImage`) builds its own controls: the surface, a
+  notice (loading, buffering, failure) and a bar (play/pause, time, seek bar, sound, volume). Its
+  state stays out of the Elmish model, as its time changes four times a second: `VideoPlayer.Model`
+  is the URL. It plays when attached and stops when detached; stopping and releasing the player run
+  off the UI thread (`playerOps`), and the frames are freed after. Space, the arrows (5 s) and M
+  work while it has the focus, which it takes when shown; the bar takes no focus.
+- Never call libvlc from its event handlers: they post to the UI thread, and are dropped once the
+  player is replaced (`IsCurrent`). Once a video ended, libvlc must open it again: playing or
+  seeking then makes a new `Media` (with `:start-time=` to seek).
+- The volume and whether the sound is off are kept for the next video, until the app closes.
 
 **Pictures** (Settings > Content). Each kind of picture (`PictureKind`: profile pictures with
 authors' banners, note pictures, link preview pictures with X posts' pictures, full-size pictures)
@@ -455,7 +531,17 @@ needs no login, as each upload is signed (see Blossom).
   copied (a file manager also copies their paths as text), else text when there is some (pasted
   then, raised as a `TextInput` event), else a picture as copied (image/png, jpeg, gif, webp) or a
   bitmap, saved as PNG. At most 100 MB (`maxBytes`).
-- Home's `MediaPasted` adds an `Upload` and sends `UploadMedia`; App's `uploadMedia` tries the
+- **Attach and drops.** "Attach", left of "Preview", opens the desktop's file dialog
+  (`ClipboardMedia.pick`, through `TopLevel.StorageProvider`: on Linux the file chooser portal)
+  for pictures and videos (`fileType`: patterns in both cases, and MIME types), several at a time.
+  It is disabled without the secret key. Files dropped on the compose box are uploaded too
+  (`Home.acceptFileDrops`: `AllowDrop` is inherited, so the drag events start at the control under
+  the pointer and bubble up to the compose box, which handles them even when handled). Only drags
+  holding files are accepted, and `DraggingFiles` covers the box with `dropHint` meanwhile.
+  `ClipboardMedia.attach` reads the files one after another: a file not a picture or video, a
+  folder, or one over `maxBytes` (by its size, not read) gets a failure line with its name.
+- Home's `MediaAdded` (with what to call it if it fails: a file's name, or `ClipboardMedia.pasted`)
+  adds an `Upload` and sends `UploadMedia`; App's `uploadMedia` tries the
   servers in order (`Blossom.uploadToFirst`, off the UI thread) and answers `MediaUploaded`. The
   file's address goes at the end of the text, on a line of its own; a failure stays under the text,
   with its reason, until dismissed. "Send" waits for the uploads. A note or reply gives each
@@ -470,6 +556,8 @@ Lists of notes); its name, owner (their picture and name, which
 open their page), contact, software and version; its address, web page and payments page, and how the
 app gets on with it when it is one of the app's relays; its NIPs (each opens
 its text on GitHub); its limitations, fees and policies; and the document's JSON.
+- A value that is a link opens in the browser, and an email address (as written, or a "mailto:"
+  link, as relays give their contact) opens the mail client with it (`mailto:`, through the shell).
 - App asks every relay shown for its document, once (`askRelayDocuments`, which wraps `update` like
   `saveAccounts`): the relays of Settings, and those of Home's pages (`Home.relaysShown`). The answer
   is `RelayDocumentFetched`. Home's `WatchRelay` (`RelayShown`) asks again after a failure, and asks

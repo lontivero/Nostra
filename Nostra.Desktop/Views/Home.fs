@@ -29,12 +29,15 @@ module Home =
         | NotesPage of NoteList.Model
         /// A picture of a note, larger, to zoom and move
         | ImagePage of ImageViewer.Model
+        /// A video of a note, playing
+        | VideoPage of VideoPlayer.Model
         /// A relay's page: its information (NIP-11)
         | RelayPage of RelayPage.Model
         /// A note's info. The note is the feed's `EventInfo`, so there is one at most.
         | InfoPage
 
-    /// A picture or video pasted in the compose box, on its way to the account's media servers
+    /// A picture or video pasted in the compose box, dropped on it or chosen, on its way to the
+    /// account's media servers
     type Upload = {
         Id: int
         /// What it is: its file's name, or "a picture", and its size
@@ -47,9 +50,12 @@ module Home =
         Feed: Feed.Model
         FollowedAuthors: Set<byte[]>  // Just the set of who is followed
         ComposeText: string
-        // What was pasted in the compose box and is being uploaded, or could not be
+        // What was pasted in the compose box, dropped on it or chosen, and is being uploaded, or
+        // could not be
         Uploads: Upload list
         NextUploadId: int
+        // Files are dragged over the compose box: it shows they can be dropped
+        DraggingFiles: bool
         // The files uploaded for the compose box: the note says what each it links to is (imeta)
         Uploaded: Blossom.BlobDescriptor list
         // The note the compose box answers, when it is writing a reply
@@ -73,6 +79,7 @@ module Home =
         | AuthorMsg of Author.Msg
         | NotesMsg of NoteList.Msg
         | ImageMsg of ImageViewer.Msg
+        | VideoMsg of VideoPlayer.Msg
         | RelayMsg of RelayPage.Msg
         | Follow of AuthorId
         | AddToFollowed of AuthorId  // Just adds to FollowedAuthors, no external message
@@ -91,8 +98,11 @@ module Home =
         | CancelReply
         // A note or reply that could not be published goes back into the compose box, which opens
         | RestoreDraft of string * FeedEvent option * Blossom.BlobDescriptor list
-        // A picture or video pasted in the compose box, or why it cannot be uploaded
-        | MediaPasted of Result<ClipboardMedia.Media, string>
+        // A picture or video pasted in the compose box, dropped on it or chosen in the file dialog,
+        // or why it cannot be uploaded, with what it is called then (see ClipboardMedia)
+        | MediaAdded of what: string * Result<ClipboardMedia.Media, string>
+        // Files are dragged over the compose box (true), or were taken away or dropped (false)
+        | FilesDragged of bool
         // The app's answer: what the server that took the file says of it, or why none did
         | MediaUploaded of id: int * Result<Blossom.BlobDescriptor, string>
         // Takes away the message of an upload that failed
@@ -125,6 +135,8 @@ module Home =
         | UnwatchThread
         // A note's info is shown: the relays it came from are wanted
         | WatchEventInfo of FeedEvent
+        // The info of an event Ndk holds is wanted: App finds it and shows it
+        | InspectEvent of EventId
         // The note's info was closed
         | UnwatchEventInfo
         // The relays where to look for an author, named by a mention of them. Sent before their
@@ -158,9 +170,10 @@ module Home =
         | Feed.OpenThread note -> WatchThread note
         | Feed.OpenAuthor (author, _) -> WatchAuthor author
         | Feed.EventInfoShown note -> WatchEventInfo note
+        | Feed.InspectWanted eventId -> InspectEvent eventId
         | Feed.EventInfoClosed -> UnwatchEventInfo
         // Home opens the viewer itself (see update)
-        | Feed.OpenImages _ | Feed.OpenHashtag _ | Feed.OpenRelay _ -> NoOp
+        | Feed.OpenImages _ | Feed.OpenVideo _ | Feed.OpenHashtag _ | Feed.OpenRelay _ -> NoOp
         | Feed.Batch feedMsgs -> Batch (List.map fromFeed feedMsgs)
 
     let init () = {
@@ -169,6 +182,7 @@ module Home =
         ComposeText = ""
         Uploads = []
         NextUploadId = 0
+        DraggingFiles = false
         Uploaded = []
         ReplyingTo = None
         ComposerOpen = false
@@ -182,6 +196,7 @@ module Home =
     let private asAuthor = function AuthorPage page -> Some page | _ -> None
     let private asNotes = function NotesPage page -> Some page | _ -> None
     let private asImage = function ImagePage page -> Some page | _ -> None
+    let private asVideo = function VideoPage page -> Some page | _ -> None
     let private asRelay = function RelayPage page -> Some page | _ -> None
 
     /// The thread App keeps up to date: the topmost
@@ -213,7 +228,7 @@ module Home =
               | RelayPage page -> page.Url
               | InfoPage -> yield! model.Feed.EventInfo |> Option.map _.Relays |> Option.defaultValue []
               | NotesPage { Source = OnRelay relay } -> relay
-              | ThreadPage _ | NotesPage _ | ImagePage _ -> () ]
+              | ThreadPage _ | NotesPage _ | ImagePage _ | VideoPage _ -> () ]
 
     let private batchOf = function
         | [] -> NoOp
@@ -339,6 +354,7 @@ module Home =
                 let page, extMsg = ImageViewer.start urls index
                 let load = match extMsg with ImageViewer.Load url -> [ LoadPicture url ] | _ -> []
                 withPages (ImagePage page :: model.Pages) load model
+            | Feed.OpenVideo url -> withPages (VideoPage (VideoPlayer.init url) :: model.Pages) [] model
             | Feed.EventInfoShown _ ->
                 withPages (InfoPage :: List.filter (isInfo >> not) model.Pages) [ fromFeed extMsg ] model
             | Feed.EventInfoClosed ->
@@ -410,6 +426,15 @@ module Home =
                 | ImageViewer.Load url -> withPages pages [ LoadPicture url ] model
                 | ImageViewer.NoOp
                 | ImageViewer.Close -> withPages pages [] model
+            | None ->
+                model, NoOp
+
+        | VideoMsg subMsg ->
+            match model.Pages |> List.tryPick asVideo with
+            | Some page ->
+                let _, extMsg = VideoPlayer.update subMsg page
+                match extMsg with
+                | VideoPlayer.Close -> withPages (model.Pages |> changeTopmost asVideo (fun _ -> None)) [] model
             | None ->
                 model, NoOp
 
@@ -515,13 +540,16 @@ module Home =
         | DismissMention ->
             { model with Mention = model.Mention |> Option.map (fun mention -> { mention with Dismissed = true }) }, NoOp
 
-        | MediaPasted pasted ->
+        | MediaAdded (what, media) ->
             let id = model.NextUploadId
             let upload, extMsg =
-                match pasted with
+                match media with
                 | Ok media -> { Id = id; Label = ClipboardMedia.describe media; Failure = None }, UploadMedia (id, media)
-                | Error reason -> { Id = id; Label = "What was pasted"; Failure = Some reason }, NoOp
+                | Error reason -> { Id = id; Label = what; Failure = Some reason }, NoOp
             { model with Uploads = model.Uploads @ [ upload ]; NextUploadId = id + 1 }, extMsg
+
+        | FilesDragged dragging ->
+            { model with DraggingFiles = dragging }, NoOp
 
         | MediaUploaded (id, result) ->
             match model.Uploads |> List.tryFind (fun upload -> upload.Id = id), result with
@@ -804,7 +832,9 @@ module Home =
                     ReplyTo = model.ReplyingTo |> Option.map _.Id
                     Relays = []
                     RawJson = ""
-                    ProofOfWork = None }
+                    ProofOfWork = None
+                    // What the note will say of the files uploaded for it
+                    Media = model.Uploaded |> List.map Blossom.imetaTag |> Content.mediaOf }
                 let row = Feed.feedRow store model.Feed draft
                 // The authors it mentions by name: the row has only those of the feed's cache,
                 // and a mention can be chosen among the store's
@@ -843,6 +873,70 @@ module Home =
                 ])
         ]
 
+    /// Files dropped on the compose box are uploaded as if pasted (`ClipboardMedia.attach`), and
+    /// while files are dragged over it, it says they can be dropped (`FilesDragged`). Other things
+    /// dragged, such as text, are refused. The drag events start at the control under the
+    /// pointer, the text box's too, and bubble up to the compose box: it hears them even when a
+    /// control under the pointer handled them.
+    let private acceptFileDrops (composer: Border) dispatch =
+        DragDrop.SetAllowDrop(composer, true)
+        let hasFiles (e: DragEventArgs) = e.DataTransfer.Contains DataFormat.File
+        let effectFor (e: DragEventArgs) = if hasFiles e then DragDropEffects.Copy else DragDropEffects.None
+        let handle (routedEvent: Interactivity.RoutedEvent<DragEventArgs>) (react: DragEventArgs -> unit) =
+            composer.AddHandler(routedEvent, System.EventHandler<DragEventArgs>(fun _ e -> react e), Interactivity.RoutingStrategies.Bubble, true)
+        handle DragDrop.DragEnterEvent (fun e ->
+            e.DragEffects <- effectFor e
+            if hasFiles e then dispatch (FilesDragged true))
+        handle DragDrop.DragOverEvent (fun e -> e.DragEffects <- effectFor e)
+        // Also when the pointer goes from one control of the compose box to another: the next
+        // control's DragEnter follows at once
+        handle DragDrop.DragLeaveEvent (fun _ -> dispatch (FilesDragged false))
+        handle DragDrop.DropEvent (fun e ->
+            dispatch (FilesDragged false)
+            e.DragEffects <- effectFor e
+            if hasFiles e then
+                e.Handled <- true
+                match e.DataTransfer.TryGetFiles() with
+                | NonNull files -> ClipboardMedia.attach files (MediaAdded >> dispatch) |> ignore
+                | Null -> ())
+
+    /// Over the compose box while files are dragged over it. It takes no pointer: the controls
+    /// under it still receive the drop, and hand it to the compose box.
+    let private dropHint (model: Model) : IView =
+        Border.create [
+            Border.isVisible model.DraggingFiles
+            Border.isHitTestVisible false
+            Border.cornerRadius Radius.medium
+            Border.borderThickness (Thickness 2.0)
+            Border.borderBrush Colors.primaryButton
+            Border.background Colors.dropHintBackground
+            Border.child (
+                TextBlock.create [
+                    TextBlock.text "Drop pictures or videos to upload them"
+                    TextBlock.fontSize FontSizes.medium
+                    TextBlock.horizontalAlignment HorizontalAlignment.Center
+                    TextBlock.verticalAlignment VerticalAlignment.Center
+                ])
+        ]
+
+    /// The button that chooses pictures or videos to upload in a file dialog (the desktop's own,
+    /// through its file chooser portal on Linux). Uploads are signed with the account's secret key.
+    let private attachButton (canPublish: bool) dispatch : IView =
+        Button.create [
+            Button.dock Dock.Left
+            Button.margin (Thickness(0.0, 0.0, 8.0, 0.0))
+            Button.content "Attach"
+            ToolTip.tip "Upload pictures or videos from your disk. You can also paste them, or drop them on the compose box."
+            Button.isEnabled canPublish
+            Button.onClick (fun e ->
+                match e.Source with
+                | :? Visual as button ->
+                    match TopLevel.GetTopLevel button with
+                    | NonNull window -> ClipboardMedia.pick window.StorageProvider (MediaAdded >> dispatch) |> ignore
+                    | Null -> ()
+                | _ -> ())
+        ]
+
     let private composeAreaView (store: DomainStore) (model: Model) (canPublish: bool) (account: AuthorId option) (writeRelaysOf: AuthorId -> string list) dispatch =
         let isReply = model.ReplyingTo.IsSome
         let mentioned, picked = mentionChoices store model writeRelaysOf
@@ -854,112 +948,120 @@ module Home =
             Border.padding (Thickness(10.0, 10.0, 10.0, 0.0))
             Border.cornerRadius Radius.medium
             Border.background Colors.cardBackground
+            Border.init (fun composer -> acceptFileDrops composer dispatch)
             Border.child (
-                DockPanel.create [
-                    DockPanel.children [
-                        resizeBar dispatch
+                // The compose box, and over it, while files are dragged over it, what they will do
+                Panel.create [
+                    Panel.children [
                         DockPanel.create [
-                            DockPanel.dock Dock.Bottom
-                            DockPanel.margin (Thickness(0.0, 10.0, 0.0, 0.0))
                             DockPanel.children [
-                                Button.create [
-                                    Button.dock Dock.Left
-                                    Button.content (if model.ComposerPreview then "Hide preview" else "Preview")
-                                    ToolTip.tip "How the note will look, as you type it"
-                                    Button.onClick (fun _ -> dispatch ToggleComposerPreview)
-                                ]
-                                StackPanel.create [
-                                    StackPanel.orientation Orientation.Horizontal
-                                    StackPanel.horizontalAlignment HorizontalAlignment.Right
-                                    StackPanel.children [
+                                resizeBar dispatch
+                                DockPanel.create [
+                                    DockPanel.dock Dock.Bottom
+                                    DockPanel.margin (Thickness(0.0, 10.0, 0.0, 0.0))
+                                    DockPanel.children [
+                                        attachButton canPublish dispatch
                                         Button.create [
-                                            Button.content "Cancel"
-                                            Button.margin (Thickness(0.0, 0.0, 10.0, 0.0))
-                                            Button.onClick (fun _ -> dispatch CancelCompose)
+                                            Button.dock Dock.Left
+                                            Button.content (if model.ComposerPreview then "Hide preview" else "Preview")
+                                            ToolTip.tip "How the note will look, as you type it"
+                                            Button.onClick (fun _ -> dispatch ToggleComposerPreview)
                                         ]
-                                        Button.create (Attrs.primaryButton @ [
-                                            Button.content (if isReply then "Send reply" else "Send note")
-                                            // A file still uploading would be missing from the note
-                                            Button.isEnabled (canPublish && model.ComposeText.Trim().Length > 0 && not (isUploading model))
-                                            Button.onClick (fun _ -> dispatch SendNote)
-                                        ])
+                                        StackPanel.create [
+                                            StackPanel.orientation Orientation.Horizontal
+                                            StackPanel.horizontalAlignment HorizontalAlignment.Right
+                                            StackPanel.children [
+                                                Button.create [
+                                                    Button.content "Cancel"
+                                                    Button.margin (Thickness(0.0, 0.0, 10.0, 0.0))
+                                                    Button.onClick (fun _ -> dispatch CancelCompose)
+                                                ]
+                                                Button.create (Attrs.primaryButton @ [
+                                                    Button.content (if isReply then "Send reply" else "Send note")
+                                                    // A file still uploading would be missing from the note
+                                                    Button.isEnabled (canPublish && model.ComposeText.Trim().Length > 0 && not (isUploading model))
+                                                    Button.onClick (fun _ -> dispatch SendNote)
+                                                ])
+                                            ]
+                                        ]
                                     ]
+                                ]
+                                // Over the buttons, the note as it will look. Always there, hidden unless
+                                // asked for: the text box after it keeps its place, and its caret.
+                                composePreview store model account dispatch
+                                // Under the text, the notes it quotes. Always there, hidden without any:
+                                // the text box after it keeps its place, and its caret.
+                                let quoted = quotedIn model.ComposeText
+                                StackPanel.create [
+                                    StackPanel.dock Dock.Bottom
+                                    StackPanel.spacing 4.0
+                                    StackPanel.margin (Thickness(0.0, 6.0, 0.0, 0.0))
+                                    StackPanel.isVisible (not quoted.IsEmpty)
+                                    StackPanel.children [ for eventId in quoted -> quotePreview store model dispatch eventId ]
+                                ]
+                                // The files pasted that are uploading, or were not uploaded. Always there too.
+                                StackPanel.create [
+                                    StackPanel.dock Dock.Bottom
+                                    StackPanel.spacing 4.0
+                                    StackPanel.margin (Thickness(0.0, 6.0, 0.0, 0.0))
+                                    StackPanel.isVisible (not model.Uploads.IsEmpty)
+                                    StackPanel.children [ for upload in model.Uploads -> uploadLine upload dispatch ]
+                                ]
+                                match model.ReplyingTo with
+                                | Some parent -> replyBanner parent dispatch
+                                | None -> ()
+                                // As tall as the model says: the bar resizes it
+                                Border.create [
+                                    Border.name composerTextName
+                                    Border.height model.ComposerHeight
+                                    Border.child (
+                                        // The text, and the list of authors for the "@name" being typed (see
+                                        // Mentions), which the popup shows under the "@"
+                                        Panel.create [
+                                            Panel.children [
+                                                TextBox.create [
+                                                    TextBox.acceptsReturn true
+                                                    TextBox.textWrapping TextWrapping.Wrap
+                                                    TextBox.verticalContentAlignment VerticalAlignment.Top
+                                                    TextBox.placeHolderText (if isReply then "Write your reply..." else "Type your message here...")
+                                                    TextBox.text model.ComposeText
+                                                    TextBox.onTextChanged (UpdateComposeText >> dispatch)
+                                                    // What the keys act on while the list is shown
+                                                    TextBox.tag (nonNull (box ({ Choices = List.map snd mentioned; Selected = picked } : Mentions.Menu)))
+                                                    TextBox.init (fun textBox ->
+                                                        // The compose box is created each time it opens: typing can start at once
+                                                        textBox.Loaded.Add (fun _ -> textBox.Focus () |> ignore)
+                                                        // The box pastes text only: a picture or video is uploaded, and its
+                                                        // address added to the text
+                                                        textBox.PastingFromClipboard.Add (fun e ->
+                                                            match TopLevel.GetTopLevel textBox |> Option.ofObj |> Option.bind (fun top -> Option.ofObj top.Clipboard) with
+                                                            | Some clipboard ->
+                                                                e.Handled <- true
+                                                                ClipboardMedia.paste clipboard textBox (MediaAdded >> dispatch) |> ignore
+                                                            | None -> ())
+                                                        Mentions.watch textBox (MentionTyped >> dispatch) (MoveMentionChoice >> dispatch) (fun () -> dispatch DismissMention))
+                                                ]
+                                                Popup.create [
+                                                    Popup.isOpen (not mentioned.IsEmpty)
+                                                    // Drawn in the window: a popup window of its own is placed by
+                                                    // screen coordinates, which XWayland reports wrong, and was
+                                                    // squeezed to a few pixels to fit the screen it thought it was in
+                                                    Popup.shouldUseOverlayLayer true
+                                                    // By the "@": Mentions.watch places its rectangle, and puts the
+                                                    // list under or above it, as tall as the room there
+                                                    Popup.placement PlacementMode.AnchorAndGravity
+                                                    Popup.placementAnchor PopupAnchor.BottomLeft
+                                                    Popup.placementGravity PopupGravity.BottomRight
+                                                    // Kept in the window from side to side
+                                                    Popup.placementConstraintAdjustment PopupPositionerConstraintAdjustment.SlideX
+                                                    Popup.child (Mentions.listView mentioned picked)
+                                                ]
+                                            ]
+                                        ])
                                 ]
                             ]
                         ]
-                        // Over the buttons, the note as it will look. Always there, hidden unless
-                        // asked for: the text box after it keeps its place, and its caret.
-                        composePreview store model account dispatch
-                        // Under the text, the notes it quotes. Always there, hidden without any:
-                        // the text box after it keeps its place, and its caret.
-                        let quoted = quotedIn model.ComposeText
-                        StackPanel.create [
-                            StackPanel.dock Dock.Bottom
-                            StackPanel.spacing 4.0
-                            StackPanel.margin (Thickness(0.0, 6.0, 0.0, 0.0))
-                            StackPanel.isVisible (not quoted.IsEmpty)
-                            StackPanel.children [ for eventId in quoted -> quotePreview store model dispatch eventId ]
-                        ]
-                        // The files pasted that are uploading, or were not uploaded. Always there too.
-                        StackPanel.create [
-                            StackPanel.dock Dock.Bottom
-                            StackPanel.spacing 4.0
-                            StackPanel.margin (Thickness(0.0, 6.0, 0.0, 0.0))
-                            StackPanel.isVisible (not model.Uploads.IsEmpty)
-                            StackPanel.children [ for upload in model.Uploads -> uploadLine upload dispatch ]
-                        ]
-                        match model.ReplyingTo with
-                        | Some parent -> replyBanner parent dispatch
-                        | None -> ()
-                        // As tall as the model says: the bar resizes it
-                        Border.create [
-                            Border.name composerTextName
-                            Border.height model.ComposerHeight
-                            Border.child (
-                                // The text, and the list of authors for the "@name" being typed (see
-                                // Mentions), which the popup shows under the "@"
-                                Panel.create [
-                                    Panel.children [
-                                        TextBox.create [
-                                            TextBox.acceptsReturn true
-                                            TextBox.textWrapping TextWrapping.Wrap
-                                            TextBox.verticalContentAlignment VerticalAlignment.Top
-                                            TextBox.placeHolderText (if isReply then "Write your reply..." else "Type your message here...")
-                                            TextBox.text model.ComposeText
-                                            TextBox.onTextChanged (UpdateComposeText >> dispatch)
-                                            // What the keys act on while the list is shown
-                                            TextBox.tag (nonNull (box ({ Choices = List.map snd mentioned; Selected = picked } : Mentions.Menu)))
-                                            TextBox.init (fun textBox ->
-                                                // The compose box is created each time it opens: typing can start at once
-                                                textBox.Loaded.Add (fun _ -> textBox.Focus () |> ignore)
-                                                // The box pastes text only: a picture or video is uploaded, and its
-                                                // address added to the text
-                                                textBox.PastingFromClipboard.Add (fun e ->
-                                                    match TopLevel.GetTopLevel textBox |> Option.ofObj |> Option.bind (fun top -> Option.ofObj top.Clipboard) with
-                                                    | Some clipboard ->
-                                                        e.Handled <- true
-                                                        ClipboardMedia.paste clipboard textBox (MediaPasted >> dispatch) |> ignore
-                                                    | None -> ())
-                                                Mentions.watch textBox (MentionTyped >> dispatch) (MoveMentionChoice >> dispatch) (fun () -> dispatch DismissMention))
-                                        ]
-                                        Popup.create [
-                                            Popup.isOpen (not mentioned.IsEmpty)
-                                            // Drawn in the window: a popup window of its own is placed by
-                                            // screen coordinates, which XWayland reports wrong, and was
-                                            // squeezed to a few pixels to fit the screen it thought it was in
-                                            Popup.shouldUseOverlayLayer true
-                                            // By the "@": Mentions.watch places its rectangle, and puts the
-                                            // list under or above it, as tall as the room there
-                                            Popup.placement PlacementMode.AnchorAndGravity
-                                            Popup.placementAnchor PopupAnchor.BottomLeft
-                                            Popup.placementGravity PopupGravity.BottomRight
-                                            // Kept in the window from side to side
-                                            Popup.placementConstraintAdjustment PopupPositionerConstraintAdjustment.SlideX
-                                            Popup.child (Mentions.listView mentioned picked)
-                                        ]
-                                    ]
-                                ])
-                        ]
+                        dropHint model
                     ]
                 ]
             )
@@ -1066,6 +1168,7 @@ module Home =
         | RelayPage page -> RelayPage.view store model.Feed appRelays page feedDispatch (RelayMsg >> dispatch)
         | NotesPage page -> NoteList.view store model.Feed page feedDispatch (NotesMsg >> dispatch)
         | ImagePage page -> ImageViewer.view page (ImageMsg >> dispatch)
+        | VideoPage page -> VideoPlayer.view page (VideoMsg >> dispatch)
         | InfoPage ->
             Feed.eventInfoView store model.Feed feedDispatch
             |> Option.defaultWith (fun () -> TextBlock.create [] :> IView)

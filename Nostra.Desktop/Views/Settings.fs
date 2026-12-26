@@ -330,7 +330,7 @@ module Settings =
             "Authors' pictures, and the banners of their pages. Not displayed, an author shows as the first letter of their name."
         | NotePictures ->
             "Note pictures",
-            "The pictures in notes. Not displayed, a picture shows as its link."
+            "The pictures in notes, and those of their videos: the picture the note gives, or a frame of the video, for which its start is downloaded. Not displayed, a picture shows as its link and a video as a dark card."
         | LinkPreviewPictures ->
             "Link preview pictures",
             "The pictures of the cards under links, and of the posts on X that notes link to. Not displayed, a card shows its text only."
@@ -346,7 +346,8 @@ module Settings =
         | ProfilePictures ->
             $"Kept in {Nostra.Ndk.Library.defaultCacheDir} until the author changes their picture, which "
             + $"replaces it. Banners are {keptFor PictureCache.banners}."
-        | NotePictures -> $"Cached pictures are {keptFor PictureCache.notes}."
+        | NotePictures ->
+            $"Cached pictures are {keptFor PictureCache.notes}. Frames of videos are kept as long, in {PictureCache.folderOf PictureCache.videoFrames}."
         | LinkPreviewPictures -> $"Cached pictures are {keptFor PictureCache.previews}."
         | FullSizePictures -> $"Cached pictures are {keptFor PictureCache.fullSize}."
 

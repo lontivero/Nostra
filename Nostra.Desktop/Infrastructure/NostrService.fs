@@ -221,6 +221,7 @@ module NostrService =
         Relays = relays
         RawJson = Event.Encode.event event |> Encode.toString 2
         ProofOfWork = Event.proofOfWork event
+        Media = Content.mediaOf event.Tags
     }
 
     let classifyEvent (relayUrl: string) (event: Event) : NostrUpdate =
@@ -333,13 +334,13 @@ module NostrService =
     let isAuthorPageSubscription (subscriptionId: SubscriptionId) =
         subscriptionId.StartsWith "author-"
 
-    /// Asks the relays for an author's latest profile, follow list and relay list (NIP-65), for
-    /// their page. Kept open until the page closes, so that what changes shows up.
-    /// `relays` are asked too: the ones a pasted nprofile named.
+    /// Asks the relays for an author's latest profile, follow list, relay list (NIP-65) and media
+    /// server list (BUD-03), for their page. Kept open until the page closes, so that what changes
+    /// shows up. `relays` are asked too: the ones a pasted nprofile named.
     let subscribeAuthorPage (ndk: NdkClient.NdkClient) (account: AuthorId option) (relays: string list) (author: AuthorId) =
         let latest kind = Filter.all |> Filter.kinds [kind] |> Filter.authors [author] |> Filter.limit 1
         let subscriptionId = newSubscriptionId "author"
-        NdkClient.subscribeOn account subscriptionId relays [ latest Kind.Metadata; latest Kind.Contacts; latest Kind.RelayList ] ndk
+        NdkClient.subscribeOn account subscriptionId relays [ latest Kind.Metadata; latest Kind.Contacts; latest Kind.RelayList; latest Kind.BlossomServerList ] ndk
         subscriptionId
 
     /// The subscription of a list of notes: what it brings is for that list only

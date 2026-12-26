@@ -13,6 +13,9 @@ open AsyncImageLoader.Loaders
 ///
 /// A picture whose source names a folder of the picture cache (`PictureSource.cachedIn`) is read
 /// from that folder, under `cacheFolder`, or else downloaded and written there.
+///
+/// A frame of a video (`PictureSource.videoFrame`) is made by libvlc (`VideoFrame.grab`) where a
+/// picture would be downloaded: it is kept in memory or on disk as a picture is.
 type ScaledImageLoader(maxSize: int, cacheFolder: string) =
     inherit RamCachedWebImageLoader()
 
@@ -24,6 +27,16 @@ type ScaledImageLoader(maxSize: int, cacheFolder: string) =
 
     // Protected members can't be used inside a task, but a member that uses them can
     member private this.Download(url: string) = this.LoadDataFromExternalAsync url
+
+    override this.LoadDataFromExternalAsync(url: string) : Task<byte[] | null> =
+        match PictureSource.videoOf url with
+        | Some video ->
+            task {
+                match! VideoFrame.grab video with
+                | Some bytes -> return (bytes: byte[] | null)
+                | None -> return null
+            }
+        | None -> base.LoadDataFromExternalAsync url
 
     member private this.LoadCached(url: string, folder: string) : Task<Bitmap | null> =
         task {
