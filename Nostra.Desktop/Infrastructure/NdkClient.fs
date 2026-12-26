@@ -287,15 +287,19 @@ module NdkClient =
         { new IDisposable with
             member _.Dispose () = cts.Cancel () }
 
-    /// The app's status for a relay URL, or None while Ndk's pool does not hold the relay: Ndk
-    /// holds a relay only while something needs it open.
-    let relayStatus (url: string) (snapshot: Snapshot) : RelayStatus option =
+    /// The app's status for a relay URL among the statuses of a snapshot's `Relays`, or None while
+    /// Ndk's pool does not hold the relay: Ndk holds a relay only while something needs it open.
+    let statusIn (relays: Map<string, RelayPool.RelayStatus>) (url: string) : RelayStatus option =
         tryUri url
-        |> Option.bind (fun uri -> Map.tryFind (RelayPool.relayKey uri) snapshot.Relays)
+        |> Option.bind (fun uri -> Map.tryFind (RelayPool.relayKey uri) relays)
         |> Option.map (function
             | RelayPool.Connecting -> RelayConnecting
             | RelayPool.Connected -> RelayConnected
             | RelayPool.Failed error -> RelayError error)
+
+    /// The app's status for a relay URL, or None while Ndk's pool does not hold the relay
+    let relayStatus (url: string) (snapshot: Snapshot) : RelayStatus option =
+        statusIn snapshot.Relays url
 
     /// The author's picture saved in Ndk's image folder, if it is the one at `pictureUrl`: an
     /// older picture of theirs is not it

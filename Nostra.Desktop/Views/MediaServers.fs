@@ -3,6 +3,7 @@ namespace Nostra.Desktop
 open System
 open Avalonia
 open Avalonia.Controls
+open Avalonia.FuncUI
 open Avalonia.FuncUI.DSL
 open Avalonia.FuncUI.Types
 open Avalonia.Layout
@@ -40,6 +41,8 @@ module MediaServers =
         | AddServer
         | RemoveServer of Uri
         | MakeDefault of Uri
+        /// Info: the list as the event it is, in Event Info
+        | ShowInfo
         /// From the app: the account's list, published at that time, from Ndk's store, a relay or here
         | ListReceived of DateTime * Uri list
         /// From the app: the relays answered without a list, or took too long
@@ -51,6 +54,8 @@ module MediaServers =
         | NoOp
         /// The list changed: App publishes it, dated at that time
         | ListChanged of Uri list * DateTime
+        /// The event of the list is to be shown in Event Info: the newest Ndk holds
+        | InspectList
 
     let init () = {
         Servers = []
@@ -103,6 +108,11 @@ module MediaServers =
         | RemoveServer server ->
             change (model.Servers |> List.filter ((<>) server)) model
 
+        | ShowInfo ->
+            match model.Status with
+            | Known (Some _) -> model, InspectList
+            | _ -> model, NoOp
+
         | MakeDefault server ->
             change (server :: (model.Servers |> List.filter ((<>) server))) model
 
@@ -120,80 +130,6 @@ module MediaServers =
         | DeliveryChanged text ->
             { model with Delivery = Some text }, NoOp
 
-    /// How a server is named in the list: its host, and its path if it has one
-    let serverName (server: Uri) =
-        Common.relayHost (string server)
-
-    // The site's icon: its favicon, or its first letter on a color of its own
-    let private serverIcon (server: Uri) =
-        let favicon = server.GetLeftPart UriPartial.Authority + "/favicon.ico"
-        Common.siteIcon server.Host (serverName server) (Some favicon) 28.0
-
-    // A server of the list, drawn as Settings > Relays draws a relay: a card with its icon, name
-    // and address, and its buttons on the right
-    let private serverRow (editable: bool) (isDefault: bool) (server: Uri) dispatch : IView =
-        Border.create [
-            Border.padding Spacing.small
-            Border.cornerRadius Radius.medium
-            Border.background Colors.cardBackground
-            Border.child (
-                DockPanel.create [
-                    DockPanel.children [
-                        Button.create [
-                            Button.dock Dock.Right
-                            Button.content "X"
-                            Button.padding (Thickness(8.0, 4.0))
-                            Button.margin (Thickness(5.0, 0.0, 0.0, 0.0))
-                            Button.verticalAlignment VerticalAlignment.Center
-                            Button.isVisible editable
-                            ToolTip.tip "Take it out of the list"
-                            Button.onClick (fun _ -> dispatch (RemoveServer server))
-                        ]
-                        if isDefault then
-                            // The size of the buttons, in the color of the one chosen
-                            Border.create [
-                                Border.dock Dock.Right
-                                Border.verticalAlignment VerticalAlignment.Center
-                                Border.padding (Thickness(10.0, 5.0))
-                                Border.cornerRadius Radius.small
-                                Border.background Colors.primaryButton
-                                ToolTip.tip "Uploads go to this server first"
-                                Border.child (
-                                    TextBlock.create [
-                                        TextBlock.text "Default"
-                                        TextBlock.foreground Colors.buttonText
-                                    ])
-                            ]
-                        else
-                            Button.create [
-                                Button.dock Dock.Right
-                                Button.content "Make default"
-                                Button.padding (Thickness(10.0, 4.0))
-                                Button.verticalAlignment VerticalAlignment.Center
-                                Button.isVisible editable
-                                ToolTip.tip "Put it first: uploads go to it before the others"
-                                Button.onClick (fun _ -> dispatch (MakeDefault server))
-                            ]
-                        Border.create [
-                            Border.dock Dock.Left
-                            Border.verticalAlignment VerticalAlignment.Center
-                            Border.margin (Thickness(0.0, 0.0, 10.0, 0.0))
-                            Border.child (serverIcon server)
-                        ]
-                        StackPanel.create [
-                            StackPanel.verticalAlignment VerticalAlignment.Center
-                            StackPanel.children [
-                                TextBlock.create (Attrs.ellipsisText @ [
-                                    TextBlock.fontWeight FontWeight.SemiBold
-                                    TextBlock.text (serverName server)
-                                ])
-                                TextBlock.create (Attrs.caption @ Attrs.ellipsisText @ [ TextBlock.text (Blossom.serverText server) ])
-                            ]
-                        ]
-                    ]
-                ])
-        ]
-
     // A line of text, hidden when there is none. Every child is always there: FuncUI matches
     // children by position, and a shift would make a new text box, which loses the focus.
     let private note (color: IBrush) (text: string option) : IView =
@@ -203,23 +139,30 @@ module MediaServers =
             TextBlock.isVisible text.IsSome
         ])
 
-    /// The list and the box to add a server, laid out as Settings > Relays: the title, the box,
-    /// then the list, across the page. `canPublish`: the account has its secret key here.
+    /// The list and the box to add a server, laid out as Settings > Relays: the title with Info,
+    /// what the list is, the box, then the list, its rows those of a list's own page (`EventLists`)
+    /// with their buttons. `canPublish`: the account has its secret key here.
     let view (model: Model) (canPublish: bool) dispatch : IView =
         let editable = canPublish && isEditable model
+        let published = match model.Status with Known (Some _) -> true | _ -> false
         ScrollViewer.create [
             ScrollViewer.verticalScrollBarVisibility Primitives.ScrollBarVisibility.Auto
             ScrollViewer.content (
                 StackPanel.create [
                     StackPanel.orientation Orientation.Vertical
                     StackPanel.spacing 10.0
+                    // Room for the scroll bar
+                    StackPanel.margin (Thickness(0.0, 0.0, 16.0, 12.0))
                     StackPanel.children [
-                        TextBlock.create (Attrs.subheading @ [
-                            TextBlock.text "Media servers"
-                            TextBlock.margin (Spacing.bottom 10.0)
-                        ])
+                        EventLists.settingsHeader (if published then $"Media servers ({model.Servers.Length})" else "Media servers") [
+                            EventLists.infoButton "media-servers" published (fun () -> dispatch ShowInfo)
+                        ]
+                        note Colors.muted (Some (
+                            "Your Blossom servers (BUD-03), published on your relays: they keep the pictures and videos you "
+                            + "post. A picture pasted in a note goes to the default server, or, when it does not take it, to "
+                            + "the next one down the list. Other clients use the list too."))
 
-                        // Right under the title: the texts after it, shown or not, cannot move it
+                        // Right under the description: the texts after it, shown or not, cannot move it
                         DockPanel.create [
                             DockPanel.children [
                                 Button.create [
@@ -230,7 +173,7 @@ module MediaServers =
                                     Button.onClick (fun _ -> dispatch AddServer)
                                 ]
                                 TextBox.create [
-                                    TextBox.placeHolderText "https://blossom.example.com"
+                                    TextBox.placeHolderText "Add a server: https://blossom.example.com"
                                     TextBox.text model.NewServer
                                     TextBox.isEnabled editable
                                     TextBox.onTextChanged (UpdateNewServer >> dispatch)
@@ -250,27 +193,18 @@ module MediaServers =
                             match model.Status with
                             | Searching -> Some "Looking for your list on your relays…"
                             | Known None when model.Servers.IsEmpty -> Some "Your relays have no list of yours. The servers you add start one."
-                            | Known _ when model.Servers.IsEmpty -> Some "Your list is empty."
-                            | Known _ -> None)
-
-                        // As far from the box as the relays are from theirs
-                        StackPanel.create [
-                            StackPanel.orientation Orientation.Vertical
-                            StackPanel.spacing 8.0
-                            StackPanel.margin (Spacing.top 15.0)
-                            StackPanel.isVisible (not model.Servers.IsEmpty)
-                            StackPanel.children [
-                                for index, server in List.indexed model.Servers do
-                                    serverRow editable (index = 0) server dispatch
-                            ]
-                        ]
+                            | Known (Some published) when model.Servers.IsEmpty -> Some $"Your list, published {Common.fullDate published}, names no server."
+                            | Known (Some published) -> Some $"Published {Common.fullDate published}."
+                            | Known None -> None)
 
                         note Colors.muted model.Delivery
 
-                        note Colors.muted (Some (
-                            "Blossom servers keep the pictures and videos you post. A picture pasted in a note goes to "
-                            + "the default server, or, when it does not take it, to the next one down the list. The list "
-                            + "is published on your relays, so other clients use it too."))
+                        EventLists.rows [
+                            for index, server in List.indexed model.Servers ->
+                                EventLists.serverRow server (index = 0)
+                                    (if editable then Some (fun () -> dispatch (MakeDefault server)) else None)
+                                    (if editable then Some (fun () -> dispatch (RemoveServer server)) else None)
+                        ]
                     ]
                 ]
             )

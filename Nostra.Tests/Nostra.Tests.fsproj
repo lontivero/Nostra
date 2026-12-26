@@ -16,6 +16,8 @@
         <Compile Include="MarkdownTests.fs" />
         <Compile Include="ProfileTests.fs" />
         <Compile Include="ProofOfWorkTests.fs" />
+        <Compile Include="FollowListTests.fs" />
+        <Compile Include="RelayListTests.fs" />
         <Compile Include="RelayInformationTests.fs" />
         <Compile Include="BlossomTests.fs" />
         <Compile Include="NdkTests.fs" />

@@ -376,3 +376,30 @@ type Mining = {
     Account: AuthorId
     Cancellation: System.Threading.CancellationTokenSource
 }
+
+/// One of the account's lists that are replaceable events on its relays, and that Settings
+/// changes: its follow list (kind 3) and its relay list (kind 10002). A change publishes the whole
+/// list again, which replaces the previous one.
+module AccountList =
+
+    /// Whether the relays answered for the account's list
+    type Status =
+        /// Looking for it on the relays. The list Ndk stored shows meanwhile, but cannot change: a
+        /// newer one, published by another client, may still be on its way, and the list published
+        /// would replace it, losing what was changed there.
+        | Searching
+        /// The relays answered, or took too long
+        | Searched
+
+    /// When a list published now is dated: in whole seconds, as events are, and after the list it
+    /// replaces. Of two versions of a replaceable event, relays keep the later one, and of two
+    /// dated the same second, the one with the lower id: a quick second change could be lost.
+    let publicationTime (now: DateTime) (publishedAt: DateTime option) =
+        let now = DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc)
+        match publishedAt with
+        | Some known when now <= known -> known.AddSeconds 1.0
+        | _ -> now
+
+    /// Whether a version of the list is newer than the one shown: relays send outdated ones
+    let isNewer (event: Event) (publishedAt: DateTime option) =
+        publishedAt |> Option.forall (fun known -> event.CreatedAt > known)

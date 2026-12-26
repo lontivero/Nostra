@@ -33,6 +33,8 @@ module Home =
         | VideoPage of VideoPlayer.Model
         /// A relay's page: its information (NIP-11)
         | RelayPage of RelayPage.Model
+        /// A list an author published, shown as it reads: their follows, relays or media servers
+        | ListPage of ListPage.Model
         /// A note's info. The note is the feed's `EventInfo`, so there is one at most.
         | InfoPage
 
@@ -48,7 +50,8 @@ module Home =
 
     type Model = {
         Feed: Feed.Model
-        FollowedAuthors: Set<byte[]>  // Just the set of who is followed
+        /// Whom the account shown follows, by public key bytes: its follow list, which App sets
+        FollowedAuthors: Set<byte[]>
         ComposeText: string
         // What was pasted in the compose box, dropped on it or chosen, and is being uploaded, or
         // could not be
@@ -90,9 +93,9 @@ module Home =
         | ImageMsg of ImageViewer.Msg
         | VideoMsg of VideoPlayer.Msg
         | RelayMsg of RelayPage.Msg
-        | Follow of AuthorId
-        | AddToFollowed of AuthorId  // Just adds to FollowedAuthors, no external message
-        | Unfollow of AuthorId
+        | ListMsg of ListPage.Msg
+        /// The accounts the account shown follows, from its follow list
+        | SetFollowed of AuthorId list
         | ProfileUpdated of byte[] * UserProfile
         | OpenComposer
         | ResizeComposer of height: float
@@ -131,7 +134,10 @@ module Home =
 
     type ExternalMsg =
         | NoOp
-        | SubscribeToAuthor of AuthorId
+        /// The account follows an author (true) or no longer: its follow list changes
+        | ChangeFollow of AuthorId * follow: bool
+        /// The account adds a relay to its relay list (true) or takes it out
+        | ChangeAccountRelay of string * add: bool
         | RequestProfile of AuthorId
         | RequestEvents of EventId list
         // With the proof of work the compose box gave it, if it changed it
@@ -153,6 +159,8 @@ module Home =
         | WatchEventInfo of FeedEvent
         // The info of an event Ndk holds is wanted: App finds it and shows it
         | InspectEvent of EventId
+        // A list Ndk holds is to be shown as it reads: App finds it and shows it
+        | ShowList of EventId
         // The note's info was closed
         | UnwatchEventInfo
         // The relays where to look for an author, named by a mention of them. Sent before their
@@ -191,9 +199,10 @@ module Home =
         | Feed.OpenAuthor (author, _) -> WatchAuthor author
         | Feed.EventInfoShown note -> WatchEventInfo note
         | Feed.InspectWanted eventId -> InspectEvent eventId
+        | Feed.ListWanted eventId -> ShowList eventId
         | Feed.EventInfoClosed -> UnwatchEventInfo
         // Home opens the viewer itself (see update)
-        | Feed.OpenImages _ | Feed.OpenVideo _ | Feed.OpenHashtag _ | Feed.OpenRelay _ -> NoOp
+        | Feed.OpenImages _ | Feed.OpenVideo _ | Feed.OpenHashtag _ | Feed.OpenNotes _ | Feed.OpenRelay _ | Feed.OpenList _ -> NoOp
         | Feed.Batch feedMsgs -> Batch (List.map fromFeed feedMsgs)
 
     let init () = {
@@ -220,6 +229,7 @@ module Home =
     let private asImage = function ImagePage page -> Some page | _ -> None
     let private asVideo = function VideoPage page -> Some page | _ -> None
     let private asRelay = function RelayPage page -> Some page | _ -> None
+    let private asList = function ListPage page -> Some page | _ -> None
 
     /// The thread App keeps up to date: the topmost
     let thread (model: Model) = model.Pages |> List.tryPick asThread
@@ -249,6 +259,8 @@ module Home =
               | ThreadPage thread when thread.Tab = Thread.RelaysTab -> yield! Thread.relaysOf model.Feed thread
               | RelayPage page -> page.Url
               | InfoPage -> yield! model.Feed.EventInfo |> Option.map _.Relays |> Option.defaultValue []
+              // A relay list's, drawn as its rows
+              | ListPage page -> yield! ListPage.relaysOf page.Event |> List.map _.Url
               | NotesPage { Source = OnRelay relay } -> relay
               | ThreadPage _ | NotesPage _ | ImagePage _ | VideoPage _ -> () ]
 
@@ -409,10 +421,21 @@ module Home =
                 match model.Pages with
                 | NotesPage page :: _ when NoteList.isShowing (WithHashtag tag) page && onTopMayChange model -> model, NoOp
                 | pages -> withPages (NotesPage (NoteList.init (WithHashtag tag)) :: pages) [] model
+            | Feed.OpenNotes source ->
+                match model.Pages with
+                | NotesPage page :: _ when NoteList.isShowing source page && onTopMayChange model -> model, NoOp
+                | pages -> withPages (NotesPage (NoteList.init source) :: pages) [] model
             | Feed.OpenRelay relay ->
                 match model.Pages with
                 | RelayPage page :: _ when RelayPage.isShowing relay page && onTopMayChange model -> model, NoOp
                 | pages -> withPages (RelayPage (RelayPage.init relay) :: pages) [] model
+            | Feed.OpenList event ->
+                match model.Pages with
+                | ListPage page :: _ when ListPage.isShowing event.Id page && onTopMayChange model -> model, NoOp
+                | pages ->
+                    // A follow list's rows show the names and pictures of its newest follows
+                    let feed, wanted = Feed.update (Feed.ProfilesWanted (ListPage.followsWanted event)) model.Feed
+                    withPages (ListPage (ListPage.init event) :: pages) [ fromFeed wanted ] { model with Feed = feed }
             | Feed.OpenImages (urls, index) ->
                 let page, extMsg = ImageViewer.start urls index
                 let load = match extMsg with ImageViewer.Load url -> [ LoadPicture url ] | _ -> []
@@ -455,7 +478,7 @@ module Home =
                 match extMsg with
                 | Author.NoOp
                 | Author.Close -> withPages pages [] model
-                | Author.SubscribeTo author -> withPages pages [ SubscribeToAuthor author ] model
+                | Author.FollowChanged (author, follow) -> withPages pages [ ChangeFollow (author, follow) ] model
                 | Author.ShowFeedOf author -> withPages pages [ ViewFeedOf author ] model
                 | Author.ShowNotesOf author -> withPages (NotesPage (NoteList.init (ByAuthor author)) :: pages) [] model
             | None ->
@@ -513,24 +536,30 @@ module Home =
                     |> changeTopmost asRelay (fun _ ->
                         match extMsg with
                         | RelayPage.Close -> None
-                        | RelayPage.NoOp | RelayPage.ShowNotesOn _ -> Some (RelayPage page))
+                        | RelayPage.NoOp | RelayPage.ShowNotesOn _ | RelayPage.ChangeAccountRelay _ -> Some (RelayPage page))
                 match extMsg with
                 | RelayPage.ShowNotesOn relay -> withPages (NotesPage (NoteList.init (OnRelay relay)) :: pages) [] model
+                | RelayPage.ChangeAccountRelay (url, add) -> withPages pages [ ChangeAccountRelay (url, add) ] model
                 | RelayPage.NoOp | RelayPage.Close -> withPages pages [] model
             | None ->
                 model, NoOp
 
-        | Follow author ->
-            let bytes = NostrService.authorIdToBytes author
-            { model with FollowedAuthors = model.FollowedAuthors |> Set.add bytes }, SubscribeToAuthor author
+        | ListMsg subMsg ->
+            match model.Pages |> List.tryPick asList with
+            | Some page ->
+                let page, extMsg = ListPage.update subMsg page
+                let pages =
+                    model.Pages
+                    |> changeTopmost asList (fun _ ->
+                        match extMsg with
+                        | ListPage.Close -> None
+                        | ListPage.NoOp -> Some (ListPage page))
+                withPages pages [] model
+            | None ->
+                model, NoOp
 
-        | AddToFollowed author ->
-            let bytes = NostrService.authorIdToBytes author
-            { model with FollowedAuthors = model.FollowedAuthors |> Set.add bytes }, NoOp
-
-        | Unfollow author ->
-            let bytes = NostrService.authorIdToBytes author
-            { model with FollowedAuthors = model.FollowedAuthors |> Set.remove bytes }, NoOp
+        | SetFollowed authors ->
+            { model with FollowedAuthors = authors |> List.map NostrService.authorIdToBytes |> Set.ofList }, NoOp
 
         | ProfileUpdated (authorBytes, profile) ->
             // Forward to Feed's profile cache
@@ -1221,107 +1250,37 @@ module Home =
             ]
         ]
 
-    let private followedUsersPanelView (store: DomainStore) (model: Model) dispatch =
-        // Get profiles for followed authors from DomainStore, falling back to Feed's cache
-        let followedProfiles =
-            model.FollowedAuthors
-            |> Set.toList
-            |> List.choose (fun authorBytes ->
-                // Try DomainStore first
-                store.ProfileCache
-                |> Map.tryFind authorBytes
-                |> Option.map (fun cached ->
-                    // Convert to UserProfile for display
-                    let profile: UserProfile = {
-                        AuthorId = cached.Profile.AuthorId
-                        Name = cached.Profile.Name
-                        DisplayName = cached.Profile.DisplayName
-                        About = cached.Profile.About
-                        Picture = cached.Profile.Picture
-                        PictureData = cached.PictureData
-                        Nip05 = cached.Profile.Nip05
-                    }
-                    (authorBytes, profile))
-                // Fall back to Feed's legacy cache
-                |> Option.orElse (
-                    model.Feed.ProfileCache
-                    |> Map.tryFind authorBytes
-                    |> Option.map (fun profile -> (authorBytes, profile))))
+    /// What an author's or a relay's page shows of the account's lists, and whether they can change
+    type AccountLists = {
+        /// Why the follow list cannot change now, if it cannot: an author's page disables Follow
+        FollowBlocked: string option
+        /// The account's relay list
+        Relays: RelayList.Relay list
+        /// Why the relay list cannot change now, if it cannot: a relay's page disables its button
+        RelaysBlocked: string option
+    }
 
-        Border.create [
-            Border.dock Dock.Right
-            Border.width Dimensions.followedPanelWidth
-            Border.padding Spacing.small
-            Border.background Colors.cardBackgroundAlt
-            Border.child (
-                DockPanel.create [
-                    DockPanel.children [
-                        TextBlock.create (Attrs.subheading @ [
-                            TextBlock.dock Dock.Top
-                            TextBlock.text $"Following ({model.FollowedAuthors.Count})"
-                            TextBlock.margin (Spacing.bottom 10.0)
-                        ])
-
-                        ScrollViewer.create [
-                            ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Auto
-                            ScrollViewer.content (
-                                StackPanel.create [
-                                    StackPanel.orientation Orientation.Vertical
-                                    StackPanel.spacing 5.0
-                                    StackPanel.children [
-                                        for _, profile in followedProfiles do
-                                            Border.create (Attrs.cardSmall @ [
-                                                Border.child (
-                                                    DockPanel.create [
-                                                        DockPanel.children [
-                                                            Button.create [
-                                                                Button.dock Dock.Right
-                                                                Button.content "x"
-                                                                Button.padding (Thickness(5.0, 0.0))
-                                                                Button.onClick (fun _ -> dispatch (Unfollow profile.AuthorId))
-                                                            ]
-                                                            TextBlock.create (Attrs.ellipsisText @ [
-                                                                TextBlock.text (
-                                                                    profile.DisplayName
-                                                                    |> Option.orElse profile.Name
-                                                                    |> Option.defaultValue (
-                                                                        let npub = NostrService.formatAuthorId profile.AuthorId
-                                                                        npub[..10] + "..."
-                                                                    )
-                                                                )
-                                                            ])
-                                                        ]
-                                                    ]
-                                                )
-                                            ])
-                                    ]
-                                ]
-                            )
-                        ]
-                    ]
-                ]
-            )
-        ]
-
-    let private pageView (store: DomainStore) (model: Model) (appRelays: RelayConfig list) dispatch (page: Page) : IView =
+    let private pageView (store: DomainStore) (model: Model) (account: AuthorId option) (appRelays: RelayConfig list) (lists: AccountLists) dispatch (page: Page) : IView =
         let feedDispatch = FeedMsg >> dispatch
         match page with
         | ThreadPage thread -> Thread.view store model.Feed thread feedDispatch (ThreadMsg >> dispatch)
-        | AuthorPage page -> Author.view store model.Feed model.FollowedAuthors page feedDispatch (AuthorMsg >> dispatch)
-        | RelayPage page -> RelayPage.view store model.Feed appRelays page feedDispatch (RelayMsg >> dispatch)
+        | AuthorPage page -> Author.view store model.Feed model.FollowedAuthors lists.FollowBlocked page feedDispatch (AuthorMsg >> dispatch)
+        | RelayPage page -> RelayPage.view store model.Feed appRelays lists.Relays lists.RelaysBlocked page feedDispatch (RelayMsg >> dispatch)
         | NotesPage page -> NoteList.view store model.Feed page feedDispatch (NotesMsg >> dispatch)
         | ImagePage page -> ImageViewer.view page (ImageMsg >> dispatch)
         | VideoPage page -> VideoPlayer.view page (VideoMsg >> dispatch)
+        | ListPage page -> ListPage.view store model.Feed model.FollowedAuthors account page feedDispatch (ListMsg >> dispatch)
         | InfoPage ->
-            Feed.eventInfoView store model.Feed feedDispatch
+            EventInfo.view store model.Feed feedDispatch
             |> Option.defaultWith (fun () -> TextBlock.create [] :> IView)
 
-    /// Home. `appRelays` are the relays the app connects to, from Settings, which a relay's page tells about.
+    /// Home. `appRelays` are the shared relays, from Settings, which a relay's page tells about.
     /// `account` is the account shown, which notes are published as. `writeRelaysOf` gives the
     /// relays an author writes to, which a mention of them names. `defaultProofOfWork` is the
     /// account's (Settings > Content), which a note gets unless the compose box changes it, and
-    /// `mining` the events whose proof of work is being computed.
-    let view (store: DomainStore) (model: Model) (canPublish: bool) (defaultProofOfWork: int) (mining: Mining list) (account: AuthorId option) (appRelays: RelayConfig list) (writeRelaysOf: AuthorId -> string list) dispatch : IView =
+    /// `mining` the events whose proof of work is being computed. `lists` is what the author and
+    /// relay pages show of the account's follow list and relay list.
+    let view (store: DomainStore) (model: Model) (canPublish: bool) (defaultProofOfWork: int) (mining: Mining list) (account: AuthorId option) (appRelays: RelayConfig list) (writeRelaysOf: AuthorId -> string list) (lists: AccountLists) dispatch : IView =
         let showsFeed = model.Pages.IsEmpty
         Panel.create [
             Panel.children [
@@ -1351,7 +1310,7 @@ module Home =
                                 Grid.row 2
                                 Grid.rowSpan 2
                                 Border.isVisible ((index = pages.Length - 1))
-                                Border.child (pageView store model appRelays dispatch page)
+                                Border.child (pageView store model account appRelays lists dispatch page)
                             ]
                         if model.ComposerOpen then
                             composeAreaView store model canPublish defaultProofOfWork account writeRelaysOf dispatch

@@ -14,15 +14,21 @@ module Settings =
     type SettingsTab =
         | RelaysTab
         | MediaTab
+        | FollowsTab
         | AccountTab
         | ContentTab
         | AppearanceTab
 
     type Model = {
         CurrentTab: SettingsTab
+        // The shared relays: the app's own, the same for every account
         Relays: Relays.Model
+        // The account's relays, published as its kind 10002 event
+        AccountRelays: AccountRelays.Model
         // The account's Blossom servers, published as its kind 10063 event
         MediaServers: MediaServers.Model
+        // The accounts the account follows, published as its kind 3 event
+        Follows: Follows.Model
         // The nsec being typed. It is cleared as soon as it is submitted.
         SecretKeyInput: string
         // Why the last key submitted was not taken. Whether the account has a key is the
@@ -35,12 +41,17 @@ module Settings =
         // The bits of proof of work (NIP-13) the account shown gives the events it publishes. App
         // sets it for each account, and saves it in the settings file.
         ProofOfWork: int
+        // The account's own page, as an author's page shows it (Author.fs), which the Account tab
+        // shows with its secret key. App sets it when it shows the account. None without one.
+        Profile: Author.Model option
     }
 
     type Msg =
         | SwitchTab of SettingsTab
         | RelaysMsg of Relays.Msg
+        | AccountRelaysMsg of AccountRelays.Msg
         | MediaServersMsg of MediaServers.Msg
+        | FollowsMsg of Follows.Msg
         | UpdateSecretKeyInput of string
         | SubmitSecretKey
         | ForgetSecretKey
@@ -50,6 +61,9 @@ module Settings =
         | SecretKeyRefused of reason: string
         | ChoosePicture of PictureKind * PictureChoice
         | SetProofOfWork of bits: int
+        | ProfileMsg of Author.Msg
+        // What the account's page opens: a relay's page, an event's info, its notes...
+        | ProfileFeedMsg of Feed.Msg
 
     type ExternalMsg =
         | NoOp
@@ -64,22 +78,51 @@ module Settings =
         | ProofOfWorkChanged of bits: int
         // The account's media servers changed: App publishes the list
         | MediaServersChanged of System.Uri list * publishedAt: System.DateTime
+        // The account's follow list changed: App publishes it
+        | FollowListChanged of Tag list * content: string * publishedAt: System.DateTime
+        // App sends the account's follow list again, as published
+        | BroadcastFollowList
+        // The account's relay list changed: App publishes it
+        | RelayListChanged of Tag list * content: string * publishedAt: System.DateTime
+        // App sends the account's relay list again, as published
+        | BroadcastRelayList
+        // An author was clicked: their page is wanted, in Home
+        | OpenAuthor of AuthorId
+        // What a feed message opens, in Home: an author's page, a relay's, a list of notes
+        | Open of Feed.Msg
+        // An event Ndk holds is to be shown in Event Info, in Home
+        | Inspect of EventId
+        // A list Ndk holds is to be shown as it reads, in Home (ListPage.fs)
+        | ShowList of EventId
+        // The newest of the account's events of a kind (one of its lists) is to be shown in Event Info
+        | InspectList of Kind
 
     let init (pictures: PictureSettings) = {
         CurrentTab = RelaysTab
         Relays = Relays.init ()
+        AccountRelays = AccountRelays.init ()
         MediaServers = MediaServers.init ()
+        Follows = Follows.init ()
         SecretKeyInput = ""
         KeyRefusal = None
         ShowSecretKey = false
         Pictures = pictures
         ProofOfWork = 0
+        Profile = None
     }
 
     /// The tab for another account: what was typed or refused for the previous one is dropped, and
-    /// so are its list of media servers and its proof of work, which App sets when it shows the account
+    /// so are its lists of relays, media servers and follows, its proof of work and its page, which App sets when it shows the account
     let forAnotherAccount (model: Model) =
-        { model with SecretKeyInput = ""; KeyRefusal = None; ShowSecretKey = false; MediaServers = MediaServers.init (); ProofOfWork = 0 }
+        { model with
+            SecretKeyInput = ""
+            KeyRefusal = None
+            ShowSecretKey = false
+            MediaServers = MediaServers.init ()
+            Follows = Follows.init ()
+            AccountRelays = AccountRelays.init ()
+            ProofOfWork = 0
+            Profile = None }
 
     let private tryDecodeNsec (text: string) =
         try Shareable.decodeNsec (text.Trim())
@@ -136,7 +179,55 @@ module Settings =
                 match extMsg with
                 | MediaServers.NoOp -> NoOp
                 | MediaServers.ListChanged (list, publishedAt) -> MediaServersChanged (list, publishedAt)
+                | MediaServers.InspectList -> InspectList Kind.BlossomServerList
             { model with MediaServers = servers }, externalMsg
+
+        | AccountRelaysMsg subMsg ->
+            let relays, extMsg = AccountRelays.update subMsg model.AccountRelays
+            let externalMsg =
+                match extMsg with
+                | AccountRelays.NoOp -> NoOp
+                | AccountRelays.ListChanged (tags, content, publishedAt) -> RelayListChanged (tags, content, publishedAt)
+                | AccountRelays.BroadcastList -> BroadcastRelayList
+                | AccountRelays.OpenRelay url -> OpenRelay url
+                | AccountRelays.InspectList -> InspectList Kind.RelayList
+            { model with AccountRelays = relays }, externalMsg
+
+        | FollowsMsg subMsg ->
+            let follows, extMsg = Follows.update subMsg model.Follows
+            let externalMsg =
+                match extMsg with
+                | Follows.NoOp -> NoOp
+                | Follows.ListChanged (tags, content, publishedAt) -> FollowListChanged (tags, content, publishedAt)
+                | Follows.BroadcastList -> BroadcastFollowList
+                | Follows.OpenAuthor author -> OpenAuthor author
+                | Follows.InspectList -> InspectList Kind.Contacts
+            { model with Follows = follows }, externalMsg
+
+        // A follow of the account's was clicked: their page opens in Home, not in place of the account's
+        | ProfileMsg (Author.ShowAuthor author) ->
+            model, Open (Feed.ViewAuthor author)
+
+        | ProfileMsg subMsg ->
+            match model.Profile with
+            | Some profile ->
+                let profile, extMsg = Author.update subMsg profile
+                let externalMsg =
+                    match extMsg with
+                    | Author.ShowNotesOf author -> Open (Feed.ViewNotes (ByAuthor author))
+                    // The account's own page has no Back, Follow or Feed
+                    | Author.NoOp | Author.Close | Author.FollowChanged _ | Author.ShowFeedOf _ -> NoOp
+                { model with Profile = Some profile }, externalMsg
+            | None -> model, NoOp
+
+        | ProfileFeedMsg (Feed.ShowList eventId) ->
+            model, ShowList eventId
+
+        | ProfileFeedMsg (Feed.InspectEvent eventId) ->
+            model, Inspect eventId
+
+        | ProfileFeedMsg feedMsg ->
+            model, Open feedMsg
 
     let private tabButton (currentTab: SettingsTab) (tab: SettingsTab) (label: string) dispatch =
         let isSelected = currentTab = tab
@@ -149,59 +240,11 @@ module Settings =
             Button.onClick (fun _ -> dispatch (SwitchTab tab))
         ]
 
-    let private qrSize = 168.0
-
-    /// A card for one of the account's keys: its title and actions, what it is, then its QR code
-    /// beside its fields
-    let private keyCard (title: string) (actions: IView list) (description: string) (qr: IView) (fields: IView list) =
-        Border.create (Attrs.card @ [
-            Border.child (
-                StackPanel.create [
-                    StackPanel.orientation Orientation.Vertical
-                    StackPanel.spacing 10.0
-                    StackPanel.children [
-                        DockPanel.create [
-                            DockPanel.children [
-                                StackPanel.create [
-                                    StackPanel.dock Dock.Right
-                                    StackPanel.orientation Orientation.Horizontal
-                                    StackPanel.spacing 6.0
-                                    StackPanel.children actions
-                                ]
-                                TextBlock.create (Attrs.subheading @ [
-                                    TextBlock.verticalAlignment VerticalAlignment.Center
-                                    TextBlock.text title
-                                ])
-                            ]
-                        ]
-                        TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [ TextBlock.text description ])
-                        Grid.create [
-                            Grid.columnDefinitions "Auto,*"
-                            Grid.children [
-                                Border.create [
-                                    Grid.column 0
-                                    Border.verticalAlignment VerticalAlignment.Top
-                                    Border.child qr
-                                ]
-                                StackPanel.create [
-                                    Grid.column 1
-                                    StackPanel.margin (Thickness(15.0, 0.0, 0.0, 0.0))
-                                    StackPanel.orientation Orientation.Vertical
-                                    StackPanel.spacing 10.0
-                                    StackPanel.children fields
-                                ]
-                            ]
-                        ]
-                    ]
-                ]
-            )
-        ])
-
     /// Where the QR code of the secret key goes while the key is hidden
     let private hiddenQrCode dispatch : IView =
         Border.create [
-            Border.width qrSize
-            Border.height qrSize
+            Border.width qrCodeSize
+            Border.height qrCodeSize
             Border.cornerRadius Radius.medium
             Border.background Colors.inputBackground
             Border.child (
@@ -214,40 +257,22 @@ module Settings =
             )
         ]
 
-    /// The account's public key: npub and hex
-    let private publicKeyCard (account: Account) =
-        let npub = Shareable.encodeNpub account.PublicKey
-        keyCard "Public key" [] "Who the account is. Share it so others can find and follow it."
-            (qrCode npub qrSize)
-            [ copyableField "npub (bech32)" npub false
-              copyableField "Hex" (AuthorId.toHex account.PublicKey) false ]
-
-    /// The account's public key with relays to find it on (NIP-19 nprofile). Its hex is the TLV
-    /// data that the bech32 text encodes.
-    let private profileCard (account: Account) =
-        // Few relays keep the QR code readable
-        let relays = account.Relays |> List.truncate 3
-        let nprofile = Shareable.encodeNprofile (account.PublicKey, relays)
-        let tlv = Bech32.decode nprofile |> Option.map (snd >> Utils.toHex) |> Option.defaultValue ""
-        let description =
-            if relays.IsEmpty then
-                "The public key with relays to find the account on. Its relay list is not known yet, so it names none."
-            else
-                let names = String.concat ", " relays
-                $"The public key with relays to find the account on, from its relay list: {names}."
-        keyCard "Profile" [] description
-            (qrCode nprofile qrSize)
-            [ copyableField "nprofile (bech32)" nprofile false
-              copyableField "Hex (TLV: public key and relays)" tlv false ]
-
-    /// The account's secret key: nsec and hex, hidden until asked for. A read-only account gets
-    /// a box to enter it.
-    let private secretKeyCard (model: Model) (account: Account) (accountsFile: string) dispatch =
+    /// The account's secret key: nsec and hex, hidden until asked for, in the style of the cards
+    /// of its page. A read-only account gets a box to enter it. Under it, why a key was refused.
+    let private secretKeyCard (model: Model) (account: Account) (accountsFile: string) dispatch : IView =
+        let refusal : IView list =
+            match model.KeyRefusal with
+            | Some reason ->
+                [ TextBlock.create (Attrs.wrappedText @ [
+                      TextBlock.foreground Colors.error
+                      TextBlock.text reason
+                  ]) ]
+            | None -> []
         match account.SecretKey with
         | Some secret ->
             let nsec = Shareable.encodeNsec secret
             let hidden = not model.ShowSecretKey
-            keyCard "Secret key"
+            infoCard "Secret key"
                 [ Button.create [
                       Button.content (if hidden then "Show" else "Hide")
                       Button.onClick (fun _ -> dispatch ToggleSecretKey)
@@ -257,77 +282,64 @@ module Settings =
                       Button.onClick (fun _ -> dispatch ForgetSecretKey)
                   ]) ]
                 $"Anyone who has it can publish as this account: never share it. It is saved without encryption in {accountsFile}, which only your user can read. Forget key removes it from this computer and leaves the account read only."
-                (if hidden then hiddenQrCode dispatch else qrCode nsec qrSize)
-                [ copyableField "nsec (bech32)" nsec hidden
-                  copyableField "Hex" (SecretKey.toHex secret) hidden ]
-            :> IView
+                [ besideFields
+                      (if hidden then hiddenQrCode dispatch else qrCode nsec qrCodeSize)
+                      [ copyableField "nsec (bech32)" nsec hidden
+                        copyableField "Hex" (SecretKey.toHex secret) hidden ]
+                  yield! refusal ]
         | None ->
-            Border.create (Attrs.card @ [
-                Border.child (
-                    StackPanel.create [
-                        StackPanel.orientation Orientation.Vertical
-                        StackPanel.spacing 10.0
-                        StackPanel.children [
-                            TextBlock.create (Attrs.subheading @ [ TextBlock.text "Secret key" ])
-                            TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [
-                                TextBlock.text "This account is read only. Publishing notes, replies and reposts needs its secret key (nsec)."
-                            ])
-                            DockPanel.create [
-                                DockPanel.children [
-                                    Button.create (Attrs.primaryButton @ [
-                                        Button.dock Dock.Right
-                                        Button.content "Use key"
-                                        Button.isEnabled (model.SecretKeyInput.Trim().Length > 0)
-                                        Button.onClick (fun _ -> dispatch SubmitSecretKey)
-                                    ])
-                                    TextBox.create [
-                                        TextBox.margin (Thickness(0.0, 0.0, 10.0, 0.0))
-                                        TextBox.passwordChar '•'
-                                        TextBox.placeHolderText "nsec1..."
-                                        TextBox.text model.SecretKeyInput
-                                        TextBox.onTextChanged (UpdateSecretKeyInput >> dispatch)
-                                    ]
-                                ]
-                            ]
-                        ]
-                    ]
-                )
-            ])
+            infoCard "Secret key" []
+                "This account is read only. Publishing notes, replies, reposts and its lists needs its secret key (nsec)."
+                [ DockPanel.create [
+                      DockPanel.children [
+                          Button.create (Attrs.primaryButton @ [
+                              Button.dock Dock.Right
+                              Button.content "Use key"
+                              Button.isEnabled (model.SecretKeyInput.Trim().Length > 0)
+                              Button.onClick (fun _ -> dispatch SubmitSecretKey)
+                          ])
+                          TextBox.create [
+                              TextBox.margin (Thickness(0.0, 0.0, 10.0, 0.0))
+                              TextBox.passwordChar '•'
+                              TextBox.placeHolderText "nsec1..."
+                              TextBox.text model.SecretKeyInput
+                              TextBox.onTextChanged (UpdateSecretKeyInput >> dispatch)
+                          ]
+                      ]
+                  ]
+                  yield! refusal ]
 
-    /// The keys of the account shown, each as bech32, hex and a QR code
-    let private accountTabView (model: Model) (account: Account option) (accountsFile: string) dispatch =
-        ScrollViewer.create [
-            ScrollViewer.verticalScrollBarVisibility Primitives.ScrollBarVisibility.Auto
-            ScrollViewer.content (
-                StackPanel.create [
-                    StackPanel.orientation Orientation.Vertical
-                    StackPanel.spacing 15.0
-                    StackPanel.maxWidth 760.0
-                    StackPanel.margin (Thickness(0.0, 0.0, 15.0, 0.0))
-                    StackPanel.horizontalAlignment HorizontalAlignment.Left
-                    StackPanel.children [
-                        match account with
-                        | Some account ->
-                            TextBlock.create (Attrs.subheading @ [ TextBlock.text $"Account: {account.Name}" ])
-                            publicKeyCard account
-                            profileCard account
-                            secretKeyCard model account accountsFile dispatch
-                        | None ->
-                            TextBlock.create (Attrs.subheading @ [ TextBlock.text "Account" ])
-                            TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [
-                                TextBlock.text "There is no account yet. Add one from the account switcher at the bottom of the sidebar."
-                            ])
-                        match model.KeyRefusal with
-                        | Some reason ->
-                            TextBlock.create (Attrs.wrappedText @ [
-                                TextBlock.foreground Colors.error
-                                TextBlock.text reason
-                            ])
-                        | None -> ()
-                    ]
+    /// The account shown, as its author page shows it (Author.content: its banner, name, keys,
+    /// lists and events), with its secret key after its public key and nprofile. `followed` holds
+    /// the accounts it follows, by public key bytes.
+    let private accountTabView (model: Model) (store: Store.DomainStore) (feed: Feed.Model) (followed: Set<byte[]>) (account: Account option) (accountsFile: string) dispatch : IView =
+        match account, model.Profile with
+        | Some account, Some profile ->
+            ScrollViewer.create [
+                ScrollViewer.verticalScrollBarVisibility Primitives.ScrollBarVisibility.Auto
+                ScrollViewer.content (
+                    Border.create [
+                        // Room for the scroll bar
+                        Border.margin (Thickness(0.0, 0.0, 16.0, 12.0))
+                        Border.child (
+                            Author.content store feed followed None [ secretKeyCard model account accountsFile dispatch ] profile
+                                (ProfileFeedMsg >> dispatch) (ProfileMsg >> dispatch))
+                    ])
+            ]
+            // A new page for each account, which starts at the top
+            |> View.withKey (AuthorId.toHex account.PublicKey)
+            :> IView
+        | _ ->
+            StackPanel.create [
+                StackPanel.orientation Orientation.Vertical
+                StackPanel.spacing 10.0
+                StackPanel.children [
+                    TextBlock.create (Attrs.subheading @ [ TextBlock.text "Account" ])
+                    TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [
+                        TextBlock.text "There is no account yet. Add one from the account switcher at the bottom of the sidebar."
+                    ])
                 ]
-            )
-        ]
+            ]
 
     let private pictureChoices = [ DoNotDisplay; Display; DisplayAndCache ]
 
@@ -431,9 +443,26 @@ module Settings =
             )
         ]
 
-    /// `account` is the account the app shows, `accountsFile` where accounts are saved, and
-    /// `relayDocumentOf` gives the information document (NIP-11) of a relay
-    let view (model: Model) (account: Account option) (accountsFile: string) (relayDocumentOf: string -> RelayDocument option) (onBack: unit -> unit) dispatch =
+    // In place of a list of the account's, when there is no account
+    let private noAccount (title: string) (text: string) : IView =
+        StackPanel.create [
+            StackPanel.orientation Orientation.Vertical
+            StackPanel.spacing 10.0
+            StackPanel.children [
+                TextBlock.create (Attrs.subheading @ [ TextBlock.text title ])
+                TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [
+                    TextBlock.foreground Colors.muted
+                    TextBlock.text text
+                ])
+            ]
+        ]
+
+    /// `account` is the account the app shows, `accountsFile` where accounts are saved, `store`
+    /// and `feed` what the app knows of relays and authors, `followed` the accounts the account
+    /// follows, by public key bytes, and `relayStatusOf` how Ndk gets on with a relay
+    let view (model: Model) (account: Account option) (accountsFile: string) (store: Store.DomainStore) (feed: Feed.Model) (followed: Set<byte[]>) (relayStatusOf: string -> RelayStatus) (onBack: unit -> unit) dispatch =
+        let relayDocumentOf relay = Store.DomainStore.relayDocument relay store
+        let profileOf = Feed.profileOf store feed
         DockPanel.create [
             DockPanel.margin Spacing.medium
             DockPanel.children [
@@ -447,6 +476,7 @@ module Settings =
                     StackPanel.children [
                         tabButton model.CurrentTab RelaysTab "Relays" dispatch
                         tabButton model.CurrentTab MediaTab "Media" dispatch
+                        tabButton model.CurrentTab FollowsTab "Follows" dispatch
                         tabButton model.CurrentTab AccountTab "Account" dispatch
                         tabButton model.CurrentTab ContentTab "Content" dispatch
                         tabButton model.CurrentTab AppearanceTab "Appearance" dispatch
@@ -458,14 +488,37 @@ module Settings =
                     Border.child (
                         match model.CurrentTab with
                         | RelaysTab ->
-                            Relays.view model.Relays relayDocumentOf (RelaysMsg >> dispatch)
+                            // The account's own relays first, then the shared ones, in one scroll
+                            ScrollViewer.create [
+                                ScrollViewer.verticalScrollBarVisibility Primitives.ScrollBarVisibility.Auto
+                                ScrollViewer.content (
+                                    StackPanel.create [
+                                        StackPanel.orientation Orientation.Vertical
+                                        StackPanel.spacing 30.0
+                                        // Room for the scroll bar
+                                        StackPanel.margin (Thickness(0.0, 0.0, 16.0, 12.0))
+                                        StackPanel.children [
+                                            match account with
+                                            | Some account ->
+                                                AccountRelays.view model.AccountRelays account.SecretKey.IsSome relayDocumentOf relayStatusOf (AccountRelaysMsg >> dispatch)
+                                            | None ->
+                                                noAccount "Your relays" "Add an account to see its relays here: its relay list (NIP-65)."
+                                            Relays.view model.Relays relayDocumentOf (RelaysMsg >> dispatch)
+                                        ]
+                                    ])
+                            ] :> IView
 
                         | MediaTab ->
                             let canPublish = account |> Option.exists _.SecretKey.IsSome
                             MediaServers.view model.MediaServers canPublish (MediaServersMsg >> dispatch)
 
+                        | FollowsTab ->
+                            match account with
+                            | Some account -> Follows.view model.Follows account.SecretKey.IsSome profileOf (FollowsMsg >> dispatch)
+                            | None -> noAccount "Following" "Add an account to see whom it follows here: its follow list (NIP-02)."
+
                         | AccountTab ->
-                            accountTabView model account accountsFile dispatch :> IView
+                            accountTabView model store feed followed account accountsFile dispatch
 
                         | ContentTab ->
                             contentTabView model account dispatch

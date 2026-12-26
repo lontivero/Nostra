@@ -345,7 +345,6 @@ module NostrService =
         "account-metadata-", "The account's profile, follow list, relay list and media servers"
         "metadata-", "The profiles and relay lists of the accounts followed"
         "events-", "The home feed: notes and reposts of the accounts followed"
-        "feed-", "An author subscribed to: their notes, reposts and profile, and notes mentioning them"
         "follows-", "The follow lists of the accounts followed, for the web of trust"
         "profile-", "Profiles the app needs"
         "fetch-", "Events the app needs"
@@ -542,29 +541,6 @@ module NostrService =
             NdkClient.subscribe account subscriptionId [eventsFilter] ndk
             Some subscriptionId
 
-    /// Subscribe to an author's notes and reposts, the notes mentioning them, and their profile
-    let subscribeToAuthor (ndk: NdkClient.NdkClient) (account: AuthorId option) (author: AuthorId) (since: DateTime) =
-        let eventsFilter =
-            Filter.all
-            |> Filter.kinds [Kind.Text; Kind.Repost]
-            |> Filter.authors [author]
-            |> Filter.since since
-            |> Filter.limit 50
-
-        let mentionsFilter =
-            Filter.all
-            |> Filter.notes
-            |> Filter.referenceAuthor [author]
-            |> Filter.since since
-            |> Filter.limit 20
-
-        let metadataFilter =
-            Filter.all
-            |> Filter.metadata
-            |> Filter.authors [author]
-
-        NdkClient.subscribe account (newSubscriptionId "feed") [eventsFilter; mentionsFilter; metadataFilter] ndk
-
     let fetchProfiles (ndk: NdkClient.NdkClient) (account: AuthorId option) (authors: AuthorId list) =
         if not authors.IsEmpty then
             let metadataFilter =
@@ -673,6 +649,9 @@ module NostrService =
         | Repost of note: Event * relayHint: string
         /// The account's Blossom servers (BUD-03), dated after the list it replaces
         | MediaServerList of servers: Uri list * createdAt: DateTime
+        /// One of the account's lists Settings changes (its follow list, kind 3; its relay list, kind
+        /// 10002): all its tags and its content, dated after the list it replaces
+        | ReplaceableList of kind: Kind * tags: Tag list * content: string * createdAt: DateTime
 
     /// The files of `media` the text links to, each described by an "imeta" tag (NIP-92): clients
     /// learn its type, size and, when the server said, its dimensions before they download it
@@ -701,6 +680,8 @@ module NostrService =
             Event.createRepost note relayHint
         | MediaServerList (servers, createdAt) ->
             { Blossom.createServerListEvent servers with CreatedAt = createdAt }
+        | ReplaceableList (kind, tags, content, createdAt) ->
+            { Event.create kind tags content with CreatedAt = createdAt }
         |> withProofOfWork
         |> Event.sign secret
 
