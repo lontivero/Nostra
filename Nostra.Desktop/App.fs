@@ -364,6 +364,8 @@ module App =
         fetchAccountMetadata model.Ndk account
         // And these, of what tags the account, until the account is removed
         subscribeNotifications model.Ndk account
+        // And its own reactions and deletions, which the note cards mark
+        subscribeOwnReactions model.Ndk account
         // What Ndk stored about the account is shown now: relays sending the same events
         // again are ignored by Ndk, so they only deliver newer versions.
         let storedAccountMsgs =
@@ -375,6 +377,18 @@ module App =
                   if not user.Contacts.IsEmpty then
                       NostrContactsReceived (account, user.Contacts) ]
             | None -> []
+        // Its reactions, and its deletions of them: the reactions it deleted are left out, whatever
+        // came first
+        let storedReactions =
+            NdkClient.events model.Ndk
+            |> List.choose (fun event ->
+                if event.Kind <> Kind.Reaction && event.Kind <> Kind.Delete then None
+                elif not (AuthorId.equals event.PubKey account) then None
+                else
+                    match classifyEvent "" event with
+                    | ReactionEvent reaction -> Some (HomeMsg (Home.FeedMsg (Feed.ReactionReceived reaction)))
+                    | DeletionEvent (author, eventIds) -> Some (HomeMsg (Home.FeedMsg (Feed.ReactionsDeleted (author, eventIds))))
+                    | _ -> None)
         // Its media servers, follow list, relay list and profile: the latest Ndk holds, as events are newest first
         let storedList kind =
             NdkClient.events model.Ndk
@@ -398,7 +412,7 @@ module App =
         model,
         Cmd.batch [
             Cmd.ofMsg (SettingsMsg (Settings.ProfileMsg (Author.DetailsFound (account, authorDetails account model))))
-            yield! (storedAccountMsgs @ storedLists) |> List.map Cmd.ofMsg
+            yield! (storedAccountMsgs @ storedLists @ storedReactions) |> List.map Cmd.ofMsg
             // The relays answer at all-EOSE (AccountMetadataEnded), or not at all
             UICmd.ofAsyncPerform (fun () -> Async.Sleep 10000) () (fun () -> AccountListsSearchEnded account)
             UICmd.ofAsyncPerform (storedNotifications account) model.Ndk (fun found -> StoredNotificationsFound (account, found))
@@ -562,6 +576,12 @@ module App =
                 // A note whose proof of work took a while may be of an account no longer shown.
                 if event.Kind = Kind.Text && currentAccount model |> Option.exists (AuthorId.equals event.PubKey) then
                     Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.EventReceived (toFeedEvent [] event))))
+                // A reaction and a deletion count at once too: Ndk does not pass on what is
+                // published from here
+                match classifyEvent "" event with
+                | ReactionEvent reaction -> Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ReactionReceived reaction)))
+                | DeletionEvent (author, eventIds) -> Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ReactionsDeleted (author, eventIds))))
+                | _ -> ()
             ]
 
     /// The bits of proof of work (NIP-13) the account shown gives its events (Settings > Content)
@@ -581,6 +601,21 @@ module App =
             publishEvent model what (signPublication secret 0 Threading.CancellationToken.None publication) extraRelays onFailure
         | _ ->
             Cmd.batch [ onFailure; Cmd.ofMsg (SetStatusMessage "Cannot publish: add the account's secret key in Settings > Account") ]
+
+    /// Asks for the account's reactions to be deleted (NIP-09), where they went: the relays that
+    /// sent them, and those Ndk sends a reaction to (its author's, and the read relays of the
+    /// author of the note)
+    let private deleteReactions (model: Model) (reactions: Reaction list) =
+        let relays =
+            reactions
+            |> List.collect (fun reaction ->
+                NdkClient.seenOn reaction.Id model.Ndk
+                @ (NdkClient.tryEvent reaction.Id model.Ndk
+                   |> Option.map (fun event -> NdkClient.outboxRelays event model.Ndk)
+                   |> Option.defaultValue []))
+            |> List.distinct
+        let deletion = Deletion [ for reaction in reactions -> reaction.Id, Kind.Reaction ]
+        publish model "Deletion" deletion (accountProofOfWork model) relays Cmd.none
 
     /// What a delivery of the account's list of media servers is called. Settings > Media shows
     /// what the relays did with it.
@@ -750,6 +785,20 @@ module App =
                 Cmd.batch [ restoreDraft; Cmd.ofMsg (SetStatusMessage "Cannot reply: the note is not available anymore") ]
         | Home.UploadMedia (id, media) ->
             uploadToMediaServers model media (fun result -> HomeMsg (Home.MediaUploaded (id, result)))
+        | Home.React (note, content, replacing) ->
+            match NdkClient.tryEvent note.Id model.Ndk with
+            | Some noteEvent ->
+                let bits = accountProofOfWork model
+                let relayHint = note.Relays |> List.tryHead |> Option.defaultValue ""
+                Cmd.batch [
+                    if not replacing.IsEmpty then deleteReactions model replacing
+                    // Also where the note was seen, as a reply; Ndk adds its author's read relays
+                    publish model "Reaction" (NostrService.Reaction (noteEvent, relayHint, content)) bits note.Relays Cmd.none
+                ]
+            | None ->
+                Cmd.ofMsg (SetStatusMessage "Cannot react: the note is not available anymore")
+        | Home.Unreact reactions ->
+            deleteReactions model reactions
         | Home.Repost note ->
             match NdkClient.tryEvent note.Id model.Ndk with
             | Some noteEvent ->
@@ -1964,8 +2013,17 @@ module App =
             { model with Store = wanted |> List.fold (fun store relay -> DomainStore.setRelayDocument relay DocumentLoading store) model.Store },
             Cmd.batch (cmd :: (wanted |> List.map fetchRelayDocumentOf))
 
+    /// Wraps `updateModel`: the feed draws the reactions of the account shown, and lets it react
+    /// when it has its secret key here
+    let private withFeedAccount (model: Model, cmd: Cmd<Msg>) =
+        let account = Navigation.currentAccount model.Navigation
+        let feed =
+            Feed.withAccount (account |> Option.map _.PublicKey) (account |> Option.exists _.SecretKey.IsSome) model.Home.Feed
+        if obj.ReferenceEquals(feed, model.Home.Feed) then model, cmd
+        else { model with Home = { model.Home with Feed = feed } }, cmd
+
     let update (msg: Msg) (model: Model) : Model * Cmd<Msg> =
-        updateModel msg model |> saveAccounts model |> askRelayDocuments
+        updateModel msg model |> saveAccounts model |> askRelayDocuments |> withFeedAccount
 
     /// Home before an account is added: there is no feed to show
     let private welcomeView dispatch : Avalonia.FuncUI.Types.IView =
@@ -2115,6 +2173,7 @@ module App =
                 dispatch (NostrRelayListReceived (author, relays))
                 dispatch (NostrListReceived event)
             | MediaServersEvent (author, publishedAt, servers) -> dispatch (NostrMediaServersReceived (author, publishedAt, servers))
+            | DeletionEvent (author, eventIds) -> toFeed (Feed.ReactionsDeleted (author, eventIds))
             | OtherEvent -> ()
         let onEose subscriptionId =
             if isMetadataSubscription subscriptionId then

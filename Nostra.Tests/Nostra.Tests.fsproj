@@ -15,6 +15,7 @@
         <Compile Include="ContentTests.fs" />
         <Compile Include="MarkdownTests.fs" />
         <Compile Include="ProfileTests.fs" />
+        <Compile Include="ReactionTests.fs" />
         <Compile Include="ProofOfWorkTests.fs" />
         <Compile Include="FollowListTests.fs" />
         <Compile Include="RelayListTests.fs" />

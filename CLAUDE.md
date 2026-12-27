@@ -8,7 +8,7 @@ records instead of classes, pipelines, Option/Result, companion modules next to 
 
 | Project | What it is | Depends on |
 |---|---|---|
-| `Nostra` | Protocol: keys, events, tags, filters, NIP-19 (`Shareable`, naddr included), NIP-13 proof of work (`Event.proofOfWork`, mined with `Event.withProofOfWork`), NIP-11 relay information (`RelayInformation`), NIP-02 follow lists (`FollowList`: who a list follows, and following or unfollowing an author while keeping its other tags), NIP-65 relay lists (`RelayList`: its relays and their use, changing one while keeping the other tags, and `parseUrl` for what a user types), profiles (`Profile`; `Profile.Fields` reads and changes the text fields of a kind 0's content, keeping its other fields as written, and the deprecated `displayName` and `username` with theirs), note content (`Content`, `Markdown`), relay client, Blossom media servers (`Blossom`, see below) | none |
+| `Nostra` | Protocol: keys, events, tags, filters, NIP-19 (`Shareable`, naddr included), NIP-13 proof of work (`Event.proofOfWork`, mined with `Event.withProofOfWork`), NIP-11 relay information (`RelayInformation`), NIP-02 follow lists (`FollowList`: who a list follows, and following or unfollowing an author while keeping its other tags), NIP-65 relay lists (`RelayList`: its relays and their use, changing one while keeping the other tags, and `parseUrl` for what a user types), profiles (`Profile`; `Profile.Fields` reads and changes the text fields of a kind 0's content, keeping its other fields as written, and the deprecated `displayName` and `username` with theirs), NIP-25 reactions (`Event.createReaction`) and NIP-09 deletion requests (`Event.createDeletionRequest`), note content (`Content`, `Markdown`), relay client, Blossom media servers (`Blossom`, see below) | none |
 | `Nostra.Ndk` | Relay pool, accounts, subscriptions, dedup, event store. One file: `Library.fs` | Nostra |
 | `Nostra.Desktop` | Avalonia + FuncUI Elmish client | Nostra, Nostra.Ndk |
 | `Nostra.Relay` | sqlite relay | Nostra |
@@ -208,7 +208,8 @@ wiring in `MainWindow`. Folders, in compile order:
 - `Domain/`: `Profile`, `Note`, cached variants, view models.
 - `Infrastructure/Types.fs`: `Account` (with `Account.parseKey` for nsec, npub or hex public key),
   `FeedEvent` (with `Media`, what its "imeta" tags say of the files it links to: `Content.mediaOf`), `AppPage`, `NoteSource` (what a list of notes shows), the relay and stats types, `AccountList` (what Settings' lists of the account share: their search `Status`, `publicationTime`, `isNewer`), and what others did with a note:
-  `Reaction`, `Zap`, `NoteRepost`, collected per note in `NoteInteractions`; and what the account is
+  `Reaction`, `Zap`, `NoteRepost`, collected per note in `NoteInteractions` (`reactionsBy` an author,
+  `emojiOf` a reaction's content, `contentOf` an emoji, see Reactions); and what the account is
   told of: `Notification` (its `NotificationAction`), and when it last looked (`NotificationsSeen`).
 - `Infrastructure/AccountStore.fs`: the accounts file (`~/.local/share/nostra/accounts.json` on
   Linux, next to Ndk's `events.jsonl`): each account's public key and nsec, and the account shown last.
@@ -253,7 +254,7 @@ wiring in `MainWindow`. Folders, in compile order:
 - `Infrastructure/NostrService.fs`: filters and subscriptions (`fetchAccountMetadata`,
   `subscribeMetadataOnly`, `subscribeEventsOnly`, `subscribeThread`, `subscribeSeenOn`,
   `subscribeAuthorPage`, `subscribeNoteList`, `subscribeLookup`, `fetchProfiles`, `fetchEvents`, `fetchFollowLists`,
-  `subscribeNotifications`, `fetchNotifiedNotes`; `noteFilter`, `hasHashtag`, and for
+  `subscribeNotifications`, `subscribeOwnReactions`, `fetchNotifiedNotes`; `noteFilter`, `hasHashtag`, and for
   an naddr `addressFilter` and `isAt`),
   `subscriptionPurpose` (what one of the app's subscriptions is for, in words, by its id's prefix:
   a new kind of subscription needs a line there),
@@ -280,6 +281,7 @@ wiring in `MainWindow`. Folders, in compile order:
     made when the image is created), and for pages of details `infoCard` (a card with a title,
     actions and a description), `sideBySide`, `withQrCode` (a QR code beside fields) and
     `besideFields` (another picture there, such as the hidden secret key's placeholder).
+    `emojiFont` and `emojiShown` draw an emoji alone in color (see Reactions).
     `opensOnClick` makes a control act on a left click and marks the press handled: every
     profile picture opens its author's page with it (`Feed.ViewAuthor`), except the account switcher's.
     `ageText` is a TextBlock's text saying how old a note is (`age`: now, 1m, 17h, 2d, 3w, 9mo, 1y),
@@ -302,7 +304,8 @@ wiring in `MainWindow`. Folders, in compile order:
     scroll bar; its list's ScrollViewer reaches that far past the controls above it, so the rows
     end where they do.
   - A note card's header has its author and its age. Its proof of work shows on its Event Info page
-    (see Event Info). Reply, Repost and Quote are icons, drawn as paths.
+    (see Event Info). Reply, Repost, Quote and React are icons, drawn as paths (React shows the
+  account's emoji once it reacted, see Reactions).
   - A repost (kind 6) has the repost icon, in green, under the reposter's picture, and "reposted"
     after their name. The note it reposts is drawn as a quote.
   - Settings > Account is the account's own author page (`Author.content`, see Author page): its
@@ -386,7 +389,8 @@ button (`Feed.InspectEvent`, see Event Info).
   dropped (`classifyEvent`). Comment cards have no Reply, Repost or Quote (`Feed.acceptsActions`):
   a reply to a comment must be a comment, which the app cannot publish yet.
 - The thread reuses the feed's cards: `Feed.feedRow` and `Feed.noteCard` (its `bar` replaces the
-  buttons). Counts are read-only: there is no zapping or reacting yet.
+  buttons). Its counts row has the react button, and a click on an emoji's chip reacts with it (see
+  Reactions). There is no zapping yet.
 
 **Pages over the feed.** Nothing floats over the feed: what a note's menu opens is a page in its
 place. `Home.Model.Pages` is a stack, the page on top first: `ThreadPage`, `AuthorPage`,
@@ -408,6 +412,36 @@ which stay hidden where they were, and Back takes it away. A thread can open ove
   the compose box, with nothing to go back from.
 - Hidden pages are drawn too, after the feed and in the order they were opened: FuncUI matches
   children by position, so this keeps their controls, and their scroll positions, when one closes.
+
+**Reactions** (NIP-25). The react button (`Feed.reactButton`), after Quote on every note card a
+reply can be made to (`acceptsActions`) and in a thread's counts row, is a face, or the account's
+emoji once it reacted. A click opens a picker under it (a `Popup` drawn in the window, as the
+mentions list): 👍 (published as "+"), 👎 ("-"), ten common emoji (`reactionEmoji`), a box for any
+emoji (`typedReaction`: one text element, not a letter, digit or mark) and, once it reacted,
+"Remove". A click on an emoji's chip in a thread does the same with that emoji. Cards show no counts.
+- `Feed.ReactRequested`: the account's own emoji again takes its reaction back (`Feed.Unreact`); another
+  emoji replaces it (`Feed.React` with the reactions it replaces). NIP-25 allows several reactions
+  to a note; the app keeps one, and deletes all the earlier ones (`NoteInteractions.reactionsBy`).
+- App's `Home.React` publishes `Reaction` (e, p and k tags, the note's first relay as the hint)
+  with the account's proof of work, also to the relays the note was seen on; `Home.Unreact` and a
+  replacement publish a `Deletion` (NIP-09, kind 5, "e" and "k" tags), also to the relays that sent
+  the reactions. `publishEvent` hands both to the feed at once: Ndk does not pass on what is published from here.
+- `Feed.Model.ReactionsById` finds a reaction's note when it is deleted; `DeletedReactions` keeps
+  the ids each author asked to delete, so a reaction that arrives after its deletion does not count.
+  Only the reaction's author can delete it.
+- The account's reactions and deletions: `showAccount` sends the ones Ndk stored, and
+  `subscribeOwnReactions` (ids prefixed "reactions-", 500 of each, kept until Ndk removes the
+  account) brings the rest, those made in other clients too. A deletion from any subscription goes
+  to the feed (`DeletionEvent`, `Feed.ReactionsDeleted`).
+- `Feed.Model.Account` and `CanPublish` (the account shown has its secret key) are set after every
+  update (App's `withFeedAccount`, `Feed.withAccount`). A row carries `YourReaction` and `CanReact`;
+  without the key the button is disabled with the reason.
+- Emoji alone (the button, the picker, the chips) use `Common.emojiFont`, the color emoji fonts
+  first: DejaVu Sans holds the smileys and drew them in monochrome. A character followed by U+FE0F
+  (❤️) is drawn without the selector (`emojiShown`): with it, Avalonia drew a white heart. What is
+  published keeps it.
+- `Tag.findEvents` reads an "e" tag's first value only. It read them all, and a reaction naming
+  the note's author after the relay hint (as NIP-25 says) was filed under that key, as a note id.
 
 **Event Info** (`EventInfo.fs`). "Info" in a note's menu sets `Feed.Model.EventInfo`, and Home shows
 `EventInfo.view`. It draws a note (the kinds a note card draws: notes, reposts, comments,
@@ -606,7 +640,7 @@ They are saved in settings.json (`SettingsStore`).
 
 **Proof of work** (Settings > Content, "Publishing"). Each account has a number of bits (0 to
 `ProofOfWork.maxBits`, 32) of NIP-13 proof of work for the events it publishes: notes, replies,
-reposts, its profile and its lists of media servers, follows and relays. The authorizations sent to media servers (kind
+reposts, reactions and their deletions, its profile and its lists of media servers, follows and relays. The authorizations sent to media servers (kind
 24242) get none.
 - App keeps them by account (`Model.ProofOfWork`, `ProofOfWork.ofAccount`), saved in settings.json.
   `showAccount` copies the account's into `Settings.Model.ProofOfWork`, which the card shows;
@@ -856,7 +890,7 @@ to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App 
 2. `App.initializeNostrClient` turns the event (with its subscription id and owner) into an App
    `Msg` with `classifyEvent`: `NostrEventReceived (owner, note)`, `NostrProfileReceived`,
    `NostrContactsReceived` and `NostrRelayListReceived` (each with `NostrListReceived`, the whole
-   event, for Settings > Follows and Relays; so does an account's own profile, for its editor). Reposts, reactions, zaps and the notes of a
+   event, for Settings > Follows and Relays; so does an account's own profile, for its editor). Reposts, reactions, deletions, zaps and the notes of a
    thread subscription go straight to the feed's messages. Before that, an event that tells the
    account something also becomes `NotificationReceived` (see Notifications). A profile, follow list
    or relay list older than the one Ndk keeps for its author is dropped (`NdkClient.isNewestOf`):

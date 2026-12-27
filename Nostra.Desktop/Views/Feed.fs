@@ -925,6 +925,16 @@ module Feed =
         Interactions: Map<byte[], NoteInteractions>
         // Which pictures are shown, and kept on disk: Settings > Content's, which App sets
         Pictures: PictureSettings
+        // The reactions held, by id bytes: the note each is for, to take it out of Interactions
+        // when its author deletes it
+        ReactionsById: Map<byte[], Reaction>
+        // The events their authors asked to delete (NIP-09), by id bytes, with who asked: a
+        // reaction among them that arrives later does not count either
+        DeletedReactions: Map<byte[], AuthorId>
+        // The account shown, whose reactions the cards mark, and whether it can react: it has
+        // its secret key here. App sets them (`withAccount`).
+        Account: AuthorId option
+        CanPublish: bool
     }
 
     type Msg =
@@ -979,6 +989,13 @@ module Feed =
         | PicturesChanged of PictureSettings
         // The profiles of these authors are wanted, as for a note's author: once each
         | ProfilesWanted of AuthorId list
+        // Their author asked to delete these events (NIP-09): the reactions among them stop counting
+        | ReactionsDeleted of AuthorId * EventId list
+        // The react button: a reaction to a note, "+", "-" or an emoji. The account's own emoji
+        // again takes its reaction back; another replaces it.
+        | ReactRequested of FeedEvent * content: string
+        // "Remove" in the react button's picker: the account's reaction is taken back
+        | UnreactRequested of FeedEvent
 
     type ExternalMsg =
         | NoOp
@@ -1014,6 +1031,11 @@ module Feed =
         | OpenNotes of NoteSource
         // A relay's page is to be shown: its information (NIP-11)
         | OpenRelay of string
+        // A reaction to a note is to be published, once the account's earlier ones to it, which
+        // it replaces, are deleted
+        | React of FeedEvent * content: string * replacing: Reaction list
+        // The account's reactions to a note are to be deleted (NIP-09)
+        | Unreact of Reaction list
         | Batch of ExternalMsg list
 
     let init () = {
@@ -1029,6 +1051,10 @@ module Feed =
         EventInfo = None
         Interactions = Map.empty
         Pictures = PictureSettings.defaults
+        ReactionsById = Map.empty
+        DeletedReactions = Map.empty
+        Account = None
+        CanPublish = false
     }
 
     /// The feed of another account: its notes and the note's info it shows are dropped. The notes,
@@ -1040,6 +1066,8 @@ module Feed =
             RequestedProfiles = model.RequestedProfiles
             UrlPreviewCache = model.UrlPreviewCache
             Interactions = model.Interactions
+            ReactionsById = model.ReactionsById
+            DeletedReactions = model.DeletedReactions
             Pictures = model.Pictures
             // The new feed starts at the top
             ScrollToTopRequests = model.ScrollToTopRequests + 1 }
@@ -1175,8 +1203,30 @@ module Feed =
             { model with Interactions = model.Interactions |> NoteInteractions.addRepost repost }, batch requests
 
         | ReactionReceived reaction ->
-            let model, requests = askProfiles [ reaction.Author ] model
-            { model with Interactions = model.Interactions |> NoteInteractions.addReaction reaction }, batch requests
+            match model.DeletedReactions |> Map.tryFind (EventId.toBytes reaction.Id) with
+            // Its deletion came first: relays send events in any order
+            | Some deletedBy when AuthorId.equals deletedBy reaction.Author -> model, NoOp
+            | _ ->
+                let model, requests = askProfiles [ reaction.Author ] model
+                { model with
+                    Interactions = model.Interactions |> NoteInteractions.addReaction reaction
+                    ReactionsById = model.ReactionsById |> Map.add (EventId.toBytes reaction.Id) reaction },
+                batch requests
+
+        // Only an event's author can delete it
+        | ReactionsDeleted (author, eventIds) ->
+            let deleted =
+                eventIds
+                |> List.fold (fun (model: Model) eventId ->
+                    let key = EventId.toBytes eventId
+                    let model = { model with DeletedReactions = model.DeletedReactions |> Map.add key author }
+                    match model.ReactionsById |> Map.tryFind key with
+                    | Some reaction when AuthorId.equals reaction.Author author ->
+                        { model with
+                            Interactions = model.Interactions |> NoteInteractions.removeReaction reaction
+                            ReactionsById = model.ReactionsById |> Map.remove key }
+                    | _ -> model) model
+            deleted, NoOp
 
         | ZapReceived zap ->
             let model, requests = askProfiles (Option.toList zap.Sender) model
@@ -1315,6 +1365,31 @@ module Feed =
         | RepostRequested event ->
             model, RequestRepost event
 
+        | ReactRequested (note, content) ->
+            match model.Account with
+            | Some account when model.CanPublish ->
+                let yours = NoteInteractions.ofNote note.Id model.Interactions |> NoteInteractions.reactionsBy account
+                match yours with
+                | newest :: _ when NoteInteractions.emoji newest = NoteInteractions.emojiOf content -> model, Unreact yours
+                | _ -> model, React (note, content, yours)
+            | _ -> model, NoOp
+
+        | UnreactRequested note ->
+            match model.Account with
+            | Some account when model.CanPublish ->
+                match NoteInteractions.ofNote note.Id model.Interactions |> NoteInteractions.reactionsBy account with
+                | [] -> model, NoOp
+                | yours -> model, Unreact yours
+            | _ -> model, NoOp
+
+    /// The feed for the account shown, and whether it can publish (it has its secret key here):
+    /// the cards mark its reactions, and their react button needs the key. The same model when
+    /// nothing changed.
+    let withAccount (account: AuthorId option) (canPublish: bool) (model: Model) =
+        let sameAccount = Option.map AuthorId.toBytes account = Option.map AuthorId.toBytes model.Account
+        if sameAccount && canPublish = model.CanPublish then model
+        else { model with Account = account; CanPublish = canPublish }
+
     // Only text notes can be replied to, reposted and quoted
     let acceptsActions (event: FeedEvent) = event.Kind = Kind.Text
 
@@ -1368,6 +1443,10 @@ module Feed =
         Events: Map<byte[], FeedEvent>
         Previews: Map<string, UrlPreview>
         Pictures: PictureSettings
+        // The newest reaction of the account shown to the note, which its react button shows
+        YourReaction: Reaction option
+        // Whether the account shown can react: it has its secret key here
+        CanReact: bool
     }
 
     /// A profile with the picture it is shown with: none when profile pictures are not shown, and
@@ -1438,7 +1517,11 @@ module Feed =
             parts
             |> List.choose (function Content.UrlPart url -> Some url | _ -> None)
             |> entries model.UrlPreviewCache
-          Pictures = model.Pictures }
+          Pictures = model.Pictures
+          YourReaction =
+            model.Account
+            |> Option.bind (fun account -> NoteInteractions.ofNote event.Id model.Interactions |> NoteInteractions.reactionBy account)
+          CanReact = model.CanPublish && model.Account.IsSome }
 
     // Rows are rebuilt on every render, so their parts are compared by reference first.
     // Profile pictures are compared by reference only: comparing their bytes is too slow.
@@ -1469,6 +1552,8 @@ module Feed =
         && sameEntries sameEvent a.Events b.Events
         && sameEntries (=) a.Previews b.Previews
         && a.Pictures = b.Pictures
+        && a.YourReaction = b.YourReaction
+        && a.CanReact = b.CanReact
 
     // Icons of a note, drawn with round strokes in a box of 16 by 16
     // A speech bubble
@@ -1494,8 +1579,150 @@ module Feed =
             if filled then Path.fill brush
         ]
 
+    // A smiling face
+    let private reactIcon = lazy (Geometry.Parse "M 8,1.5 A 6.5,6.5 0 1 1 8,14.5 A 6.5,6.5 0 1 1 8,1.5 Z M 5,9.5 Q 8,12.5 11,9.5 M 5.75,6 V 6.5 M 10.25,6 V 6.5")
+
+    /// The emoji the react button's picker offers after 👍 ("+") and 👎 ("-")
+    let reactionEmoji = [ "👍"; "👎"; "❤️"; "😂"; "🔥"; "🤙"; "🙏"; "😮"; "😢"; "🎉"; "👀"; "⚡" ]
+
+    /// What the picker's box takes: one emoji (a cluster of code points drawn as one, such as a
+    /// flag or a family), "+" or "-". Not a letter, a digit, a space or a punctuation mark.
+    let typedReaction (text: string) =
+        let text = text.Trim()
+        if text = "+" || text = "-" then Some text
+        elif text = "" || System.Globalization.StringInfo(text).LengthInTextElements <> 1 then None
+        elif text.Length = 1 && (System.Char.IsLetterOrDigit text[0] || System.Char.IsPunctuation text[0] || System.Char.IsWhiteSpace text[0]) then None
+        else Some text
+
+    let private emojiText (size: float) (emoji: string) =
+        TextBlock.create [
+            TextBlock.fontFamily Common.emojiFont
+            TextBlock.fontSize size
+            TextBlock.horizontalAlignment HorizontalAlignment.Center
+            TextBlock.verticalAlignment VerticalAlignment.Center
+            TextBlock.text (Common.emojiShown emoji)
+        ]
+
+    let private showOnDisabled =
+        Builder.AttrBuilder<Button>.CreateProperty<bool>(ToolTip.ShowOnDisabledProperty, true, ValueNone)
+
+    /// The react button of a note: a face, or the account's emoji once it reacted. A click opens
+    /// a picker under it: 👍, 👎, common emoji, a box for any emoji and, once it reacted, Remove.
+    /// The account's emoji again takes its reaction back. Disabled without the secret key.
+    let reactButton (note: FeedEvent) (yours: Reaction option) (canReact: bool) dispatch : Types.IView =
+        let yourEmoji = yours |> Option.map NoteInteractions.emoji
+        // A component keeps what it was created with: another reaction makes another one
+        Component.create ($"react:{EventId.toHex note.Id}:{yourEmoji}:{canReact}", fun context ->
+            let isOpen = context.useState false
+            let typed = context.useState ""
+            let react (content: string) =
+                isOpen.Set false
+                dispatch (ReactRequested (note, content))
+            let picked = typedReaction typed.Current
+            Panel.create [
+                Panel.children [
+                    Button.create [
+                        Button.padding (Thickness(8.0, 4.0))
+                        Button.background Brushes.Transparent
+                        Button.content (
+                            match yourEmoji with
+                            | Some emoji -> emojiText 14.0 emoji :> Types.IView
+                            | None -> icon reactIcon Colors.muted 16.0 false :> Types.IView)
+                        if canReact then
+                            ToolTip.tip (
+                                match yourEmoji with
+                                | Some emoji -> $"Your reaction: {emoji}. Change it or take it back."
+                                | None -> "React")
+                        else
+                            Button.isEnabled false
+                            showOnDisabled
+                            ToolTip.tip "This account has no secret key here: it cannot react."
+                        Button.onClick (fun _ -> isOpen.Set true)
+                    ]
+                    Popup.create [
+                        Popup.isOpen isOpen.Current
+                        Popup.onClosed (fun _ -> isOpen.Set false)
+                        Popup.isLightDismissEnabled true
+                        // Drawn in the window, as the mentions' list: a popup window of its own is
+                        // placed by screen coordinates, which XWayland reports wrong
+                        Popup.shouldUseOverlayLayer true
+                        Popup.placement PlacementMode.BottomEdgeAlignedLeft
+                        Popup.placementConstraintAdjustment (PopupPositioning.PopupPositionerConstraintAdjustment.SlideX ||| PopupPositioning.PopupPositionerConstraintAdjustment.FlipY)
+                        Popup.child (
+                            Border.create [
+                                Border.background Colors.popupBackground
+                                Border.borderBrush Colors.borderColor
+                                Border.borderThickness 1.0
+                                Border.cornerRadius Radius.medium
+                                Border.padding 8.0
+                                // Its presses reach the note's card, which would open the thread
+                                Border.onPointerPressed (fun e ->
+                                    if e.Route = Avalonia.Interactivity.RoutingStrategies.Bubble then e.Handled <- true)
+                                Border.child (
+                                    StackPanel.create [
+                                        StackPanel.orientation Orientation.Vertical
+                                        StackPanel.spacing 8.0
+                                        StackPanel.width 264.0
+                                        StackPanel.children [
+                                            WrapPanel.create [
+                                                WrapPanel.children [
+                                                    for emoji in reactionEmoji do
+                                                        let isYours = yourEmoji = Some emoji
+                                                        Button.create [
+                                                            Button.width 44.0
+                                                            Button.height 40.0
+                                                            Button.padding 0.0
+                                                            Button.background (if isYours then Colors.primaryButton else Brushes.Transparent :> IBrush)
+                                                            Button.content (emojiText 20.0 emoji)
+                                                            ToolTip.tip (
+                                                                if isYours then "Take your reaction back"
+                                                                elif emoji = "👍" then "Like (+)"
+                                                                elif emoji = "👎" then "Dislike (-)"
+                                                                else $"React with {emoji}")
+                                                            Button.onClick (fun _ -> react (NoteInteractions.contentOf emoji))
+                                                        ]
+                                                ]
+                                            ]
+                                            DockPanel.create [
+                                                DockPanel.children [
+                                                    Button.create [
+                                                        Button.dock Dock.Right
+                                                        Button.margin (Thickness(6.0, 0.0, 0.0, 0.0))
+                                                        Button.content "React"
+                                                        Button.isEnabled picked.IsSome
+                                                        Button.onClick (fun _ -> picked |> Option.iter react)
+                                                    ]
+                                                    TextBox.create [
+                                                        TextBox.placeHolderText "Any emoji"
+                                                        TextBox.text typed.Current
+                                                        TextBox.onTextChanged typed.Set
+                                                        TextBox.onKeyDown (fun e ->
+                                                            if e.Key = Key.Enter then
+                                                                e.Handled <- true
+                                                                typedReaction typed.Current |> Option.iter react)
+                                                    ]
+                                                ]
+                                            ]
+                                            match yourEmoji with
+                                            | Some emoji ->
+                                                Button.create [
+                                                    Button.horizontalAlignment HorizontalAlignment.Stretch
+                                                    Button.horizontalContentAlignment HorizontalAlignment.Center
+                                                    Button.content $"Remove your reaction ({emoji})"
+                                                    Button.onClick (fun _ ->
+                                                        isOpen.Set false
+                                                        dispatch (UnreactRequested note))
+                                                ]
+                                            | None -> ()
+                                        ]
+                                    ])
+                            ])
+                    ]
+                ]
+            ])
+
     /// The buttons under a note
-    let private noteActions (event: FeedEvent) dispatch =
+    let private noteActions (row: FeedRow) (event: FeedEvent) dispatch =
         let action (geometry: Lazy<Geometry>) (filled: bool) (tip: string) (msg: Msg) =
             Button.create [
                 Button.content (icon geometry Colors.muted 16.0 filled)
@@ -1511,6 +1738,7 @@ module Feed =
                 action replyIcon false "Reply" (ReplyRequested event)
                 action repostIcon false "Repost" (RepostRequested event)
                 action quoteIcon true "Quote" (QuoteRequested event)
+                reactButton event row.YourReaction row.CanReact dispatch
             ]
         ]
 
@@ -1668,7 +1896,7 @@ module Feed =
                                 renderContent row.Profiles row.Events row.Previews quoteView clicks event.Content
                                 match bar with
                                 | Some bar -> bar
-                                | None when acceptsActions event -> noteActions event dispatch
+                                | None when acceptsActions event -> noteActions row event dispatch
                                 | None -> ()
                             ]
                         ]

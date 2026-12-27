@@ -280,10 +280,14 @@ module Thread =
             TextBlock.text text
         ])
 
-    /// Under the note: its largest zaps, then its counts and reactions by emoji, each emoji with
-    /// the names of who reacted with it on hover
+    /// Under the note: its largest zaps, then its counts, its react button and its reactions by
+    /// emoji, each emoji with the names of who reacted with it on hover. A click on an emoji
+    /// reacts with it, or takes back the account's reaction when it is that emoji.
     let private statsBar (focus: Focus) feedDispatch =
         let note = focus.Card.Event
+        let yours = focus.Card.YourReaction
+        let yourEmoji = yours |> Option.map NoteInteractions.emoji
+        let canReact = Feed.acceptsActions note && focus.Card.CanReact
         StackPanel.create [
             StackPanel.spacing 6.0
             StackPanel.margin (Spacing.top 4.0)
@@ -320,6 +324,7 @@ module Thread =
                         else mutedText $"↩ {focus.Replies}"
                         if canAct then countButton $"⇄ {focus.Reposts}" (Feed.RepostRequested note) feedDispatch
                         else mutedText $"⇄ {focus.Reposts}"
+                        if canAct then Feed.reactButton note yours focus.Card.CanReact feedDispatch
                         TextBlock.create (Attrs.caption @ [
                             TextBlock.verticalAlignment VerticalAlignment.Center
                             TextBlock.margin (Thickness(8.0, 0.0))
@@ -334,6 +339,12 @@ module Thread =
                                 Border.background Colors.borderColor
                             ]
                         for group in focus.Reactions do
+                            let isYours = yourEmoji = Some group.Emoji
+                            let names = String.Join("\n", group.Names)
+                            let tip =
+                                if not canReact then names
+                                elif isYours then $"{names}\n\nClick to take your reaction back."
+                                else $"{names}\n\nClick to react with {group.Emoji}."
                             // The emoji font draws emojis wider than they measure: the count goes
                             // in its own text, and groups are spaced well apart, so a count stays
                             // with its emoji
@@ -344,7 +355,8 @@ module Thread =
                                     StackPanel.children [
                                         TextBlock.create [
                                             TextBlock.verticalAlignment VerticalAlignment.Center
-                                            TextBlock.text group.Emoji
+                                            TextBlock.fontFamily Common.emojiFont
+                                            TextBlock.text (Common.emojiShown group.Emoji)
                                         ]
                                         if group.Names.Length > 1 then
                                             TextBlock.create [
@@ -352,8 +364,19 @@ module Thread =
                                                 TextBlock.text (string group.Names.Length)
                                             ]
                                     ]
-                                ]) (Some (String.Join("\n", group.Names)))
-                            |> fun reactionChip -> Border.create [ Border.margin (Thickness(0.0, 0.0, 6.0, 0.0)); Border.child reactionChip ]
+                                ]) (Some tip)
+                            |> fun reactionChip ->
+                                Border.create ([
+                                    Border.margin (Thickness(0.0, 0.0, 6.0, 0.0))
+                                    // The account's own reaction is ringed
+                                    Border.cornerRadius (CornerRadius 14.0)
+                                    Border.borderThickness 1.5
+                                    Border.borderBrush (if isYours then Colors.primaryButton else Brushes.Transparent :> IBrush)
+                                    Border.child reactionChip ]
+                                    @ (if canReact then
+                                        Common.opensOnClick $"{EventId.toHex note.Id}:{group.Emoji}" (fun () ->
+                                            feedDispatch (Feed.ReactRequested (note, NoteInteractions.contentOf group.Emoji)))
+                                       else []))
                     ]
                 ]
             ]

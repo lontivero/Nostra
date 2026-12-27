@@ -50,6 +50,16 @@ module Common =
 
     let monospace = FontFamily("Cascadia Mono, Consolas, DejaVu Sans Mono, monospace")
 
+    /// For emoji alone, as reactions: the color emoji fonts first. The default font draws some
+    /// (❤️, 😂) without color, as DejaVu Sans does, which holds the smileys.
+    let emojiFont = FontFamily("Noto Color Emoji, Segoe UI Emoji, Apple Color Emoji, Twemoji Mozilla, sans-serif")
+
+    /// An emoji as `emojiFont` draws it in color: a character followed by U+FE0F, the emoji
+    /// presentation selector (❤️), without the selector. With it, Avalonia drew the white heart
+    /// of a text font.
+    let emojiShown (emoji: string) =
+        if emoji.Length = 2 && emoji[1] = '️' then emoji.Substring(0, 1) else emoji
+
     /// How long before `now` something was posted at `createdAt`, in its largest unit:
     /// now, 1m, 17h, 2d, 3w, 9mo, 1y. Both are UTC.
     let age (now: DateTime) (createdAt: DateTime) =
