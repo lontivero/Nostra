@@ -1,9 +1,12 @@
 name: "Publish to NuGet"
 
+# The libraries' packages (Nostra, Nostra.CSharp) are released by a tag lib-v1.2.3, at the
+# version it names. Each part of the repository has tags of its own: desktop-v1.2.3 releases the
+# desktop app (release-desktop.yml). The tags v0.0.1 to v0.0.7 were the libraries'.
 on:
   push:
     tags:
-      - 'v*'
+      - 'lib-v*.*.*'
 
 jobs:
   publish:
@@ -22,7 +25,7 @@ jobs:
 
       - name: Extract version from tag
         id: version
-        run: echo "VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
+        run: echo "VERSION=${GITHUB_REF#refs/tags/lib-v}" >> "$GITHUB_OUTPUT"
 
       - name: Restore packages
         run: dotnet restore

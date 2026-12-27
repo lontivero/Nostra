@@ -4,7 +4,30 @@
         <OutputType>WinExe</OutputType>
         <TargetFramework>net10.0</TargetFramework>
         <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+        <!-- The Windows executable's icon. Assets/ holds the icons made from nostra.svg
+             (Packaging/make-icons.sh). -->
+        <ApplicationIcon>Assets\nostra.ico</ApplicationIcon>
+        <!-- The name Windows shows for the executable (Task Manager, its properties). The version
+             is the release tag's (Packaging/, .github/workflows/release-desktop.yml). -->
+        <Product>Nostra</Product>
+        <AssemblyTitle>Nostra</AssemblyTitle>
     </PropertyGroup>
+
+    <!-- What `dotnet publish` leaves out of the folder the packages are made from (Packaging/):
+         the translations of FSharp.Core's messages (the app is in English) and the libraries'
+         documentation -->
+    <PropertyGroup>
+        <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+        <PublishReferencesDocumentationFiles>false</PublishReferencesDocumentationFiles>
+        <PublishDocumentationFile>false</PublishDocumentationFile>
+    </PropertyGroup>
+    <!-- and the debugging symbols of native libraries (SkiaSharp's and HarfBuzzSharp's on
+         Windows, 100 MB), which a single-file executable would leave beside it -->
+    <Target Name="LeaveOutNativeSymbols" AfterTargets="ComputeResolvedFilesToPublishList">
+        <ItemGroup>
+            <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.pdb'" />
+        </ItemGroup>
+    </Target>
 
     <ItemGroup>
         <!-- Shared utilities -->
@@ -71,6 +94,11 @@
         <None Include="config.json" CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>
 
+    <!-- The window's icon (MainWindow) -->
+    <ItemGroup>
+        <EmbeddedResource Include="Assets\icons\nostra-256.png" LogicalName="nostra.png" />
+    </ItemGroup>
+
     <ItemGroup>
         <ProjectReference Include="..\Nostra\Nostra.fsproj" />
         <ProjectReference Include="..\Nostra.Ndk\Nostra.Ndk.fsproj" />
@@ -92,6 +120,12 @@
     <ItemGroup Condition="('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('Windows'))) Or $(RuntimeIdentifier.StartsWith('win'))">
         <PackageReference Include="VideoLAN.LibVLC.Windows" />
     </ItemGroup>
+    <!-- A build for one Windows architecture ships its libvlc alone: the package adds all three -->
+    <PropertyGroup Condition="$(RuntimeIdentifier.StartsWith('win-'))">
+        <VlcWindowsX64Enabled Condition="'$(RuntimeIdentifier)' != 'win-x64'">false</VlcWindowsX64Enabled>
+        <VlcWindowsX86Enabled Condition="'$(RuntimeIdentifier)' != 'win-x86'">false</VlcWindowsX86Enabled>
+        <VlcWindowsArm64Enabled Condition="'$(RuntimeIdentifier)' != 'win-arm64'">false</VlcWindowsArm64Enabled>
+    </PropertyGroup>
     <ItemGroup Condition="('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('OSX'))) Or $(RuntimeIdentifier.StartsWith('osx'))">
         <PackageReference Include="VideoLAN.LibVLC.Mac" />
     </ItemGroup>

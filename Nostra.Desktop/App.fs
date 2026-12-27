@@ -2854,6 +2854,14 @@ type MainWindow() as this =
         base.Title <- "Nostra - Nostr Client"
         base.Width <- 1200.0
         base.Height <- 800.0
+        // Made from Assets/nostra.svg. On Linux the window manager shows it; the packages also
+        // install the icon for the desktop file, the Windows executable has it, and so does the
+        // macOS bundle
+        match typeof<MainWindow>.Assembly.GetManifestResourceStream "nostra.png" with
+        | null -> ()
+        | stream ->
+            use stream = stream
+            base.Icon <- WindowIcon(stream)
 
         let init () = App.init()
 

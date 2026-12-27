@@ -1,0 +1,4 @@
+#!/bin/sh
+# Starts Nostra from the AppImage's folder
+here="${APPDIR:-$(dirname "$(readlink -f "$0")")}"
+exec "$here/usr/lib/nostra/Nostra.Desktop" "$@"
