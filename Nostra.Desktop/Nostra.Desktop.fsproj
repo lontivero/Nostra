@@ -73,6 +73,8 @@
         <Compile Include="Views\RelayTagList.fs" />
         <Compile Include="Views\MediaServers.fs" />
         <Compile Include="Views\Follows.fs" />
+        <Compile Include="Views\PrivateList.fs" />
+        <Compile Include="Views\MuteEditor.fs" />
         <Compile Include="Views\ProfileEditor.fs" />
         <Compile Include="Views\Applications.fs" />
         <Compile Include="Views\Settings.fs" />

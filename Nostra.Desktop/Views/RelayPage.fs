@@ -316,6 +316,8 @@ module RelayPage =
                                         Feed.profileImage profile 22.0 22.0 Stretch.UniformToFill
                                         |> View.withKey $"owner:{pictureKey}")
                             ]
+                            // The badge when the account follows them
+                            |> Common.withFollowBadge (Feed.follows feed author) 22.0
                             TextBlock.create [
                                 TextBlock.verticalAlignment VerticalAlignment.Center
                                 TextBlock.foreground Colors.link

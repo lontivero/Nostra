@@ -250,6 +250,58 @@ module Common =
         |> View.withKey $"qr:{text}"
         :> IView
 
+    // The badge of an author the account follows, in a box of 16 by 16: a shield, its top a little
+    // pointed, and a check mark on it
+    let private shieldShape = lazy (Geometry.Parse "M 8,0.8 L 14.4,2.9 V 7.6 C 14.4,11.3 11.8,14 8,15.4 C 4.2,14 1.6,11.3 1.6,7.6 V 2.9 Z")
+    let private shieldCheck = lazy (Geometry.Parse "M 5,8.1 L 7.1,10.2 L 11,6")
+
+    /// The badge on the picture of an author the account follows, for a picture `pictureSize`
+    /// across: a shield in the accent color (the selected tab's, the new-note button's) with a
+    /// white check, just past the picture's top right edge. 13 across on a picture of 40, and
+    /// never under 8, so it reads on the smallest pictures too.
+    let followBadge (pictureSize: float) : IView =
+        let size = max 8.0 (pictureSize * 13.0 / 40.0)
+        let past = pictureSize * 3.0 / 40.0
+        Viewbox.create [
+            Viewbox.width size
+            Viewbox.height size
+            Viewbox.horizontalAlignment HorizontalAlignment.Right
+            Viewbox.verticalAlignment VerticalAlignment.Top
+            Viewbox.margin (Thickness(0.0, -past, -past, 0.0))
+            ToolTip.tip "You follow them"
+            Viewbox.child (
+                Canvas.create [
+                    Canvas.width 16.0
+                    Canvas.height 16.0
+                    Canvas.children [
+                        Path.create [
+                            Path.data shieldShape.Value
+                            Path.fill Colors.primaryButton
+                        ]
+                        Path.create [
+                            Path.data shieldCheck.Value
+                            Path.stroke Colors.buttonText
+                            Path.strokeThickness 1.7
+                            Path.strokeLineCap PenLineCap.Round
+                            Path.strokeJoin PenLineJoin.Round
+                        ]
+                    ]
+                ])
+        ]
+
+    /// A profile picture `size` across, with the badge when the account follows its author
+    /// (`followBadge`). Always in a panel of the picture's size, the badge last, so that the
+    /// picture keeps its control when the badge comes or goes.
+    let withFollowBadge (followed: bool) (size: float) (picture: IView) : IView =
+        Panel.create [
+            Panel.width size
+            Panel.height size
+            Panel.children [
+                picture
+                if followed then followBadge size
+            ]
+        ]
+
     /// Makes a control open something on a left click, such as a profile picture its author's page.
     /// The press is marked handled, so a note card around it does not open its thread too, as with
     /// the links in a card. FuncUI keeps the handler a control was created with: it is replaced

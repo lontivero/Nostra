@@ -137,6 +137,18 @@ module EventInfo =
             Common.infoCard name []
                 $"The relays its author searches on (NIP-50): where their clients look for what notes and profiles say. {relaysCount relays}."
                 [ for relay in relays -> Common.copyableBox relay false ]
+        // Its public items only: the private ones are encrypted for its author alone
+        | Kind.MuteList | Kind.Bookmarks ->
+            let what =
+                if event.Kind = Kind.MuteList then "What its author does not want to see (NIP-51): people, hashtags, words and threads."
+                else "The notes and articles its author saved (NIP-51)."
+            let items =
+                if event.Kind = Kind.MuteList then MuteList.itemsOf tags |> List.length
+                else tags |> List.filter (function Tag (("e" | "a"), _) -> true | _ -> false) |> List.length
+            let privately =
+                if System.String.IsNullOrWhiteSpace event.Content then "It holds no private items."
+                else "It holds private items too, in its content, encrypted so that only its author can read them."
+            Common.infoCard name [] $"{what} {items} public, in its tags: anyone can read them. {privately}" []
         | Kind.GiftWrap ->
             Common.infoCard name []
                 "A sealed private message (NIP-59, NIP-17), signed by a key made for it alone: only the account it names can open it, and only that account can tell who wrote it." []

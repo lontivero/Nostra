@@ -237,6 +237,11 @@ module NostrService =
         ProofOfWork = Event.proofOfWork event
         Media = Content.mediaOf event.Tags
         Emoji = CustomEmoji.ofTags event.Tags
+        Hashtags =
+            event.Tags
+            |> List.choose (function Tag ("t", hashtag :: _) when hashtag <> "" -> Some (hashtag.ToLowerInvariant()) | _ -> None)
+            |> List.distinct
+        Root = if event.Kind = Kind.Text || event.Kind = Kind.Comment then extractRoot event.Tags else None
     }
 
     /// The NIP-19 code other apps know an event by, which "Open with" puts after an application's
@@ -371,7 +376,7 @@ module NostrService =
 
     /// Subscriptions that only fetch stored events. They are closed once every relay has
     /// answered, so Ndk neither keeps them open nor replays them to relays that connect later.
-    let private oneShotPrefixes = [ "metadata-"; "search-"; "profile-"; "fetch-"; "lookup-"; "notes-"; "follows-"; "notified-"; "info-"; "message-relays-" ]
+    let private oneShotPrefixes = [ "metadata-"; "search-"; "profile-"; "fetch-"; "lookup-"; "notes-"; "follows-"; "notified-"; "bookmarked-"; "info-"; "message-relays-" ]
 
     let isOneShot (subscriptionId: SubscriptionId) =
         oneShotPrefixes |> List.exists (fun (prefix: string) -> subscriptionId.StartsWith prefix)
@@ -379,7 +384,7 @@ module NostrService =
     // What each kind of subscription is for, by the prefix of its id (see newSubscriptionId). The
     // longer prefix first: "account-metadata-" before "metadata-".
     let private purposes = [
-        "account-metadata-", "The account's profile, follow list, relay list, media servers, message relays and search relays"
+        "account-metadata-", "The account's profile, follow list, relay list, media servers, message relays, search relays, mute list and bookmarks"
         "metadata-", "The profiles and relay lists of the accounts followed"
         "events-", "The home feed: notes and reposts of the accounts followed"
         "follows-", "The follow lists of the accounts followed, for the web of trust"
@@ -395,6 +400,7 @@ module NostrService =
         "messages-", "The account's private messages (NIP-17) and direct messages (NIP-04): a relay may want a login for them"
         "message-relays-", "The relays the members of a room receive private messages on, to send them a message"
         "notified-", "The notes notifications are about"
+        "bookmarked-", "The notes the account bookmarked"
         "reactions-", "The account's own reactions, and its deletions of them"
     ]
 
@@ -672,10 +678,23 @@ module NostrService =
             |> Filter.authors [author]
             |> Filter.limit 1
 
+        // What it does not want to see, and the notes it saved (NIP-51)
+        let muteListFilter =
+            Filter.all
+            |> Filter.kinds [ Kind.MuteList ]
+            |> Filter.authors [author]
+            |> Filter.limit 1
+
+        let bookmarksFilter =
+            Filter.all
+            |> Filter.kinds [ Kind.Bookmarks ]
+            |> Filter.authors [author]
+            |> Filter.limit 1
+
         NdkClient.subscribe
             (Some author)
             (newSubscriptionId "account-metadata")
-            [metadataFilter; contactsFilter; relayListFilter; mediaServersFilter; messageRelaysFilter; searchRelaysFilter]
+            [metadataFilter; contactsFilter; relayListFilter; mediaServersFilter; messageRelaysFilter; searchRelaysFilter; muteListFilter; bookmarksFilter]
             ndk
 
     /// Fetch the relay lists of authors, which say where events reach them (NIP-65)
@@ -764,16 +783,21 @@ module NostrService =
         let opened = giftWraps |> List.map (GiftWrap.unwrap secret >> Result.toOption >> Option.bind ChatMessage.ofRumor)
         opened |> List.choose id, opened |> List.filter Option.isNone |> List.length
 
-    /// The subscription of the notes notifications are about: they are for the feed's cache,
-    /// which the notifications draw them from, not for the feed
-    let isNotifiedNotesSubscription (subscriptionId: SubscriptionId) =
-        subscriptionId.StartsWith "notified-"
+    /// The subscriptions of notes wanted for the feed's cache, which draws them, and not for the
+    /// feed: the notes notifications are about, and the notes the account bookmarked
+    let isCachedNotesSubscription (subscriptionId: SubscriptionId) =
+        subscriptionId.StartsWith "notified-" || subscriptionId.StartsWith "bookmarked-"
 
-    /// Asks once for the notes notifications are about, by id: at most 100 in a subscription, as
-    /// an account's first run brings hundreds
-    let fetchNotifiedNotes (ndk: NdkClient.NdkClient) (account: AuthorId option) (eventIds: EventId list) =
+    // At most 100 notes in a subscription: an account's first run brings hundreds
+    let private fetchNotesById (prefix: string) (ndk: NdkClient.NdkClient) (account: AuthorId option) (eventIds: EventId list) =
         for chunk in List.chunkBySize 100 eventIds do
-            NdkClient.subscribe account (newSubscriptionId "notified") [ Filter.all |> Filter.ids chunk ] ndk
+            NdkClient.subscribe account (newSubscriptionId prefix) [ Filter.all |> Filter.ids chunk ] ndk
+
+    /// Asks once for the notes notifications are about, by id
+    let fetchNotifiedNotes ndk account eventIds = fetchNotesById "notified" ndk account eventIds
+
+    /// Asks once for the notes the account bookmarked (NIP-51), by id
+    let fetchBookmarkedNotes ndk account eventIds = fetchNotesById "bookmarked" ndk account eventIds
 
     /// What the user publishes. Relay hints name a relay where the other note can be found, or "".
     /// `media` are the files uploaded for a note's text.

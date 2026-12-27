@@ -38,8 +38,9 @@ module EventLists =
         |> Option.filter (String.IsNullOrWhiteSpace >> not)
         |> Option.map (fun nip05 -> if nip05.StartsWith "_@" then nip05.Substring 2 else nip05)
 
-    /// A round picture, or the initial of the name on the author's color
-    let avatar (size: float) (author: AuthorId) (profile: UserProfile option) : IView =
+    /// A round picture, or the initial of the name on the author's color, with the badge when the
+    /// account shown follows them (`followed`: `Feed.follows`)
+    let avatar (followed: bool) (size: float) (author: AuthorId) (profile: UserProfile option) : IView =
         let hasPicture = profile |> Option.exists (fun p -> p.PictureData.IsSome || p.Picture.IsSome)
         Border.create [
             Border.width size
@@ -72,6 +73,7 @@ module EventLists =
                             |> Option.defaultValue "?")
                     ])
         ]
+        |> Common.withFollowBadge followed size
 
     // ---- Pieces every list has ----
 
@@ -81,7 +83,7 @@ module EventLists =
         kind = Kind.Contacts || kind = Kind.RelayList || kind = Kind.BlossomServerList
 
     /// The card a row of a list is drawn on
-    let private rowCard (attrs: IAttr<Border> list) (child: IView) : IView<Border> =
+    let rowCard (attrs: IAttr<Border> list) (child: IView) : IView<Border> =
         Border.create ([
             Border.padding Spacing.small
             Border.cornerRadius Radius.medium
@@ -143,7 +145,7 @@ module EventLists =
         ]
 
     // A small box of text, the size of the buttons of a row, in the color of a chosen one
-    let private tag (text: string) (tip: string) (lit: bool) : IView =
+    let tag (text: string) (tip: string) (lit: bool) : IView =
         Border.create [
             Border.verticalAlignment VerticalAlignment.Center
             Border.padding (Thickness(10.0, 5.0))
@@ -171,8 +173,10 @@ module EventLists =
         Profile: UserProfile option
         /// It is the account's own list, and it can change: the row has Unfollow
         CanUnfollow: bool
-        /// The account shown follows them too, on someone else's list
+        /// The account shown follows them too, on someone else's list: the row says so
         FollowedByYou: bool
+        /// The account shown follows them, on any list: their picture has the badge
+        Followed: bool
     }
 
     let private sameFollowRow (a: FollowRow) (b: FollowRow) =
@@ -181,6 +185,7 @@ module EventLists =
         && a.Follow.Petname = b.Follow.Petname
         && a.CanUnfollow = b.CanUnfollow
         && a.FollowedByYou = b.FollowedByYou
+        && a.Followed = b.Followed
         && Feed.sameOption Feed.sameProfile a.Profile b.Profile
 
     /// Whether the filter typed finds an author: in their names, address, petname or key
@@ -195,9 +200,10 @@ module EventLists =
              AuthorId.toHex follow.Author ]
            |> List.exists (fun text -> text.Contains(filter, StringComparison.OrdinalIgnoreCase))
 
-    /// The rows of a follow list that `filter` finds, the newest follows first: a list adds them
+    /// at its end. `profileOf` gives the profile an author is drawn with. `followedByYou`: the row
+    /// says "You follow" (on someone else's list); `followed`: the picture has the badge (`Feed.follows`).
     /// at its end. `profileOf` gives the profile an author is drawn with.
-    let followRows (follows: FollowList.Follow list) (profileOf: AuthorId -> UserProfile option) (filter: string) (canUnfollow: bool) (followedByYou: AuthorId -> bool) =
+    let followRows (follows: FollowList.Follow list) (profileOf: AuthorId -> UserProfile option) (filter: string) (canUnfollow: bool) (followedByYou: AuthorId -> bool) (followed: AuthorId -> bool) =
         follows
         |> List.rev
         |> List.map (fun follow -> follow, profileOf follow.Author)
@@ -207,7 +213,8 @@ module EventLists =
               Follow = follow
               Profile = profile
               CanUnfollow = canUnfollow
-              FollowedByYou = followedByYou follow.Author })
+              FollowedByYou = followedByYou follow.Author
+              Followed = followed follow.Author })
 
     // A followed author: their picture, name (and petname) and address, which open their page,
     // and Unfollow on the account's own list
@@ -251,7 +258,7 @@ module EventLists =
                                         Border.dock Dock.Left
                                         Border.verticalAlignment VerticalAlignment.Center
                                         Border.margin (Thickness(0.0, 0.0, 10.0, 0.0))
-                                        Border.child (avatar 40.0 author row.Profile)
+                                        Border.child (avatar row.Followed 40.0 author row.Profile)
                                     ]
                                     StackPanel.create [
                                         StackPanel.verticalAlignment VerticalAlignment.Center

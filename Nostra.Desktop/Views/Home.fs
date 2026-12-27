@@ -138,6 +138,10 @@ module Home =
         | ChangeFollow of AuthorId * follow: bool
         /// The account adds a relay to its relay list (true) or takes it out
         | ChangeAccountRelay of string * add: bool
+        /// The account mutes an author or a thread (true) or no longer: its mute list changes
+        | ChangeMute of MuteList.Item * mute: bool
+        /// The account bookmarks a note (true) or no longer: its bookmarks change
+        | ChangeBookmark of EventId * bookmarked: bool
         | RequestProfile of AuthorId
         | RequestEvents of EventId list
         // With the proof of work the compose box gave it, if it changed it
@@ -204,6 +208,8 @@ module Home =
         | Feed.RequestRepost note -> Repost note
         | Feed.React (note, content, picture, replacing) -> React (note, content, picture, replacing)
         | Feed.Unreact reactions -> Unreact reactions
+        | Feed.BookmarkChanged (note, bookmarked) -> ChangeBookmark (note, bookmarked)
+        | Feed.MuteWanted item -> ChangeMute (item, true)
         | Feed.OpenThread note -> WatchThread note
         | Feed.OpenAuthor (author, _) -> WatchAuthor author
         | Feed.EventInfoShown note -> WatchEventInfo note
@@ -488,6 +494,7 @@ module Home =
                 | Author.NoOp
                 | Author.Close -> withPages pages [] model
                 | Author.FollowChanged (author, follow) -> withPages pages [ ChangeFollow (author, follow) ] model
+                | Author.MuteChanged (author, mute) -> withPages pages [ ChangeMute (MuteList.author author, mute) ] model
                 | Author.ShowFeedOf author -> withPages pages [ ViewFeedOf author ] model
                 | Author.MessageTo author -> withPages pages [ MessageTo author ] model
                 | Author.ShowNotesOf author -> withPages (NotesPage (NoteList.init (ByAuthor author)) :: pages) [] model
@@ -569,7 +576,9 @@ module Home =
                 model, NoOp
 
         | SetFollowed authors ->
-            { model with FollowedAuthors = authors |> List.map NostrService.authorIdToBytes |> Set.ofList }, NoOp
+            let followed = authors |> List.map NostrService.authorIdToBytes |> Set.ofList
+            // The feed's cards mark the pictures of the authors followed
+            { model with FollowedAuthors = followed; Feed = { model.Feed with Followed = followed } }, NoOp
 
         | ProfileUpdated (authorBytes, profile) ->
             // Forward to Feed's profile cache
@@ -938,7 +947,9 @@ module Home =
                     // What the note will say of the files uploaded for it
                     Media = model.Uploaded |> List.map Blossom.imetaTag |> Content.mediaOf
                     // The app writes no custom emoji yet
-                    Emoji = Map.empty }
+                    Emoji = Map.empty
+                    Hashtags = []
+                    Root = None }
                 let row = Feed.feedRow store model.Feed draft
                 // The authors it mentions by name: the row has only those of the feed's cache,
                 // and a mention can be chosen among the store's
@@ -1220,7 +1231,7 @@ module Home =
                                                     Popup.placementGravity PopupGravity.BottomRight
                                                     // Kept in the window from side to side
                                                     Popup.placementConstraintAdjustment PopupPositionerConstraintAdjustment.SlideX
-                                                    Popup.child (Mentions.listView mentioned picked)
+                                                    Popup.child (Mentions.listView (Feed.follows model.Feed) mentioned picked)
                                                 ]
                                             ]
                                         ])
@@ -1252,13 +1263,15 @@ module Home =
         Relays: RelayList.Relay list
         /// Why the relay list cannot change now, if it cannot: a relay's page disables its button
         RelaysBlocked: string option
+        /// Why the mute list cannot change now, if it cannot: an author's page disables Mute
+        MuteBlocked: string option
     }
 
     let private pageView (store: DomainStore) (model: Model) (account: AuthorId option) (appRelays: RelayConfig list) (lists: AccountLists) dispatch (page: Page) : IView =
         let feedDispatch = FeedMsg >> dispatch
         match page with
         | ThreadPage thread -> Thread.view store model.Feed thread feedDispatch (ThreadMsg >> dispatch)
-        | AuthorPage page -> Author.view store model.Feed model.FollowedAuthors lists.FollowBlocked page feedDispatch (AuthorMsg >> dispatch)
+        | AuthorPage page -> Author.view store model.Feed model.FollowedAuthors lists.FollowBlocked lists.MuteBlocked page feedDispatch (AuthorMsg >> dispatch)
         | RelayPage page -> RelayPage.view store model.Feed appRelays lists.Relays lists.RelaysBlocked page feedDispatch (RelayMsg >> dispatch)
         | NotesPage page -> NoteList.view store model.Feed page feedDispatch (NotesMsg >> dispatch)
         | ImagePage page -> ImageViewer.view page (ImageMsg >> dispatch)

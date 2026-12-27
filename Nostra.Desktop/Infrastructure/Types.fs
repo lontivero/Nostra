@@ -105,6 +105,11 @@ type FeedEvent = {
     Media: Map<string, Map<string, string>>
     /// The pictures of the custom emoji (NIP-30) its content writes, by shortcode (`CustomEmoji.ofTags`)
     Emoji: Map<string, string>
+    /// Its "t" tags, lowercase: the hashtags it is filed under, which a mute list can hide
+    Hashtags: string list
+    /// The note that starts its thread, for a reply or a comment (NIP-10, NIP-22): a mute list can
+    /// hide the thread
+    Root: EventId option
 }
 
 /// An application that shows what a NIP-19 code names, by its address: the code goes after its
@@ -523,3 +528,61 @@ module AccountList =
     /// Whether a version of the list is newer than the one shown: relays send outdated ones
     let isNewer (event: Event) (publishedAt: DateTime option) =
         publishedAt |> Option.forall (fun known -> event.CreatedAt > known)
+
+/// What the account's mute list (NIP-51, kind 10000) hides, its public and private items alike:
+/// notes, comments and reposts in the feed, threads, lists of notes and Search, notifications and
+/// requests for private messages. The account's own events are never hidden.
+type Mutes = {
+    /// Authors, by the bytes of their public key
+    Authors: Set<byte[]>
+    /// Hashtags, lowercase: a note filed under one ("t") is hidden
+    Hashtags: Set<string>
+    /// Words, lowercase: a note that writes one, in any case, is hidden
+    Words: string list
+    /// Threads, by the hex of the id of the note that starts them, lowercase
+    Threads: Set<string>
+}
+
+module Mutes =
+
+    let none = { Authors = Set.empty; Hashtags = Set.empty; Words = []; Threads = Set.empty }
+
+    let ofItems (items: Nostra.MuteList.Item list) =
+        items
+        |> List.fold (fun mutes item ->
+            match item with
+            | Nostra.MuteList.Author key -> { mutes with Authors = mutes.Authors.Add (Convert.FromHexString key) }
+            | Nostra.MuteList.Hashtag hashtag -> { mutes with Hashtags = mutes.Hashtags.Add hashtag }
+            | Nostra.MuteList.Word word -> { mutes with Words = mutes.Words @ [ word ] }
+            | Nostra.MuteList.Thread id -> { mutes with Threads = mutes.Threads.Add id }) none
+
+    /// What a mute list's tags hide
+    let ofTags (tags: Tag list) = ofItems (Nostra.MuteList.itemsOf tags)
+
+    let hidesAuthor (author: AuthorId) (mutes: Mutes) =
+        not mutes.Authors.IsEmpty && mutes.Authors.Contains (AuthorId.toBytes author)
+
+    /// What an author's own page shows: their notes, though they are muted, with the rest hidden
+    let except (author: AuthorId) (mutes: Mutes) =
+        if mutes.Authors.IsEmpty then mutes
+        else { mutes with Authors = mutes.Authors.Remove (AuthorId.toBytes author) }
+
+    /// Whether a text writes a muted word
+    let hidesText (text: string) (mutes: Mutes) =
+        mutes.Words |> List.exists (fun word -> text.Contains(word, StringComparison.OrdinalIgnoreCase))
+
+    let hidesThread (root: EventId) (mutes: Mutes) =
+        not mutes.Threads.IsEmpty && mutes.Threads.Contains (EventId.toHex root)
+
+    /// Whether the mute list hides an event: its author, a hashtag it is filed under, a word it
+    /// writes or its thread (a note starts its own) is muted
+    let hides (mutes: Mutes) (event: FeedEvent) =
+        hidesAuthor event.Author mutes
+        || (not mutes.Hashtags.IsEmpty && event.Hashtags |> List.exists mutes.Hashtags.Contains)
+        || hidesText event.Content mutes
+        || hidesThread (event.Root |> Option.defaultValue event.Id) mutes
+
+    /// Whether the mute list hides a notification: who did it is muted, or the note it is
+    let hidesNotification (mutes: Mutes) (notification: Notification) =
+        notification.From |> Option.exists (fun author -> hidesAuthor author mutes)
+        || Notification.note notification |> Option.exists (hides mutes)

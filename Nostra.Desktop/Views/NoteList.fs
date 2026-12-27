@@ -125,8 +125,14 @@ module NoteList =
         // The cached copy has the author's name and every relay it came from
         let cached (note: FeedEvent) = feed.EventCache |> Map.tryFind (EventId.toBytes note.Id) |> Option.defaultValue note
         let notes = shown model
+        // What the mute list hides is left out, but for an author's own page their notes
+        let feed =
+            match model.Source with
+            | ByAuthor author -> { feed with Mutes = Mutes.except author feed.Mutes }
+            | WithHashtag _ | OnRelay _ -> feed
         [ for note in notes do
-              NoteRow (Feed.feedRow store feed (cached note))
+              if not (Feed.isMuted feed note) then
+                  NoteRow (Feed.feedRow store feed (cached note))
           FooterRow (
               match model.Loading, notes, model.NoOlder with
               | true, _, _ -> Loading

@@ -392,7 +392,8 @@ module Navigation =
             )
         ]
 
-    let private accountItem (account: Account) (isCurrentAccount: bool) (showsPictures: bool) dispatch =
+    // An account to switch to. `followed`: the account shown follows it, and its picture has the badge.
+    let private accountItem (account: Account) (isCurrentAccount: bool) (followed: bool) (showsPictures: bool) dispatch =
         Button.create [
             Button.classes ["account-item"]
             Button.horizontalAlignment HorizontalAlignment.Stretch
@@ -406,8 +407,8 @@ module Navigation =
                     StackPanel.spacing 10.0
                     StackPanel.children [
                         match account.Picture with
-                        | Some url when showsPictures -> avatarImage url 32.0
-                        | _ -> avatarPlaceholder account.Name 32.0
+                        | Some url when showsPictures -> avatarImage url 32.0 |> Common.withFollowBadge followed 32.0
+                        | _ -> avatarPlaceholder account.Name 32.0 |> Common.withFollowBadge followed 32.0
                         StackPanel.create [
                             StackPanel.orientation Orientation.Vertical
                             StackPanel.verticalAlignment VerticalAlignment.Center
@@ -481,8 +482,15 @@ module Navigation =
                     StackPanel.orientation Orientation.Vertical
                     StackPanel.spacing 2.0
                     StackPanel.children [
+                        // Whom the account shown follows: those of the accounts have the badge
+                        let follows =
+                            currentAccount model
+                            |> Option.map (fun shown -> shown.Following |> List.map AuthorId.toBytes |> Set.ofList)
+                            |> Option.defaultValue Set.empty
                         for account in model.Accounts do
-                            accountItem account (isCurrentAccount account.PublicKey model) showsPictures dispatch
+                            let isCurrent = isCurrentAccount account.PublicKey model
+                            let followed = not isCurrent && follows.Contains (AuthorId.toBytes account.PublicKey)
+                            accountItem account isCurrent followed showsPictures dispatch
                         newAccountForm model dispatch
                     ]
                 ]

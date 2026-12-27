@@ -211,11 +211,12 @@ module Follows =
 
     /// The list, newest follows first, with a box to follow a key, a filter, Info and Broadcast.
     /// Its rows are those of a list's own page (`EventLists`), with Unfollow. `canPublish`: the
-    /// account has its secret key here. `profileOf` gives the profile an author is drawn with.
-    let view (model: Model) (canPublish: bool) (profileOf: AuthorId -> UserProfile option) dispatch : IView =
+    /// account has its secret key here. `profileOf` gives the profile an author is drawn with, and
+    /// `followed` whether their picture has the badge (`Feed.follows`).
+    let view (model: Model) (canPublish: bool) (profileOf: AuthorId -> UserProfile option) (followed: AuthorId -> bool) dispatch : IView =
         let editable = canPublish && isEditable model
         let follows = follows model
-        let rows = EventLists.followRows follows profileOf model.Filter editable (fun _ -> false)
+        let rows = EventLists.followRows follows profileOf model.Filter editable (fun _ -> false) followed
         DockPanel.create [
             // As the other tabs leave room for their scroll bar
             DockPanel.margin (Thickness(0.0, 0.0, EventLists.rowRoom, 0.0))

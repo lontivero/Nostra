@@ -210,6 +210,14 @@ module Search =
     let peopleShown (found: Found) =
         found.People.Values |> newestOfEach _.Says _.Date |> List.map _.Author
 
+    /// The notes shown that the account's mute list does not hide
+    let private unmutedNotes (feed: Feed.Model) (found: Found) =
+        notesShown found |> List.filter (Feed.isMuted feed >> not)
+
+    /// The people shown that the account's mute list does not hide
+    let private unmutedPeople (feed: Feed.Model) (found: Found) =
+        peopleShown found |> List.filter (fun author -> not (Mutes.hidesAuthor author feed.Mutes))
+
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
         | UpdateQuery query ->
@@ -315,24 +323,30 @@ module Search =
         String.Join(", ", relays |> List.map relayHost)
 
     /// What the line under the box says, and in which color
-    let private statusOf (model: Model) =
+    let private statusOf (feed: Feed.Model) (model: Model) =
         match model.Found with
         | Some found ->
             let asked = hostsOf found.Relays
             let notes, people = (notesShown found).Length, (peopleShown found).Length
-            let count = $"{notes} notes and {people} people"
+            let muted = notes - (unmutedNotes feed found).Length + people - (unmutedPeople feed found).Length
             // What relays sent again with a new id or key, which shows once
             let copies =
                 match found.Notes.Count - notes + found.People.Count - people with
                 | 0 -> ""
                 | 1 -> " Notes and profiles that say the same as another show once: 1 repeat left out."
                 | n -> $" Notes and profiles that say the same as another show once: {n} repeats left out."
+            let mutedText =
+                match muted with
+                | 0 -> ""
+                | 1 -> " 1 is hidden by your mute list."
+                | n -> $" {n} are hidden by your mute list."
+            let count = $"{(unmutedNotes feed found).Length} notes and {(unmutedPeople feed found).Length} people"
             if not found.Ended then
                 $"Searching {asked} for “{found.Text}”… {count} so far.", Colors.connecting
             elif found.Notes.IsEmpty && found.People.IsEmpty then
                 $"Nothing says “{found.Text}” on {asked}. A relay that does not support search (NIP-50) finds nothing.", Colors.muted
             else
-                $"Found {count} on {asked}.{copies}", Colors.muted
+                $"Found {count} on {asked}.{copies}{mutedText}", Colors.muted
         | None ->
             match model.Status with
             | Idle -> $"{accepted} A profile opens its page, and a note its thread.", Colors.muted
@@ -340,8 +354,8 @@ module Search =
             | NotFound reason -> reason, Colors.error
             | Opened what -> $"Opened {what}.", Colors.muted
 
-    let private statusView (model: Model) dispatch : IView =
-        let text, color = statusOf model
+    let private statusView (feed: Feed.Model) (model: Model) dispatch : IView =
+        let text, color = statusOf feed model
         DockPanel.create [
             DockPanel.dock Dock.Top
             DockPanel.margin Spacing.small
@@ -374,27 +388,27 @@ module Search =
             Button.onClick (fun _ -> dispatch (ShowTab tab))
         ]
 
-    let private tabsView (model: Model) (found: Found) dispatch : IView =
+    let private tabsView (feed: Feed.Model) (model: Model) (found: Found) dispatch : IView =
         StackPanel.create [
             StackPanel.dock Dock.Top
             StackPanel.orientation Orientation.Horizontal
             StackPanel.margin (Thickness(4.0, 6.0, 0.0, 10.0))
             StackPanel.children [
-                tabButton model.Tab NotesTab $"Notes ({(notesShown found).Length})" dispatch
-                tabButton model.Tab PeopleTab $"People ({(peopleShown found).Length})" dispatch
+                tabButton model.Tab NotesTab $"Notes ({(unmutedNotes feed found).Length})" dispatch
+                tabButton model.Tab PeopleTab $"People ({(unmutedPeople feed found).Length})" dispatch
             ]
         ]
 
     // The notes found, drawn with the feed's cards: the cached copy has every relay it came from
     let private notesView (store: DomainStore) (feed: Feed.Model) (found: Found) feedDispatch : IView =
         let cached (note: FeedEvent) = feed.EventCache |> Map.tryFind (EventId.toBytes note.Id) |> Option.defaultValue note
-        let rows = notesShown found |> List.map (cached >> Feed.feedRow store feed)
+        let rows = unmutedNotes feed found |> List.map (cached >> Feed.feedRow store feed)
         VirtualList.create (fun (row: Feed.FeedRow) -> row.Key) Feed.sameRow (Feed.feedRowView feedDispatch) rows :> IView
 
     // The people found, drawn as the rows of a follow list, the newest first: the rows reverse it
     let private peopleView (store: DomainStore) (feed: Feed.Model) (found: Found) (followed: AuthorId -> bool) dispatch : IView =
-        let follows = peopleShown found |> List.rev |> List.map (fun author -> ({ Author = author; Relay = None; Petname = None } : FollowList.Follow))
-        EventLists.followRows follows (Feed.profileOf store feed) "" false followed
+        let follows = unmutedPeople feed found |> List.rev |> List.map (fun author -> ({ Author = author; Relay = None; Petname = None } : FollowList.Follow))
+        EventLists.followRows follows (Feed.profileOf store feed) "" false followed (Feed.follows feed)
         |> EventLists.followRowsView (OpenPerson >> dispatch) ignore
         :> IView
 
@@ -406,10 +420,10 @@ module Search =
             DockPanel.children [
                 headerWithBack "Search" onBack
                 searchInputView model isConnected dispatch
-                statusView model dispatch
+                statusView feed model dispatch
                 match model.Found with
                 | Some found ->
-                    tabsView model found dispatch
+                    tabsView feed model found dispatch
                     ScrollViewer.create [
                         ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Auto
                         ScrollViewer.content (

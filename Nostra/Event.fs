@@ -48,7 +48,13 @@ type Kind =
     | ZapReceipt = 9_735
     | Highlight = 9_802
     | ReplaceableStart = 10_000
+    /// What a user does not want to see (NIP-51): authors ("p"), hashtags ("t"), words ("word")
+    /// and threads ("e"), public in its tags or private in its content (`PrivateItems`)
+    | MuteList = 10_000
     | RelayList = 10_002
+    /// The notes ("e") and articles ("a") a user saved (NIP-51), public in its tags or private
+    /// in its content (`PrivateItems`)
+    | Bookmarks = 10_003
     /// The relays a user searches on (NIP-51, with NIP-50 search): "relay" tags
     | SearchRelays = 10_007
     /// The relays a user receives private messages on (NIP-17): "relay" tags. Gift wraps for

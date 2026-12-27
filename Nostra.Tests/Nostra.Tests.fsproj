@@ -21,6 +21,7 @@
         <Compile Include="ProofOfWorkTests.fs" />
         <Compile Include="FollowListTests.fs" />
         <Compile Include="RelayListTests.fs" />
+        <Compile Include="ListTests.fs" />
         <Compile Include="RelayInformationTests.fs" />
         <Compile Include="BlossomTests.fs" />
         <Compile Include="NdkTests.fs" />

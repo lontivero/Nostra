@@ -115,7 +115,7 @@ module ListPage =
                 Border.create (Common.opensOnClick (AuthorId.toHex event.Author) openAuthor @ [
                     Border.dock Dock.Left
                     Border.margin (Thickness(0.0, 0.0, 10.0, 0.0))
-                    Border.child (EventLists.avatar 40.0 event.Author profile)
+                    Border.child (EventLists.avatar (Feed.follows feed event.Author) 40.0 event.Author profile)
                 ])
                 TextBlock.create (Attrs.tinyText @ [
                     TextBlock.dock Dock.Right
@@ -152,7 +152,7 @@ module ListPage =
         let list = followsOf model.Event
         let followedByYou author = not isYours && followed.Contains (NostrService.authorIdToBytes author)
         let common = list |> List.filter (_.Author >> followedByYou) |> List.length
-        let rows = EventLists.followRows list (Feed.profileOf store feed) model.Filter false followedByYou
+        let rows = EventLists.followRows list (Feed.profileOf store feed) model.Filter false followedByYou (Feed.follows feed)
         [ note (
               match list with
               | [] when isYours -> "You follow no one."

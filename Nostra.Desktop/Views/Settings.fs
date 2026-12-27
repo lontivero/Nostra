@@ -16,6 +16,7 @@ module Settings =
         | AccountTab
         | RelaysTab
         | FollowsTab
+        | MutesTab
         | MediaTab
         | ContentTab
         | AppearanceTab
@@ -34,6 +35,8 @@ module Settings =
         MediaServers: MediaServers.Model
         // The accounts the account follows, published as its kind 3 event
         Follows: Follows.Model
+        // What the account does not want to see, published as its kind 10000 event, partly private
+        Mutes: MuteEditor.Model
         // The account's profile, published as its kind 0 event, edited on the Account tab
         ProfileEditor: ProfileEditor.Model
         // The nsec being typed. It is cleared as soon as it is submitted.
@@ -63,6 +66,7 @@ module Settings =
         | SearchRelaysMsg of RelayTagList.Msg
         | MediaServersMsg of MediaServers.Msg
         | FollowsMsg of Follows.Msg
+        | MutesMsg of MuteEditor.Msg
         | ProfileEditorMsg of ProfileEditor.Msg
         | UpdateSecretKeyInput of string
         | SubmitSecretKey
@@ -97,6 +101,8 @@ module Settings =
         | FollowListChanged of Tag list * content: string * publishedAt: System.DateTime
         // App sends the account's follow list again, as published
         | BroadcastFollowList
+        // The account's mute list changed: App encrypts its private items and publishes it
+        | MuteListChanged of PrivateList.Change
         // The account's relay list changed: App publishes it
         | RelayListChanged of Tag list * content: string * publishedAt: System.DateTime
         // App sends the account's relay list again, as published
@@ -130,6 +136,7 @@ module Settings =
         SearchRelays = RelayTagList.init ()
         MediaServers = MediaServers.init ()
         Follows = Follows.init ()
+        Mutes = MuteEditor.init ()
         ProfileEditor = ProfileEditor.init ()
         SecretKeyInput = ""
         KeyRefusal = None
@@ -141,7 +148,7 @@ module Settings =
     }
 
     /// The tab for another account: what was typed or refused for the previous one is dropped, and
-    /// so are its lists of relays (its own, for messages and for search), media servers and follows, its profile, its proof of work and its page, which App sets when it shows the account
+    /// so are its lists of relays (its own, for messages and for search), media servers, follows and mutes, its profile, its proof of work and its page, which App sets when it shows the account
     let forAnotherAccount (model: Model) =
         { model with
             SecretKeyInput = ""
@@ -149,6 +156,7 @@ module Settings =
             ShowSecretKey = false
             MediaServers = MediaServers.init ()
             Follows = Follows.init ()
+            Mutes = MuteEditor.init ()
             ProfileEditor = ProfileEditor.init ()
             AccountRelays = AccountRelays.init ()
             MessageRelays = RelayTagList.init ()
@@ -264,6 +272,16 @@ module Settings =
                 | Follows.InspectList -> InspectList Kind.Contacts
             { model with Follows = follows }, externalMsg
 
+        | MutesMsg subMsg ->
+            let mutes, extMsg = MuteEditor.update subMsg model.Mutes
+            let externalMsg =
+                match extMsg with
+                | MuteEditor.NoOp -> NoOp
+                | MuteEditor.ListChanged change -> MuteListChanged change
+                | MuteEditor.OpenAuthor author -> OpenAuthor author
+                | MuteEditor.InspectList -> InspectList Kind.MuteList
+            { model with Mutes = mutes }, externalMsg
+
         | ProfileEditorMsg subMsg ->
             let editor, extMsg = ProfileEditor.update subMsg model.ProfileEditor
             let externalMsg =
@@ -286,7 +304,7 @@ module Settings =
                     match extMsg with
                     | Author.ShowNotesOf author -> Open (Feed.ViewNotes (ByAuthor author))
                     // The account's own page has no Back, Follow, Feed or Message
-                    | Author.NoOp | Author.Close | Author.FollowChanged _ | Author.ShowFeedOf _ | Author.MessageTo _ -> NoOp
+                    | Author.NoOp | Author.Close | Author.FollowChanged _ | Author.MuteChanged _ | Author.ShowFeedOf _ | Author.MessageTo _ -> NoOp
                 { model with Profile = Some profile }, externalMsg
             | None -> model, NoOp
 
@@ -396,7 +414,7 @@ module Settings =
                         // Room for the scroll bar
                         Border.margin (Thickness(0.0, 0.0, 16.0, 12.0))
                         Border.child (
-                            Author.content store feed followed None (Some own) [ secretKeyCard model account accountsFile dispatch ] profile
+                            Author.content store feed followed None None (Some own) [ secretKeyCard model account accountsFile dispatch ] profile
                                 (ProfileFeedMsg >> dispatch) (ProfileMsg >> dispatch))
                     ])
             ]
@@ -554,6 +572,7 @@ module Settings =
                         tabButton model.CurrentTab AccountTab "Account" dispatch
                         tabButton model.CurrentTab RelaysTab "Relays" dispatch
                         tabButton model.CurrentTab FollowsTab "Follows" dispatch
+                        tabButton model.CurrentTab MutesTab "Muted" dispatch
                         tabButton model.CurrentTab MediaTab "Media" dispatch
                         tabButton model.CurrentTab ContentTab "Content" dispatch
                         tabButton model.CurrentTab AppearanceTab "Appearance" dispatch
@@ -592,8 +611,13 @@ module Settings =
 
                         | FollowsTab ->
                             match account with
-                            | Some account -> Follows.view model.Follows account.SecretKey.IsSome profileOf (FollowsMsg >> dispatch)
+                            | Some account -> Follows.view model.Follows account.SecretKey.IsSome profileOf (Feed.follows feed) (FollowsMsg >> dispatch)
                             | None -> noAccount "Following" "Add an account to see whom it follows here: its follow list (NIP-02)."
+
+                        | MutesTab ->
+                            match account with
+                            | Some account -> MuteEditor.view model.Mutes account.SecretKey.IsSome profileOf (Feed.follows feed) (MutesMsg >> dispatch)
+                            | None -> noAccount "Muted" "Add an account to see what it muted here: its mute list (NIP-51)."
 
                         | MediaTab ->
                             let canPublish = account |> Option.exists _.SecretKey.IsSome

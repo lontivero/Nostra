@@ -77,6 +77,8 @@ module Thread =
             (NoteInteractions.ofNote note feed.Interactions).Replies
             |> Set.toList
             |> List.choose (fun key -> feed.EventCache |> Map.tryFind key)
+            // A muted reply is hidden, and the replies under it with it
+            |> List.filter (Feed.isMuted feed >> not)
             |> List.sortBy _.CreatedAt
             |> List.collect (fun reply -> (depth, reply) :: replyTree feed (depth + 1) reply.Id)
 
@@ -97,7 +99,8 @@ module Thread =
         Zaps: int
         Sats: int64
         // The largest zaps, with who sent them
-        TopZaps: (Zap * UserProfile option) list
+        // Each with who paid, and whether the account follows them (their picture has the badge)
+        TopZaps: (Zap * UserProfile option * bool) list
         Reactions: ReactionGroup list
         ReactionCount: int
         Relays: int
@@ -109,10 +112,11 @@ module Thread =
         | Parent of (FeedEvent * string) option
         | Top of Focus
         | Reply of depth: int * Feed.FeedRow
-        // Each with what its menu opens it with ("Open with")
-        | ZapRow of Zap * UserProfile option * apps: ExternalApp list
-        | RepostRow of NoteRepost * UserProfile option * apps: ExternalApp list
-        | ReactionRow of Reaction * UserProfile option * pictures: PictureChoice * apps: ExternalApp list
+        // Each with whether the account follows who did it (their picture has the badge), and
+        // what its menu opens it with ("Open with")
+        | ZapRow of Zap * UserProfile option * followed: bool * apps: ExternalApp list
+        | RepostRow of NoteRepost * UserProfile option * followed: bool * apps: ExternalApp list
+        | ReactionRow of Reaction * UserProfile option * followed: bool * pictures: PictureChoice * apps: ExternalApp list
         // A relay it came from, with its information document (NIP-11)
         | RelayRow of string * RelayDocument option
         | Notice of string
@@ -123,9 +127,9 @@ module Thread =
         | Parent _ -> "parent"
         | Top _ -> "top"
         | Reply (_, card) -> $"reply-{card.Key}"
-        | ZapRow (zap, _, _) -> $"zap-{hex zap.Id}"
-        | RepostRow (repost, _, _) -> $"repost-{hex repost.Id}"
-        | ReactionRow (reaction, _, _, _) -> $"reaction-{hex reaction.Id}"
+        | ZapRow (zap, _, _, _) -> $"zap-{hex zap.Id}"
+        | RepostRow (repost, _, _, _) -> $"repost-{hex repost.Id}"
+        | ReactionRow (reaction, _, _, _, _) -> $"reaction-{hex reaction.Id}"
         | RelayRow (relay, _) -> $"relay-{relay}"
         | Notice _ -> "notice"
 
@@ -133,7 +137,8 @@ module Thread =
         Feed.sameRow a.Card b.Card
         && { a with Card = b.Card; TopZaps = [] } = { b with TopZaps = [] }
         && a.TopZaps.Length = b.TopZaps.Length
-        && List.forall2 (fun (zapA, senderA) (zapB, senderB) -> zapA = zapB && Feed.sameOption Feed.sameProfile senderA senderB) a.TopZaps b.TopZaps
+        && List.forall2 (fun (zapA, senderA, followedA) (zapB, senderB, followedB) ->
+            zapA = zapB && followedA = followedB && Feed.sameOption Feed.sameProfile senderA senderB) a.TopZaps b.TopZaps
 
     let private sameRow (a: Row) (b: Row) =
         let sameWho (x, profileX) (y, profileY) = x = y && Feed.sameOption Feed.sameProfile profileX profileY
@@ -141,9 +146,10 @@ module Thread =
         | Parent x, Parent y -> Feed.sameOption (fun (noteX, nameX) (noteY, nameY) -> Feed.sameEvent noteX noteY && nameX = nameY) x y
         | Top x, Top y -> sameFocus x y
         | Reply (depthX, x), Reply (depthY, y) -> depthX = depthY && Feed.sameRow x y
-        | ZapRow (x, px, appsX), ZapRow (y, py, appsY) -> sameWho (x, px) (y, py) && appsX = appsY
-        | RepostRow (x, px, appsX), RepostRow (y, py, appsY) -> sameWho (x, px) (y, py) && appsX = appsY
-        | ReactionRow (x, px, picturesX, appsX), ReactionRow (y, py, picturesY, appsY) -> sameWho (x, px) (y, py) && picturesX = picturesY && appsX = appsY
+        | ZapRow (x, px, fx, appsX), ZapRow (y, py, fy, appsY) -> sameWho (x, px) (y, py) && fx = fy && appsX = appsY
+        | RepostRow (x, px, fx, appsX), RepostRow (y, py, fy, appsY) -> sameWho (x, px) (y, py) && fx = fy && appsX = appsY
+        | ReactionRow (x, px, fx, picturesX, appsX), ReactionRow (y, py, fy, picturesY, appsY) ->
+            sameWho (x, px) (y, py) && fx = fy && picturesX = picturesY && appsX = appsY
         | RelayRow (x, documentX), RelayRow (y, documentY) -> x = y && documentX = documentY
         | Notice x, Notice y -> x = y
         | _ -> false
@@ -157,6 +163,8 @@ module Thread =
         // The cached copy has the author's name and every relay it came from
         let note = feed.EventCache |> Map.tryFind (EventId.toBytes model.Note.Id) |> Option.defaultValue model.Note
         let profileOf = Feed.profileOf store feed
+        // Whether the account follows them: their picture has the badge
+        let followed (author: AuthorId option) = author |> Option.exists (Feed.follows feed)
         let interactions = NoteInteractions.ofNote note.Id feed.Interactions
         let replies = replyTree feed 0 note.Id
         let zaps = interactions.Zaps |> Map.values |> Seq.sortByDescending _.Sats |> List.ofSeq
@@ -173,7 +181,7 @@ module Thread =
               Reposts = reposts.Length
               Zaps = zaps.Length
               Sats = NoteInteractions.totalSats interactions
-              TopZaps = zaps |> List.truncate 3 |> List.map (fun zap -> zap, zap.Sender |> Option.bind profileOf)
+              TopZaps = zaps |> List.truncate 3 |> List.map (fun zap -> zap, zap.Sender |> Option.bind profileOf, followed zap.Sender)
               Reactions =
                 reactions
                 |> List.groupBy (fun reaction -> NoteInteractions.emoji reaction, reaction.EmojiPicture)
@@ -188,11 +196,12 @@ module Thread =
             | RepliesTab ->
                 replies |> List.map (fun (depth, reply) -> Reply (depth, Feed.feedRow store feed reply))
             | ZapsTab ->
-                zaps |> List.map (fun zap -> ZapRow (zap, zap.Sender |> Option.bind profileOf, feed.Applications))
+                zaps |> List.map (fun zap -> ZapRow (zap, zap.Sender |> Option.bind profileOf, followed zap.Sender, feed.Applications))
             | RepostsTab ->
-                reposts |> List.map (fun repost -> RepostRow (repost, profileOf repost.Author, feed.Applications))
+                reposts |> List.map (fun repost -> RepostRow (repost, profileOf repost.Author, followed (Some repost.Author), feed.Applications))
             | ReactionsTab ->
-                reactions |> List.map (fun reaction -> ReactionRow (reaction, profileOf reaction.Author, feed.Pictures.NotePictures, feed.Applications))
+                reactions |> List.map (fun reaction ->
+                    ReactionRow (reaction, profileOf reaction.Author, followed (Some reaction.Author), feed.Pictures.NotePictures, feed.Applications))
             | RelaysTab ->
                 relays |> List.map (fun relay -> RelayRow (relay, DomainStore.relayDocument relay store))
         let empty =
@@ -212,8 +221,9 @@ module Thread =
     let private whoName (author: AuthorId option) (profile: UserProfile option) =
         author |> Option.map (nameOf profile) |> Option.defaultValue "Anonymous"
 
-    /// A picture, which opens its author's page when clicked
-    let private avatar feedDispatch (size: float) (author: AuthorId option) (profile: UserProfile option) =
+    /// A picture, which opens its author's page when clicked, with the badge when the account follows
+    /// them (`followed`)
+    let private avatar feedDispatch (followed: bool) (size: float) (author: AuthorId option) (profile: UserProfile option) =
         let hasPicture = profile |> Option.exists (fun p -> p.PictureData.IsSome || p.Picture.IsSome)
         let opensPage =
             match author with
@@ -250,6 +260,7 @@ module Thread =
                     ]
             )
         ])
+        |> Common.withFollowBadge followed size
 
     let private sats (amount: int64) = amount.ToString("N0")
 
@@ -298,7 +309,7 @@ module Thread =
                 if not focus.TopZaps.IsEmpty then
                     WrapPanel.create [
                         WrapPanel.children [
-                            for zap, sender in focus.TopZaps do
+                            for zap, sender, senderFollowed in focus.TopZaps do
                                 let who = whoName zap.Sender sender
                                 let tip = if String.IsNullOrWhiteSpace zap.Comment then who else $"{who}: {zap.Comment}"
                                 Border.create [
@@ -313,69 +324,81 @@ module Thread =
                                                         TextBlock.verticalAlignment VerticalAlignment.Center
                                                         TextBlock.text $"⚡ {sats zap.Sats}"
                                                     ]
-                                                    avatar feedDispatch 18.0 zap.Sender sender
+                                                    avatar feedDispatch senderFollowed 18.0 zap.Sender sender
                                                 ]
                                             ]) (Some tip)
                                     )
                                 ]
                         ]
                     ]
-                WrapPanel.create [
-                    WrapPanel.children [
-                        let canAct = Feed.acceptsActions note
-                        if canAct then countButton $"↩ {focus.Replies}" (Feed.ReplyRequested note) feedDispatch
-                        else mutedText $"↩ {focus.Replies}"
-                        if canAct then countButton $"⇄ {focus.Reposts}" (Feed.RepostRequested note) feedDispatch
-                        else mutedText $"⇄ {focus.Reposts}"
-                        if canAct then Feed.reactButton note yours focus.Card.CanReact pictures feedDispatch
-                        TextBlock.create (Attrs.caption @ [
-                            TextBlock.verticalAlignment VerticalAlignment.Center
-                            TextBlock.margin (Thickness(8.0, 0.0))
-                            TextBlock.text $"⚡ {sats focus.Sats}"
-                        ])
-                        if not focus.Reactions.IsEmpty then
+                // The bookmark on the right, as under the feed's notes. The page is made again for
+                // each note, so whether it is there never changes.
+                DockPanel.create [
+                    DockPanel.children [
+                        if Feed.acceptsActions note then
                             Border.create [
-                                Border.width 1.0
-                                Border.height 18.0
-                                Border.margin (Thickness(6.0, 0.0, 10.0, 0.0))
-                                Border.verticalAlignment VerticalAlignment.Center
-                                Border.background Colors.borderColor
+                                Border.dock Dock.Right
+                                Border.verticalAlignment VerticalAlignment.Top
+                                Border.child (Feed.bookmarkButton focus.Card note feedDispatch)
                             ]
-                        for group in focus.Reactions do
-                            let isYours = yourEmoji = Some group.Emoji && yourPicture = group.Picture
-                            let names = String.Join("\n", group.Names)
-                            let tip =
-                                if not canReact then names
-                                elif isYours then $"{names}\n\nClick to take your reaction back."
-                                else $"{names}\n\nClick to react with {group.Emoji}."
-                            // The emoji font draws emojis wider than they measure: the count goes
-                            // in its own text, and groups are spaced well apart, so a count stays
-                            // with its emoji
-                            chip (
-                                StackPanel.create [
-                                    StackPanel.orientation Orientation.Horizontal
-                                    StackPanel.spacing 6.0
-                                    StackPanel.children [
-                                        Common.reactionGlyph pictures 14.0 group.Emoji group.Picture
-                                        if group.Names.Length > 1 then
-                                            TextBlock.create [
-                                                TextBlock.verticalAlignment VerticalAlignment.Center
-                                                TextBlock.text (string group.Names.Length)
-                                            ]
+                        WrapPanel.create [
+                            WrapPanel.children [
+                                let canAct = Feed.acceptsActions note
+                                if canAct then countButton $"↩ {focus.Replies}" (Feed.ReplyRequested note) feedDispatch
+                                else mutedText $"↩ {focus.Replies}"
+                                if canAct then countButton $"⇄ {focus.Reposts}" (Feed.RepostRequested note) feedDispatch
+                                else mutedText $"⇄ {focus.Reposts}"
+                                if canAct then Feed.reactButton note yours focus.Card.CanReact pictures feedDispatch
+                                TextBlock.create (Attrs.caption @ [
+                                    TextBlock.verticalAlignment VerticalAlignment.Center
+                                    TextBlock.margin (Thickness(8.0, 0.0))
+                                    TextBlock.text $"⚡ {sats focus.Sats}"
+                                ])
+                                if not focus.Reactions.IsEmpty then
+                                    Border.create [
+                                        Border.width 1.0
+                                        Border.height 18.0
+                                        Border.margin (Thickness(6.0, 0.0, 10.0, 0.0))
+                                        Border.verticalAlignment VerticalAlignment.Center
+                                        Border.background Colors.borderColor
                                     ]
-                                ]) (Some tip)
-                            |> fun reactionChip ->
-                                Border.create ([
-                                    Border.margin (Thickness(0.0, 0.0, 6.0, 0.0))
-                                    // The account's own reaction is ringed
-                                    Border.cornerRadius (CornerRadius 14.0)
-                                    Border.borderThickness 1.5
-                                    Border.borderBrush (if isYours then Colors.primaryButton else Brushes.Transparent :> IBrush)
-                                    Border.child reactionChip ]
-                                    @ (if canReact then
-                                        Common.opensOnClick $"{EventId.toHex note.Id}:{group.Emoji}:{group.Picture}" (fun () ->
-                                            feedDispatch (Feed.ReactRequested (note, NoteInteractions.contentOf group.Emoji, group.Picture)))
-                                       else []))
+                                for group in focus.Reactions do
+                                    let isYours = yourEmoji = Some group.Emoji && yourPicture = group.Picture
+                                    let names = String.Join("\n", group.Names)
+                                    let tip =
+                                        if not canReact then names
+                                        elif isYours then $"{names}\n\nClick to take your reaction back."
+                                        else $"{names}\n\nClick to react with {group.Emoji}."
+                                    // The emoji font draws emojis wider than they measure: the count goes
+                                    // in its own text, and groups are spaced well apart, so a count stays
+                                    // with its emoji
+                                    chip (
+                                        StackPanel.create [
+                                            StackPanel.orientation Orientation.Horizontal
+                                            StackPanel.spacing 6.0
+                                            StackPanel.children [
+                                                Common.reactionGlyph pictures 14.0 group.Emoji group.Picture
+                                                if group.Names.Length > 1 then
+                                                    TextBlock.create [
+                                                        TextBlock.verticalAlignment VerticalAlignment.Center
+                                                        TextBlock.text (string group.Names.Length)
+                                                    ]
+                                            ]
+                                        ]) (Some tip)
+                                    |> fun reactionChip ->
+                                        Border.create ([
+                                            Border.margin (Thickness(0.0, 0.0, 6.0, 0.0))
+                                            // The account's own reaction is ringed
+                                            Border.cornerRadius (CornerRadius 14.0)
+                                            Border.borderThickness 1.5
+                                            Border.borderBrush (if isYours then Colors.primaryButton else Brushes.Transparent :> IBrush)
+                                            Border.child reactionChip ]
+                                            @ (if canReact then
+                                                Common.opensOnClick $"{EventId.toHex note.Id}:{group.Emoji}:{group.Picture}" (fun () ->
+                                                    feedDispatch (Feed.ReactRequested (note, NoteInteractions.contentOf group.Emoji, group.Picture)))
+                                               else []))
+                            ]
+                        ]
                     ]
                 ]
             ]
@@ -407,7 +430,7 @@ module Thread =
 
     // A person in a list: their picture and name, then what they did, and the Info of its event.
     // `code` names the event for the applications of its menu ("Open with").
-    let private personRow feedDispatch (apps: ExternalApp list) (code: string) (event: EventId) (author: AuthorId option) (profile: UserProfile option) (what: IView list) (date: DateTime) =
+    let private personRow feedDispatch (apps: ExternalApp list) (code: string) (event: EventId) (author: AuthorId option) (profile: UserProfile option) (followed: bool) (what: IView list) (date: DateTime) =
         Border.create (Attrs.feedEvent @ [
             Border.margin (Thickness(0.0, 3.0))
             Border.contextMenu (Feed.openWithMenu apps code)
@@ -430,7 +453,7 @@ module Thread =
                             StackPanel.orientation Orientation.Horizontal
                             StackPanel.spacing 10.0
                             StackPanel.children [
-                                avatar feedDispatch 28.0 author profile
+                                avatar feedDispatch followed 28.0 author profile
                                 TextBlock.create [
                                     TextBlock.verticalAlignment VerticalAlignment.Center
                                     TextBlock.fontWeight FontWeight.SemiBold
@@ -490,10 +513,10 @@ module Thread =
                 Border.padding (Thickness(8.0, 0.0, 0.0, 0.0))
                 Border.child (Feed.noteCard feedDispatch card 0 card.Author None card.Event)
             ]
-        | ZapRow (zap, sender, apps) ->
+        | ZapRow (zap, sender, followed, apps) ->
             // A zap receipt is signed by the recipient's wallet service, not by who paid
             let code = NostrService.codeFor zap.Id Kind.ZapReceipt None (fun () -> "") []
-            personRow feedDispatch apps code zap.Id zap.Sender sender [
+            personRow feedDispatch apps code zap.Id zap.Sender sender followed [
                 TextBlock.create [
                     TextBlock.verticalAlignment VerticalAlignment.Center
                     TextBlock.text $"⚡ {sats zap.Sats}"
@@ -505,12 +528,12 @@ module Thread =
                         TextBlock.text zap.Comment
                     ])
             ] zap.CreatedAt
-        | RepostRow (repost, profile, apps) ->
+        | RepostRow (repost, profile, followed, apps) ->
             let code = NostrService.codeFor repost.Id Kind.Repost (Some repost.Author) (fun () -> "") []
-            personRow feedDispatch apps code repost.Id (Some repost.Author) profile [ mutedText "reposted" ] repost.CreatedAt
-        | ReactionRow (reaction, profile, pictures, apps) ->
+            personRow feedDispatch apps code repost.Id (Some repost.Author) profile followed [ mutedText "reposted" ] repost.CreatedAt
+        | ReactionRow (reaction, profile, followed, pictures, apps) ->
             let code = NostrService.codeFor reaction.Id Kind.Reaction (Some reaction.Author) (fun () -> "") []
-            personRow feedDispatch apps code reaction.Id (Some reaction.Author) profile [
+            personRow feedDispatch apps code reaction.Id (Some reaction.Author) profile followed [
                 Common.reactionGlyph pictures 14.0 (NoteInteractions.emoji reaction) reaction.EmojiPicture
             ] reaction.CreatedAt
         | RelayRow (relay, document) ->
