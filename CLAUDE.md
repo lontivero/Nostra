@@ -1225,6 +1225,68 @@ to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App 
   `caption` and `tinyText` have a foreground) gets the last when it is created, but a later render's
   patch kept the first: a red error turned grey. Give such a line its font size, not the style.
 
+## Packages and releases (`Nostra.Desktop/Packaging/`, `.github/workflows/`)
+
+- Each part of the repository is released by tags of its own, at the version the tag names, so
+  the parts' versions and releases are independent:
+  - `lib-v1.2.3`: the libraries' NuGet packages, Nostra and Nostra.CSharp (`nuget-publish.yml`).
+    The tags `v0.0.1` to `v0.0.7` were theirs.
+  - `desktop-v1.2.3`: the desktop app (`release-desktop.yml`).
+  - A new part that gets releases (the relay, Ndk's package) needs a prefix of its own, and its
+    workflow must refuse the others' tags.
+- A tag `desktop-v1.2.3` (or `desktop-v1.2.3-rc.1`, a pre-release) pushed on a commit of master
+  releases the desktop app. `release-desktop.yml` does it:
+  - It checks that the tag is the app's, that it is on master and that its version is well formed
+    (`check_version`).
+  - Each system's job makes its packages.
+  - The last job makes the GitHub release, "Nostra Desktop 1.2.3": the packages, `SHA256SUMS`,
+    `Packaging/release-notes.md` (how to install) and the notes GitHub generates.
+  - The generated notes start at the app's previous release, or for a release, at the release
+    before (`--notes-start-tag`): GitHub would start at the repository's latest release, which
+    may be another part's. A release is the repository's "Latest" (`/releases/latest`); a
+    pre-release is not.
+  - A PR that changes the packaging, the icons or the workflow makes the packages without a
+    release (version `0.0.0-ci.N`), as a manual run does.
+- The scripts make the packages into `dist/` (or `DIST`), from a self-contained `dotnet publish`
+  (`common.sh`'s `publish`, with the tag's version as `Version`):
+  - `package-linux.sh <version> [rid]`: a .deb and an AppImage.
+  - `package-windows.sh <version> [rid]`: one .exe.
+  - `package-macos.sh <version> <rid>`: a .dmg for osx-arm64 or osx-x64.
+- The scripts run on Linux too. The Windows exe cross-builds with its icon. The macOS script stops
+  at the .app: hdiutil and codesign are macOS's. On NixOS:
+  - `dpkg-deb` comes from `nix build --inputs-from . nixpkgs#dpkg`.
+  - The appimagetool the script downloads runs as it is.
+  - The AppImage runs with `appimage-run`. Set `XDG_DATA_HOME` to a temp folder to keep the
+    user's accounts out of it.
+- Linux:
+  - The app is in `/usr/lib/nostra`, and `/usr/bin/nostra` is a symlink to it. The .NET host
+    finds the app's files through the symlink.
+  - The packages install `nostra.desktop` and the hicolor icons.
+  - The .deb depends on the libraries that the .NET runtime and Avalonia's X11 backend load. It
+    lists ICU and OpenSSL under each name the distributions give them. It recommends libvlc5 and
+    vlc-plugin-base: libvlc is the system's.
+  - The AppImage's `AppRun` starts the app. appimagetool is downloaded (`APPIMAGETOOL` names
+    another) and runs without FUSE.
+- Windows:
+  - The exe is one compressed file (`PublishSingleFile`, `IncludeAllContentForSelfExtract`).
+    libvlc's plugins must be files of their own, so the first start unpacks everything into
+    `%TEMP%\.net`.
+  - The fsproj keeps only the target architecture's libvlc: the package adds all three.
+  - Publishing leaves out the native `.pdb`s (`LeaveOutNativeSymbols`), the satellite resources
+    and the XML docs.
+- macOS:
+  - `Nostra.app` holds the publish in `Contents/MacOS`, an `Info.plist` with the version without
+    its suffix, and `nostra.icns`.
+  - It is signed ad hoc (`codesign --deep -s -`) and not notarized: the first start must be
+    allowed in Privacy & Security.
+- The icon:
+  - The source is `Nostra.Desktop/Assets/nostra.svg`: an N of four relays on the app's purple.
+  - `make-icons.sh` makes the PNGs (`Assets/icons`), `nostra.ico` (the fsproj's
+    `ApplicationIcon`) and `nostra.icns` from it. They are committed.
+  - The window's icon is the 256 PNG, an embedded resource (`nostra.png`, set in `MainWindow`).
+  - The X11 WM class is `nostra` (`X11PlatformOptions.WmClass`), so docks match the window to
+    `nostra.desktop`.
+
 ## Other docs
 
 - `relay-subscription-system.md`: a spec of a subscription and outbox model (NIP-01/02/10/18/65),

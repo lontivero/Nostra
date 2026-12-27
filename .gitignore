@@ -1,3 +1,5 @@
 bin/
 obj/
 .idea/
+# Packages made by Nostra.Desktop/Packaging/package-*.sh
+dist/

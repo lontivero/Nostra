@@ -1,0 +1,162 @@
+# Releases Nostra.Desktop when a tag desktop-v1.2.3 (desktop-v1.2.3-rc.1 for a pre-release) is
+# pushed on a commit of master: each system's job makes its packages with Nostra.Desktop/
+# Packaging/package-*.sh (Linux: .deb and AppImage; Windows: one .exe; macOS: a .dmg for Apple
+# Silicon and one for Intel), and the last job makes the GitHub release that holds them.
+# Each part of the repository has tags of its own, and versions of its own: lib-v1.2.3 publishes
+# the libraries to NuGet (nuget-publish.yml).
+# A pull request that changes the packaging makes the packages too, as a manual run does: they
+# are kept as the run's artifacts, and no release is made.
+name: Release Nostra.Desktop
+
+on:
+  push:
+    tags: [ 'desktop-v*.*.*' ]
+  pull_request:
+    paths:
+      - '.github/workflows/release-desktop.yml'
+      - 'Nostra.Desktop/Packaging/**'
+      - 'Nostra.Desktop/Assets/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      previous: ${{ steps.version.outputs.previous }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # master's history, to check that the tag is on it, and the tags
+          fetch-depth: 0
+      - id: version
+        run: |
+          source Nostra.Desktop/Packaging/common.sh
+          prefix=desktop-v
+          previous=
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            if [[ "$GITHUB_REF_NAME" != "$prefix"* ]]; then
+              echo "::error::$GITHUB_REF_NAME is not a tag of the desktop app's (${prefix}1.2.3)"
+              exit 1
+            fi
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
+              echo "::error::$GITHUB_REF_NAME is not on master: only a commit of master is released"
+              exit 1
+            fi
+            version="${GITHUB_REF_NAME#"$prefix"}"
+          else
+            version="0.0.0-ci.$GITHUB_RUN_NUMBER"
+          fi
+          check_version "$version"
+          if [[ "$version" == *-* ]]; then prerelease=true; else prerelease=false; fi
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            # The desktop release the notes start from: the one before, or for a release, the
+            # release before (its notes take in its pre-releases'). GitHub would start from the
+            # repository's latest release, which may be another part's.
+            tags="$(git -c versionsort.suffix=- tag --list "$prefix*" --sort=v:refname)"
+            if [[ "$prerelease" == false ]]; then
+              tags="$(grep -v -- "^${prefix}[0-9.]*-" <<< "$tags" || true)"
+            fi
+            previous="$(grep -B1 -x -- "$GITHUB_REF_NAME" <<< "$tags" | sed '$d')"
+          fi
+          {
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+            echo "previous=$previous"
+          } >> "$GITHUB_OUTPUT"
+
+  linux:
+    name: Linux (.deb, AppImage)
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - run: bash Nostra.Desktop/Packaging/package-linux.sh "${{ needs.version.outputs.version }}" linux-x64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: dist/
+          if-no-files-found: error
+
+  windows:
+    name: Windows (.exe)
+    needs: version
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - run: bash Nostra.Desktop/Packaging/package-windows.sh "${{ needs.version.outputs.version }}" win-x64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: dist/
+          if-no-files-found: error
+
+  macos:
+    name: macOS (.dmg, ${{ matrix.rid }})
+    needs: version
+    strategy:
+      matrix:
+        rid: [ osx-arm64, osx-x64 ]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - run: bash Nostra.Desktop/Packaging/package-macos.sh "${{ needs.version.outputs.version }}" "${{ matrix.rid }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-${{ matrix.rid }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: GitHub release
+    needs: [ version, linux, windows, macos ]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum -- * > SHA256SUMS
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+          PREVIOUS: ${{ needs.version.outputs.previous }}
+        # The notes: how to install, then the changes since the previous desktop release
+        # (--generate-notes; the first has those since the repository's latest release).
+        # The app's releases are the repository's latest (/releases/latest), pre-releases aside.
+        run: |
+          notes_start=()
+          if [[ -n "$PREVIOUS" ]]; then notes_start=(--notes-start-tag "$PREVIOUS"); fi
+          if [[ "$PRERELEASE" == true ]]; then latest=false; else latest=true; fi
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --verify-tag \
+            --title "Nostra Desktop $VERSION" \
+            --notes-file Nostra.Desktop/Packaging/release-notes.md \
+            --generate-notes "${notes_start[@]}" \
+            --prerelease="$PRERELEASE" \
+            --latest="$latest"

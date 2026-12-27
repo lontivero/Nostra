@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Nostra
+GenericName=Nostr Client
+Comment=Read and write notes on Nostr
+Exec=nostra
+Icon=nostra
+Terminal=false
+Categories=Network;InstantMessaging;
+Keywords=nostr;social;notes;relay;
+StartupWMClass=nostra

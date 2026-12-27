@@ -1,0 +1,14 @@
+Package: nostra
+Version: @VERSION@
+Architecture: @ARCHITECTURE@
+Maintainer: Nostra <https://github.com/lontivero/Nostra>
+Installed-Size: @INSTALLED_SIZE@
+Depends: libc6, libgcc-s1, libstdc++6, zlib1g, libssl3t64 | libssl3 | libssl1.1, libicu78 | libicu77 | libicu76 | libicu75 | libicu74 | libicu72 | libicu71 | libicu70 | libicu67, libfontconfig1, libx11-6, libice6, libsm6, libxcursor1, libxext6, libxi6, libxrandr2
+Recommends: libvlc5, vlc-plugin-base, libgl1
+Section: net
+Priority: optional
+Homepage: https://github.com/lontivero/Nostra
+Description: Desktop client for Nostr
+ Nostra reads and writes notes on Nostr relays: the feed of the people you
+ follow, threads, reactions, notifications, search and private messages.
+ Videos play with VLC's library (libvlc5) when it is installed.
