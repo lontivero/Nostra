@@ -16,12 +16,17 @@
         <Compile Include="MarkdownTests.fs" />
         <Compile Include="ProfileTests.fs" />
         <Compile Include="ReactionTests.fs" />
+        <Compile Include="AuthenticationTests.fs" />
+        <Compile Include="PrivateMessageTests.fs" />
         <Compile Include="ProofOfWorkTests.fs" />
         <Compile Include="FollowListTests.fs" />
         <Compile Include="RelayListTests.fs" />
         <Compile Include="RelayInformationTests.fs" />
         <Compile Include="BlossomTests.fs" />
         <Compile Include="NdkTests.fs" />
+        <Content Include="TestData\nip17-*.json;TestData\nip59-*.json">
+          <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        </Content>
         <Content Include="TestData\nip44.vectors.json">
           <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
         </Content>

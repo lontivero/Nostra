@@ -30,12 +30,16 @@ module NdkClient =
 
     /// The part of Ndk's state the app shows: relay statuses, keyed like Ndk's relay pool,
     /// the number of open subscriptions, the number of events Ndk holds, and the subscriptions
-    /// each connected relay gets, keyed like the statuses.
+    /// each connected relay gets and the accounts that logged in on it (NIP-42) or tried to,
+    /// keyed like the statuses.
     type Snapshot = {
         Relays: Map<string, RelayPool.RelayStatus>
         Subscriptions: int
         StoredEvents: int
         RelaySubscriptions: Map<string, State.RelaySubscription list>
+        /// Only the connected relays where an account logged in or tried to: a relay that wanted
+        /// no login is not in it
+        RelayLogins: Map<string, (AuthorId * State.AuthStatus) list>
     }
 
     /// A handle to a running Ndk library. Two handles are equal only when they are the same one.
@@ -215,6 +219,16 @@ module NdkClient =
     let removeAccount (account: AuthorId) (ndk: NdkClient) =
         ndk.Library.RemoveAccount account
 
+    /// Ndk logs in as the account (NIP-42) with its secret key, on the relays that refuse its
+    /// subscriptions or events for want of a login, and sends them again; and as the first of its
+    /// accounts it has a key of for the app's subscriptions. None: Ndk no longer logs in as it.
+    let setSigner (account: AuthorId) (secret: SecretKey option) (ndk: NdkClient) =
+        let signer =
+            secret
+            |> Option.filter (fun secret -> AuthorId.equals (SecretKey.getPubKey secret) account)
+            |> Option.map (fun secret -> (fun event -> Event.sign secret event) : State.Signer)
+        ndk.Library.SetSigner account signer
+
     /// The accounts Ndk has, as of the last message it handled: `addAccount` takes effect a moment later
     let accounts (ndk: NdkClient) = ndk.Library.GetState().Accounts
 
@@ -270,7 +284,11 @@ module NdkClient =
           RelaySubscriptions =
             state.RelayPool.Relays
             |> Map.filter (fun _ relay -> relay.Status = RelayPool.Connected)
-            |> Map.map (fun _ relay -> State.subscriptionsOn relay.Uri state) }
+            |> Map.map (fun _ relay -> State.subscriptionsOn relay.Uri state)
+          RelayLogins =
+            state.Authentication
+            |> Map.map (fun _ auth -> [ for login in auth.Accounts.Values -> login.Account, login.Status ])
+            |> Map.filter (fun _ logins -> not logins.IsEmpty) }
 
     /// Ndk gap: there is no listener for relay status changes, so Ndk's state is polled and
     /// `onChange` is called whenever it differs from the previous poll.

@@ -40,6 +40,9 @@ module Navigation =
 
     type Msg =
         | NavigateTo of AppPage
+        // A page chosen in the sidebar's menu: shown from its start (the list of chats, not the
+        // chat shown last)
+        | Choose of AppPage
         // Goes to the page shown before the current one
         | GoBack
         // Goes back to a page shown before, as when a page Home opened over it closes
@@ -58,6 +61,8 @@ module Navigation =
     type ExternalMsg =
         | NoOp
         | PageChanged of AppPage
+        // A page chosen in the sidebar's menu, shown from its start
+        | PageChosen of AppPage
         // The app shows another account, or none
         | AccountSwitched of previous: AuthorId option * current: AuthorId option
 
@@ -174,7 +179,7 @@ module Navigation =
             | None -> model.History
         { model with CurrentPage = page; History = history; ShowAccountSwitcher = false }, PageChanged page
 
-    let update (msg: Msg) (model: Model) : Model * ExternalMsg =
+    let rec update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
         | NavigateTo page when page = model.CurrentPage ->
             { model with ShowAccountSwitcher = false }, PageChanged page
@@ -183,6 +188,10 @@ module Navigation =
                 CurrentPage = page
                 History = model.CurrentPage :: model.History |> List.truncate historyLimit
                 ShowAccountSwitcher = false }, PageChanged page
+        | Choose page ->
+            match update (NavigateTo page) model with
+            | chosen, PageChanged page -> chosen, PageChosen page
+            | chosen, other -> chosen, other
         // Home, where the app starts, when the history is empty
         | GoBack -> goBackTo (List.tryHead model.History |> Option.defaultValue HomePage) model
         | GoBackTo page -> goBackTo page model
@@ -221,7 +230,7 @@ module Navigation =
             Button.horizontalContentAlignment HorizontalAlignment.Stretch
             Button.padding (Thickness(15.0, 10.0))
             Button.background (if isSelected then Colors.selectedBackground else Brushes.Transparent)
-            Button.onClick (fun _ -> dispatch (NavigateTo page))
+            Button.onClick (fun _ -> dispatch (Choose page))
             Button.content (
                 DockPanel.create [
                     DockPanel.children [
@@ -302,6 +311,50 @@ module Navigation =
                     ]
                     :> IView)
         menuItemWith currentPage NotificationsPage bell "Notifications" badge dispatch
+
+    // An envelope and its flap, drawn as the bell is
+    let private envelopeIcon =
+        lazy (Geometry.Parse "M 2,4 H 14 V 12.5 H 2 Z M 2.5,4.5 L 8,9 L 13.5,4.5")
+
+    /// Messages, with an envelope that turns the notifications' color and a count of the unread
+    /// messages while there are any
+    let private messagesItem (currentPage: AppPage) (unread: int) dispatch =
+        let brush = if unread > 0 then Colors.notification else Colors.normalText
+        let envelope =
+            Path.create [
+                Path.data envelopeIcon.Value
+                Path.width 17.0
+                Path.height 17.0
+                Path.stretch Stretch.Uniform
+                Path.stroke brush
+                Path.strokeThickness 1.5
+                Path.strokeLineCap PenLineCap.Round
+                Path.strokeJoin PenLineJoin.Round
+            ]
+        let badge =
+            if unread = 0 then None
+            else
+                Some (
+                    Border.create [
+                        Border.minWidth 20.0
+                        Border.height 18.0
+                        Border.padding (Thickness(6.0, 0.0))
+                        Border.cornerRadius (CornerRadius 9.0)
+                        Border.verticalAlignment VerticalAlignment.Center
+                        Border.background Colors.notificationBadge
+                        ToolTip.tip (if unread = 1 then "1 unread message" else $"{unread} unread messages")
+                        Border.child (
+                            TextBlock.create [
+                                TextBlock.text (if unread > 99 then "99+" else string unread)
+                                TextBlock.fontSize FontSizes.tiny
+                                TextBlock.fontWeight FontWeight.Bold
+                                TextBlock.foreground Brushes.White
+                                TextBlock.horizontalAlignment HorizontalAlignment.Center
+                                TextBlock.verticalAlignment VerticalAlignment.Center
+                            ])
+                    ]
+                    :> IView)
+        menuItemWith currentPage MessagesPage envelope "Messages" badge dispatch
 
     let private avatarImage (url: string) (size: float) =
         let imageView =
@@ -541,8 +594,8 @@ module Navigation =
             :> IView)
 
     /// `showsPictures`: whether profile pictures are shown (Settings > Content). `unread`: how
-    /// many notifications are new.
-    let view (model: Model) (stats: ConnectionStats) (showsPictures: bool) (unread: int) dispatch =
+    /// many notifications are new, and `unreadMessages` how many private messages are unread.
+    let view (model: Model) (stats: ConnectionStats) (showsPictures: bool) (unread: int) (unreadMessages: int) dispatch =
         DockPanel.create [
             DockPanel.dock Dock.Left
             DockPanel.width Dimensions.sidebarWidth
@@ -593,6 +646,7 @@ module Navigation =
                     StackPanel.children [
                         menuItem model.CurrentPage HomePage "🏠" "Home" dispatch
                         notificationsItem model.CurrentPage unread dispatch
+                        messagesItem model.CurrentPage unreadMessages dispatch
                         menuItem model.CurrentPage BookmarksPage "🔖" "Bookmarks" dispatch
                         menuItem model.CurrentPage SearchPage "🔍" "Search" dispatch
                         menuItem model.CurrentPage SettingsPage "⚙" "Settings" dispatch

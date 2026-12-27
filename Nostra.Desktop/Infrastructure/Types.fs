@@ -60,6 +60,8 @@ module Account =
 type AppPage =
     | HomePage
     | NotificationsPage
+    /// Private messages (NIP-17)
+    | MessagesPage
     | BookmarksPage
     | SearchPage
     | SettingsPage
@@ -232,15 +234,12 @@ type NotificationAction =
     | Zapped of sats: int64 * comment: string
     /// A direct message (NIP-04, kind 4). The app cannot read it yet.
     | DirectMessage
-    /// A private message (NIP-17), in a gift wrap (kind 1059) that seals its sender inside and
-    /// is dated up to 2 days back. The app cannot open it yet.
-    | PrivateMessage
 
 /// Something the account is told of: an event of someone else's that tags it ("p")
 type Notification = {
     /// The event's
     Id: EventId
-    /// Who did it. None: a private message, whose sender is sealed inside, or an anonymous zap
+    /// Who did it. None: an anonymous zap
     From: AuthorId option
     CreatedAt: DateTime
     /// The note it is about: the one replied to, commented on, quoted, reacted to or zapped
@@ -253,15 +252,69 @@ module Notification =
     let note (notification: Notification) =
         match notification.Action with
         | Replied note | Commented note | Quoted note | Mentioned note -> Some note
-        | Reacted _ | Zapped _ | DirectMessage | PrivateMessage -> None
+        | Reacted _ | Zapped _ | DirectMessage -> None
 
 /// When an account last looked at its notifications: the ones that came after are new
 type NotificationsSeen = {
     /// When (UTC)
     At: DateTime
     /// The notifications (event ids, hex) it saw then that were dated close enough to `At` to
-    /// count as new otherwise: relays deliver late, and gift wraps are dated back
+    /// count as new otherwise: relays deliver late
     Ids: Set<string>
+}
+
+/// A private message (NIP-17) of the account's rooms, sent or received: the chat message (kind
+/// 14) a gift wrap held, which only the members of its room can read
+type ChatMessage = {
+    /// The chat message's, the same in each member's gift wrap
+    Id: EventId
+    From: AuthorId
+    /// The members of its room: its author and its receivers, in the order of their keys
+    Members: AuthorId list
+    /// What names its room (`PrivateMessage.roomKey`)
+    Room: string
+    /// When it was sent: the chat message's date. Its gift wrap is dated up to 2 days back.
+    CreatedAt: DateTime
+    Content: string
+    /// The message it answers
+    ReplyTo: EventId option
+    /// The subject it gives the room: the newest is the room's
+    Subject: string option
+    /// A file (kind 15), which the app does not show: its content is the address of the file,
+    /// encrypted
+    IsFile: bool
+}
+
+module ChatMessage =
+    /// The message a rumor is, when it is a chat message or a file
+    let ofRumor (rumor: Rumor) : ChatMessage option =
+        match rumor.Kind with
+        | Kind.ChatMessage | Kind.FileMessage ->
+            let members = PrivateMessage.members rumor
+            Some {
+                Id = rumor.Id
+                From = rumor.PubKey
+                Members = members
+                Room = PrivateMessage.roomKey members
+                CreatedAt = rumor.CreatedAt
+                Content = rumor.Content
+                ReplyTo = PrivateMessage.replyTo rumor
+                Subject = PrivateMessage.subject rumor
+                IsFile = rumor.Kind = Kind.FileMessage }
+        | _ -> None
+
+    /// The other members of its room, for `account`: none in a room of the account alone
+    let othersFor (account: AuthorId) (members: AuthorId list) =
+        members |> List.filter (AuthorId.equals account >> not)
+
+/// What an account read of its private messages: a message of someone else's dated after both
+/// times is unread
+type MessagesRead = {
+    /// When the app first opened the account's messages: those sent before count as read, or an
+    /// account's history would be all unread
+    Since: DateTime
+    /// When the account last read each room, by its key
+    Rooms: Map<string, DateTime>
 }
 
 // Connection status (for NostrService compatibility)
@@ -293,6 +346,8 @@ type RelayLogKind =
     | LogRefused of EventId
     /// The app could not connect to it, or lost the connection
     | LogConnectionFailed
+    /// The account could not log in on it (NIP-42): it refused the login or did not answer it
+    | LogLoginFailed of AuthorId
 
 type RelayLogEntry = {
     /// When it happened (UTC)

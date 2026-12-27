@@ -374,6 +374,7 @@ module RelayPool =
                 publish = fun event -> pushToRelay (ClientMessage.CMEvent event)
                 subscribe = fun sid filters -> pushToRelay (ClientMessage.CMSubscribe (sid, filters))
                 unsubscribe = fun sid -> pushToRelay (ClientMessage.CMUnsubscribe sid)
+                authenticate = fun event -> pushToRelay (ClientMessage.CMAuth event)
                 startListening = fun callback ct ->
                     Async.StartAsTask(Monad.injectedWith ctx (startReceiving callback), cancellationToken = ct)
                     |> Async.AwaitTask
@@ -667,6 +668,60 @@ module State =
         Relays: Uri list
     }
 
+    /// Signs events for an account, as `Event.sign` does with its secret key: what Ndk logs in with
+    /// on the relays that ask for a login (NIP-42)
+    type Signer = Event.UnsignedEvent -> Event
+
+    /// Where an account stands with the connection of a relay it logs in on (NIP-42)
+    type AuthStatus =
+        /// Something waits for its login, and the relay has not sent the challenge a login answers
+        | AwaitingChallenge
+        /// Its login is being signed (None), or was sent as this event and waits for the relay's answer
+        | Authenticating of EventId option
+        /// The relay took its login: it is logged in until the connection ends
+        | Authenticated
+        /// The relay refused its login or did not answer it, or it could not be signed. It is not
+        /// tried again on this connection.
+        | AuthenticationFailed of reason: string
+
+    /// An account's login on a relay's connection, and what waits for it
+    type AccountAuthentication = {
+        Account: AuthorId
+        Status: AuthStatus
+        /// The subscriptions the relay ended for want of the login (CLOSED "auth-required:"), with
+        /// what it said, the latest first: sent again once the account is logged in
+        WaitingSubscriptions: (SubscriptionId * string) list
+        /// The events the relay refused for want of the login (OK false "auth-required:"), with
+        /// what it said, in the order refused: sent again once the account is logged in
+        WaitingEvents: (Event * string) list
+    }
+
+    /// The logins on a relay's connection (NIP-42), forgotten with the connection. Ndk logs in
+    /// only when the relay refuses something for want of a login, as the account it was for.
+    type RelayAuthentication = {
+        /// The relay's latest challenge, which a login answers
+        Challenge: string option
+        /// The accounts that log in or tried to, by public key bytes
+        Accounts: Map<byte[], AccountAuthentication>
+        /// What was sent again after a login, once: refused again for want of one, it is refused
+        /// for good. A relay may answer what it got before the login after it took the login.
+        ResentSubscriptions: Set<SubscriptionId>
+        ResentEvents: Set<EventId>
+    }
+
+    module RelayAuthentication =
+        let empty =
+            { Challenge = None; Accounts = Map.empty; ResentSubscriptions = Set.empty; ResentEvents = Set.empty }
+
+        /// Whether events wait on the relay for an account's login, to be published again
+        let isWaitingToPublish (auth: RelayAuthentication) =
+            auth.Accounts |> Map.exists (fun _ login -> not login.WaitingEvents.IsEmpty)
+
+    /// Whether a relay refused a subscription or an event for want of a login (NIP-42): what it
+    /// said starts with "auth-required:"
+    let isAuthRequired (message: string) =
+        message.StartsWith("auth-required", StringComparison.OrdinalIgnoreCase)
+
     let isOwnedBy (account: AuthorId) (subscription: Subscription) =
         match subscription.Owner with
         | Account owner -> AuthorId.equals owner account
@@ -712,6 +767,12 @@ module State =
         /// For each author, by pubkey bytes, how many of the authors the accounts follow follow
         /// them, as the follow lists in `Users` say. Authors no one counts for are left out.
         FollowersAmongFollows: Map<byte[], int>
+        /// What signs for each account Ndk can log in as (NIP-42), by public key bytes. Set with
+        /// SetSigner.
+        Signers: Map<byte[], Signer>
+        /// The logins on each connected relay, by relay key: none until a relay refuses something
+        /// for want of one, or sends its challenge
+        Authentication: Map<string, RelayAuthentication>
     }
 
     let emptyListeners: Listeners = {
@@ -739,6 +800,8 @@ module State =
         DownloadsProfilePictures = true
         Hidden = []
         FollowersAmongFollows = Map.empty
+        Signers = Map.empty
+        Authentication = Map.empty
     }
 
     /// Get or create user metadata for an author
@@ -866,7 +929,9 @@ module State =
                 subscription.Relays
                 |> List.filter isWebSocket
                 |> List.fold (add (Named subId)) wanted) listed
-        Seq.append (Map.keys state.PendingPublishes) (Map.keys state.AwaitingOk)
+        let waitingForLogin =
+            state.Authentication |> Map.filter (fun _ auth -> RelayAuthentication.isWaitingToPublish auth) |> Map.keys
+        Seq.concat [ Map.keys state.PendingPublishes; Map.keys state.AwaitingOk; waitingForLogin ]
         |> Seq.map (fun key -> Uri key)
         |> Seq.fold (add Publishing) named
 
@@ -905,7 +970,7 @@ module State =
         { state with ClosedByRelay = Map.add subId (Map.add (uri.ToString()) message closed) state.ClosedByRelay }
 
     /// Whether a relay is connected and gets this subscription
-    let private getsNow (subId: SubscriptionId) (subscription: Subscription) (relay: RelayInfo) =
+    let getsNow (subId: SubscriptionId) (subscription: Subscription) (relay: RelayInfo) =
         match relay.Status, relay.Client with
         | Connected, Some _ -> receivesSubscription subId subscription relay.Reasons
         | _ -> false
@@ -931,12 +996,54 @@ module State =
                 |> Map.ofList
             { state with ClosedByRelay = closedByRelay }
 
+    /// Forgets the logins of the relays no longer connected, and what waits there for a login
+    /// that the relay no longer gets: closed, or no longer sent there. A relay that connects again
+    /// starts anew. The events that wait for a login keep their relay open (`relayReasons`).
+    let forgetAuthentication (state: LibraryState) =
+        if Map.isEmpty state.Authentication then
+            state
+        else
+            let connected key =
+                state.RelayPool.Relays |> Map.tryFind key |> Option.filter (fun relay -> relay.Status = Connected)
+            let gets (relay: RelayInfo) (subId: SubscriptionId, _) =
+                state.Subscriptions |> Map.tryFind subId |> Option.exists (fun subscription -> getsNow subId subscription relay)
+            let isStale key (auth: RelayAuthentication) =
+                match connected key with
+                | Some relay ->
+                    auth.Accounts |> Map.exists (fun _ login -> login.WaitingSubscriptions |> List.exists (gets relay >> not))
+                | None -> true
+            if state.Authentication |> Map.exists isStale |> not then
+                state
+            else
+                let kept =
+                    state.Authentication
+                    |> Map.toList
+                    |> List.choose (fun (key, auth) ->
+                        connected key
+                        |> Option.map (fun relay ->
+                            let accounts =
+                                auth.Accounts
+                                |> Map.map (fun _ login ->
+                                    { login with WaitingSubscriptions = login.WaitingSubscriptions |> List.filter (gets relay) })
+                            key, { auth with Accounts = accounts }))
+                    |> Map.ofList
+                { state with Authentication = kept }
+
+    /// The accounts that log in on a relay's connection (NIP-42), or tried to, and where each stands
+    let authenticationsOn (uri: Uri) (state: LibraryState) : (AuthorId * AuthStatus) list =
+        match state.Authentication |> Map.tryFind (relayKey uri) with
+        | Some auth -> [ for login in auth.Accounts.Values -> login.Account, login.Status ]
+        | None -> []
+
     /// What a relay did with a subscription it gets
     type SubscriptionProgress =
         /// Nothing yet: it is sending the events it holds
         | Sending
         /// It sent the events it held (EOSE), and sends the new ones as they come
         | Live
+        /// It ended the subscription for want of a login (NIP-42): it is sent again once the
+        /// account it is for logged in
+        | AwaitingAuthentication
         /// It ended the subscription (CLOSED), saying why
         | Closed of reason: string
 
@@ -955,6 +1062,11 @@ module State =
         match tryGetRelay uri state.RelayPool with
         | Some relay ->
             let key = relay.Uri.ToString()
+            let waitingForLogin =
+                match state.Authentication |> Map.tryFind key with
+                | Some auth ->
+                    auth.Accounts.Values |> Seq.collect (fun login -> login.WaitingSubscriptions |> List.map fst) |> Set.ofSeq
+                | None -> Set.empty
             [ for KeyValue (subId, subscription) in state.Subscriptions do
                 if getsNow subId subscription relay then
                     let closed = state.ClosedByRelay |> Map.tryFind subId |> Option.bind (Map.tryFind key)
@@ -965,6 +1077,7 @@ module State =
                       Progress =
                         match closed with
                         | Some reason -> Closed reason
+                        | None when waitingForLogin.Contains subId -> AwaitingAuthentication
                         | None when eose -> Live
                         | None -> Sending } ]
         | None -> []
@@ -1063,6 +1176,20 @@ module Msg =
         /// Download, or not, the picture of each profile relays send from now on
         | SetProfilePictureDownloads of bool
 
+        // Logins (NIP-42)
+        /// Log in as this account, with what signs for it, on the relays that refuse its
+        /// subscriptions or events for want of a login; None: no longer. The application's
+        /// subscriptions log in as the first account Ndk has that it can sign for. Subscriptions
+        /// relays ended that way before are sent again once it logged in.
+        | SetSigner of AuthorId * Signer option
+        /// An account's login on a relay's connection, signed to answer this challenge
+        | AuthenticationSigned of Uri * RelayClient * challenge: string * Event
+        /// An account's login on a relay's connection could not be signed, and why
+        | AuthenticationNotSigned of Uri * RelayClient * AuthorId * reason: string
+        /// An account's login on a relay's connection took too long, if it is still where it
+        /// was then: waiting for the relay's challenge, or for its answer
+        | AuthenticationTimedOut of Uri * RelayClient * AuthorId * AuthStatus
+
         // Listeners
         | AddEventListener of ListenerId * (Uri -> SubscriptionId -> Event -> unit)
         | AddNoticeListener of ListenerId * (Uri -> string -> unit)
@@ -1095,6 +1222,11 @@ module Effect =
         | PublishToRelayEffect of RelayClient * Event
         | SubscribeOnRelayEffect of RelayClient * SubscriptionId * SubscriptionFilter list
         | UnsubscribeOnRelayEffect of RelayClient * SubscriptionId
+        /// Sign an account's login on a relay's connection (NIP-42), answering this challenge, and
+        /// dispatch AuthenticationSigned with it
+        | SignAuthenticationEffect of Uri * RelayClient * challenge: string * AuthorId * Signer
+        /// Send a signed login to a relay (AUTH)
+        | AuthenticateOnRelayEffect of RelayClient * Event
         | NotifyEventListeners of Uri * SubscriptionId * Event * Map<ListenerId, (Uri -> SubscriptionId -> Event -> unit)>
         | NotifyNoticeListeners of Uri * string * Map<ListenerId, (Uri -> string -> unit)>
         | NotifyAckListeners of Uri * EventId * bool * string * Map<ListenerId, (Uri -> EventId -> bool -> string -> unit)>
@@ -1173,11 +1305,17 @@ module Update =
                     elif previous |> Option.exists (fun old -> receivesSubscription subId old relay.Reasons) then
                         UnsubscribeOnRelayEffect (client, subId)
                 | _ -> () ]
-        // Sent again: what relays said of the one it replaces is forgotten
+        // Sent again: what relays said of the one it replaces is forgotten, and so is what waited
+        // for a login, which the relays will say again if they still want one
+        let forgetLogins (auth: RelayAuthentication) =
+            { auth with
+                Accounts = auth.Accounts |> Map.map (fun _ login -> { login with WaitingSubscriptions = login.WaitingSubscriptions |> List.filter (fst >> (<>) subId) })
+                ResentSubscriptions = Set.remove subId auth.ResentSubscriptions }
         { state with
             Subscriptions = Map.add subId subscription state.Subscriptions
             EoseReceived = Map.remove subId state.EoseReceived
-            ClosedByRelay = Map.remove subId state.ClosedByRelay },
+            ClosedByRelay = Map.remove subId state.ClosedByRelay
+            Authentication = if Map.isEmpty state.Authentication then state.Authentication else state.Authentication |> Map.map (fun _ auth -> forgetLogins auth) },
         effects
 
     /// Sends an event on a connected relay, which then has `okTimeout` to answer it
@@ -1272,6 +1410,232 @@ module Update =
                 else Map.add key remaining state.AwaitingOk
             Some { state with AwaitingOk = awaitingOk }
         | _ -> None
+
+    // ---- Logins (NIP-42) ----
+
+    /// How long a login has to wait for the relay's challenge, and then for its answer
+    let authTimeout = TimeSpan.FromSeconds 10.0
+
+    /// A relay ended a subscription (CLOSED): it counts as its EOSE
+    let private closedBy (uri: Uri) (subId: SubscriptionId) (message: string) (state: LibraryState) =
+        let closed = recordEose uri subId state |> recordClosed uri subId message
+        closed,
+        [ SubscriptionClosed (uri, subId, message)
+          if allRelaysReceivedEose subId closed then AllEoseReceived subId ]
+
+    let private signerOf (account: AuthorId) (state: LibraryState) =
+        state.Signers |> Map.tryFind (AuthorId.toBytes account)
+
+    /// Who logs in when a relay refuses a subscription for want of a login: the account it is
+    /// for, and for the application's, the first account Ndk can sign for
+    let private loginFor (subscription: Subscription) (state: LibraryState) =
+        match subscription.Owner with
+        | Account account -> signerOf account state |> Option.map (fun signer -> account, signer)
+        | Application | NamedRelaysOnly ->
+            state.Accounts |> List.tryPick (fun account -> signerOf account state |> Option.map (fun signer -> account, signer))
+
+    /// Who logs in when a relay refuses an event for want of a login: its author, or, for an
+    /// event Ndk cannot sign for, the first account it can sign for. A gift wrap (NIP-59) is
+    /// signed by a key made for it, and relays that want a login before they take one want the
+    /// sender's real identity.
+    let private loginForEvent (event: Event) (state: LibraryState) =
+        match signerOf event.PubKey state with
+        | Some signer -> Some (event.PubKey, signer)
+        | None ->
+            state.Accounts |> List.tryPick (fun account -> signerOf account state |> Option.map (fun signer -> account, signer))
+
+    let private authenticationOf (uri: Uri) (state: LibraryState) =
+        state.Authentication |> Map.tryFind (relayKey uri) |> Option.defaultValue RelayAuthentication.empty
+
+    let private withAuthentication (uri: Uri) (auth: RelayAuthentication) (state: LibraryState) =
+        { state with Authentication = Map.add (relayKey uri) auth state.Authentication }
+
+    let private loginOf (uri: Uri) (account: AuthorId) (state: LibraryState) =
+        (authenticationOf uri state).Accounts |> Map.tryFind (AuthorId.toBytes account)
+
+    let private withLogin (uri: Uri) (login: AccountAuthentication) (state: LibraryState) =
+        let auth = authenticationOf uri state
+        withAuthentication uri { auth with Accounts = Map.add (AuthorId.toBytes login.Account) login auth.Accounts } state
+
+    /// The relay's connection, while it is connected
+    let private connectedClient (uri: Uri) (state: LibraryState) =
+        match tryGetRelay uri state.RelayPool with
+        | Some { Status = Connected; Client = Some client } -> Some client
+        | _ -> None
+
+    /// Whether the relay of this connection is connected and holds it
+    let private isCurrent (uri: Uri) (client: RelayClient) (state: LibraryState) =
+        match tryGetRelay uri state.RelayPool with
+        | Some ({ Status = Connected } as relay) -> holds client relay
+        | _ -> false
+
+    /// Whether a connected relay gets this subscription
+    let private relayGets (uri: Uri) (subId: SubscriptionId) (state: LibraryState) =
+        match tryGetRelay uri state.RelayPool, state.Subscriptions |> Map.tryFind subId with
+        | Some relay, Some subscription -> getsNow subId subscription relay
+        | _ -> false
+
+    /// What a relay refused for want of a login
+    type private Refused =
+        | RefusedSubscription of SubscriptionId * string
+        | RefusedEvent of Event * string
+
+    /// Signs the account's login, answering this challenge. It has `authTimeout` to be answered.
+    let private startLogin (uri: Uri) (client: RelayClient) (challenge: string) (signer: Signer) (login: AccountAuthentication) =
+        { login with Status = Authenticating None },
+        [ SignAuthenticationEffect (uri, client, challenge, login.Account, signer)
+          DispatchAfter (authTimeout, AuthenticationTimedOut (uri, client, login.Account, Authenticating None)) ]
+
+    /// The account logged in: what waited for it is sent again, once
+    let private loggedIn (uri: Uri) (client: RelayClient) (login: AccountAuthentication) (state: LibraryState) =
+        let subscriptions =
+            login.WaitingSubscriptions
+            |> List.rev
+            |> List.choose (fun (subId, _) ->
+                if relayGets uri subId state then Some (subId, state.Subscriptions[subId].Filters) else None)
+        let auth = authenticationOf uri state
+        let resent =
+            { auth with
+                Accounts = Map.add (AuthorId.toBytes login.Account) { login with Status = Authenticated; WaitingSubscriptions = []; WaitingEvents = [] } auth.Accounts
+                ResentSubscriptions = subscriptions |> List.fold (fun ids (subId, _) -> Set.add subId ids) auth.ResentSubscriptions
+                ResentEvents = login.WaitingEvents |> List.fold (fun ids (event, _) -> Set.add event.Id ids) auth.ResentEvents }
+        login.WaitingEvents
+        |> List.fold (fun (s, effects) (event, _) ->
+            let sent, more = sendOn uri client event s
+            sent, effects @ more)
+            (withAuthentication uri resent state,
+             [ for subId, filters in subscriptions -> SubscribeOnRelayEffect (client, subId, filters) ])
+
+    /// The account could not log in: what waited for it is refused for good, with what the relay
+    /// said when it refused it
+    let private loginFailed (uri: Uri) (login: AccountAuthentication) (reason: string) (state: LibraryState) =
+        let failed = withLogin uri { login with Status = AuthenticationFailed reason; WaitingSubscriptions = []; WaitingEvents = [] } state
+        let closed, closeEffects =
+            login.WaitingSubscriptions
+            |> List.rev
+            |> List.fold (fun (s, effects) (subId, message) ->
+                if relayGets uri subId s then
+                    let closed, more = closedBy uri subId message s
+                    closed, effects @ more
+                else s, effects) (failed, [])
+        closed,
+        closeEffects @ [ for event, message in login.WaitingEvents -> NotifyAckListeners (uri, event.Id, false, message, state.Listeners.OnAck) ]
+
+    /// Keeps what a relay refused for want of the account's login until it logs in, and starts
+    /// its login if it has not: at once when the relay sent its challenge, else once it does
+    let private waitForLogin (uri: Uri) (client: RelayClient) (account: AuthorId) (signer: Signer) (refused: Refused) (state: LibraryState) =
+        let login, isNew =
+            match loginOf uri account state with
+            | Some login -> login, false
+            | None -> { Account = account; Status = AwaitingChallenge; WaitingSubscriptions = []; WaitingEvents = [] }, true
+        let waiting =
+            match refused with
+            | RefusedSubscription (subId, message) ->
+                { login with WaitingSubscriptions = (subId, message) :: (login.WaitingSubscriptions |> List.filter (fst >> (<>) subId)) }
+            | RefusedEvent (event, message) ->
+                let others = login.WaitingEvents |> List.filter (fun (waiting, _) -> waiting.Id <> event.Id)
+                { login with WaitingEvents = others @ [ event, message ] }
+        match isNew, (authenticationOf uri state).Challenge with
+        | true, Some challenge ->
+            let started, effects = startLogin uri client challenge signer waiting
+            withLogin uri started state, effects
+        | true, None ->
+            withLogin uri waiting state,
+            [ DispatchAfter (authTimeout, AuthenticationTimedOut (uri, client, account, AwaitingChallenge)) ]
+        | false, _ ->
+            withLogin uri waiting state, []
+
+    /// A relay ended a subscription. For want of a login, it waits for the login of the account it
+    /// is for, unless that account cannot log in, failed to, or logged in and it was sent again
+    /// already. Otherwise it is closed: that counts as its EOSE.
+    let private subscriptionClosed (uri: Uri) (subId: SubscriptionId) (message: string) (state: LibraryState) =
+        let login =
+            match connectedClient uri state, state.Subscriptions |> Map.tryFind subId with
+            | Some client, Some subscription when isAuthRequired message && relayGets uri subId state ->
+                loginFor subscription state |> Option.map (fun (account, signer) -> client, subscription, account, signer)
+            | _ -> None
+        match login with
+        | Some (client, subscription, account, signer) ->
+            let auth = authenticationOf uri state
+            match loginOf uri account state |> Option.map _.Status with
+            | None | Some AwaitingChallenge | Some (Authenticating _) ->
+                waitForLogin uri client account signer (RefusedSubscription (subId, message)) state
+            | Some Authenticated when not (auth.ResentSubscriptions.Contains subId) ->
+                // Sent before the login, and answered after the relay took it
+                withAuthentication uri { auth with ResentSubscriptions = Set.add subId auth.ResentSubscriptions } state,
+                [ SubscribeOnRelayEffect (client, subId, subscription.Filters) ]
+            | Some Authenticated | Some (AuthenticationFailed _) ->
+                closedBy uri subId message state
+        | None ->
+            closedBy uri subId message state
+
+    /// A relay answered an event published on it. Refused for want of a login, it waits for the
+    /// login of its author (`loginForEvent`), as `subscriptionClosed` says for a subscription. The ack listeners
+    /// hear only what is final.
+    let private eventAnswered (uri: Uri) (eventId: EventId) (accepted: bool) (message: string) (state: LibraryState) =
+        let refusal awaited = awaited, [ NotifyAckListeners (uri, eventId, accepted, message, state.Listeners.OnAck) ]
+        match stopAwaiting uri eventId state with
+        | Some awaited when not accepted && isAuthRequired message ->
+            let wanted = EventId.toBytes eventId
+            let event = awaited.Events |> List.tryFind (fun event -> EventId.toBytes event.Id = wanted)
+            match connectedClient uri awaited, event with
+            | Some client, Some event ->
+                match loginForEvent event awaited with
+                | Some (account, signer) ->
+                    let auth = authenticationOf uri awaited
+                    match loginOf uri account awaited |> Option.map _.Status with
+                    | None | Some AwaitingChallenge | Some (Authenticating _) ->
+                        waitForLogin uri client account signer (RefusedEvent (event, message)) awaited
+                    | Some Authenticated when not (auth.ResentEvents.Contains eventId) ->
+                        // Sent before the login, and answered after the relay took it
+                        sendOn uri client event (withAuthentication uri { auth with ResentEvents = Set.add eventId auth.ResentEvents } awaited)
+                    | Some Authenticated | Some (AuthenticationFailed _) -> refusal awaited
+                | None -> refusal awaited
+            | _ -> refusal awaited
+        | awaited -> refusal (awaited |> Option.defaultValue state)
+
+    /// The login sent to a relay as this event, if it is one
+    let private loginSentAs (uri: Uri) (eventId: EventId) (state: LibraryState) =
+        (authenticationOf uri state).Accounts.Values
+        |> Seq.tryFind (fun login -> login.Status = Authenticating (Some eventId))
+
+    /// A relay sent its challenge: the accounts that waited for it log in
+    let private challengeReceived (uri: Uri) (challenge: string) (state: LibraryState) =
+        match connectedClient uri state with
+        | Some client ->
+            let auth = { authenticationOf uri state with Challenge = Some challenge }
+            auth.Accounts.Values
+            |> Seq.filter (fun login -> login.Status = AwaitingChallenge)
+            |> Seq.fold (fun (s, effects) login ->
+                match signerOf login.Account s with
+                | Some signer ->
+                    let started, more = startLogin uri client challenge signer login
+                    withLogin uri started s, effects @ more
+                | None ->
+                    let failed, more = loginFailed uri login "the app can no longer sign for the account" s
+                    failed, effects @ more) (withAuthentication uri auth state, [])
+        | None ->
+            state, []
+
+    /// The subscriptions relays ended for want of a login before the account could log in, which
+    /// it can now: they wait for its login, as if just ended
+    let private closedBeforeSigner (account: AuthorId) (state: LibraryState) =
+        let key = AuthorId.toBytes account
+        [ for KeyValue (subId, relays) in state.ClosedByRelay do
+            match state.Subscriptions |> Map.tryFind subId with
+            | Some subscription when loginFor subscription state |> Option.exists (fun (login, _) -> AuthorId.toBytes login = key) ->
+                for KeyValue (relay, message) in relays do
+                    let uri = Uri relay
+                    if isAuthRequired message && relayGets uri subId state && (loginOf uri account state).IsNone then
+                        relay, uri, subId, message
+            | _ -> () ]
+        |> List.fold (fun (s: LibraryState, effects) (relay, uri, subId, message) ->
+            let reopened =
+                { s with
+                    EoseReceived = s.EoseReceived |> Map.change subId (Option.map (Set.remove relay))
+                    ClosedByRelay = s.ClosedByRelay |> Map.change subId (Option.map (Map.remove relay)) }
+            let waiting, more = subscriptionClosed uri subId message reopened
+            waiting, effects @ more) (state, [])
 
     /// Brings the pool in line with why each relay should be open (`relayReasons`): connects the
     /// relays that should be open and are not in the pool, closes the ones left without a reason,
@@ -1406,7 +1770,11 @@ module Update =
         | RelayConnected (uri, client) ->
             match tryGetRelay uri state.RelayPool with
             | Some ({ Status = Connecting } as relay) when not relay.Reasons.IsEmpty ->
-                let connected = { state with RelayPool = updateRelayStatus uri Connected (Some client) state.RelayPool }
+                // No one is logged in on a new connection
+                let connected =
+                    { state with
+                        RelayPool = updateRelayStatus uri Connected (Some client) state.RelayPool
+                        Authentication = Map.remove (relayKey uri) state.Authentication }
                 // The subscriptions its reasons call for: none when it is open only to publish
                 let subscriptionEffects = subscriptionChanges client Set.empty relay.Reasons state
                 let finalState, publishEffects = publishPending uri client connected
@@ -1437,11 +1805,16 @@ module Update =
             match tryGetRelay uri state.RelayPool with
             | Some ({ Status = Connected } as relay) when holds client relay ->
                 let error = $"connection lost: {reason}"
-                // The events it had not answered will not be answered
+                // The events it had not answered will not be answered, nor will those that waited
+                // for a login be sent again
                 let key = relayKey uri
                 let unanswered = state.AwaitingOk |> Map.tryFind key |> Option.defaultValue Set.empty
-                let refusals = [ for eventId in unanswered -> NotifyAckListeners (uri, eventId, false, error, state.Listeners.OnAck) ]
-                let failed, effects = failRelay uri error { state with AwaitingOk = Map.remove key state.AwaitingOk }
+                let waitingForLogin =
+                    (authenticationOf uri state).Accounts.Values |> Seq.collect (fun login -> login.WaitingEvents |> List.map (fst >> _.Id))
+                let refusals =
+                    [ for eventId in Seq.append unanswered waitingForLogin -> NotifyAckListeners (uri, eventId, false, error, state.Listeners.OnAck) ]
+                let failed, effects =
+                    failRelay uri error { state with AwaitingOk = Map.remove key state.AwaitingOk; Authentication = Map.remove key state.Authentication }
                 failed, refusals @ effects
             | _ ->
                 // A connection Ndk closed, or that another one replaced
@@ -1499,8 +1872,15 @@ module Update =
                 state, [effect]
 
             | RMACK (eventId, success, message) ->
-                let effect = NotifyAckListeners (uri, eventId, success, message, state.Listeners.OnAck)
-                stopAwaiting uri eventId state |> Option.defaultValue state, [effect]
+                match loginSentAs uri eventId state, connectedClient uri state with
+                // The answer to a login: the app did not publish it
+                | Some login, Some client when success ->
+                    loggedIn uri client login state
+                | Some login, _ ->
+                    let reason = if String.IsNullOrWhiteSpace message then "the relay refused it" else message
+                    loginFailed uri login reason state
+                | None, _ ->
+                    eventAnswered uri eventId success message state
 
             | RMEOSE subId ->
                 // Record this EOSE and check if all relays have sent EOSE
@@ -1523,19 +1903,11 @@ module Update =
                 state, [effect]
 
             | RMClosed (subId, message) ->
-                // Relay closed the subscription - treat as EOSE for workflow purposes
-                // (some relays send CLOSE instead of EOSE)
+                // Treated as EOSE (some relays send CLOSED instead), unless it waits for a login
+                subscriptionClosed uri subId message state
 
-                // Record as EOSE and check if all relays are done
-                let stateWithEose = recordEose uri subId state |> recordClosed uri subId message
-                let allEose = allRelaysReceivedEose subId stateWithEose
-
-                let closedEffect = SubscriptionClosed (uri, subId, message)
-                let effects =
-                    if allEose then [closedEffect; AllEoseReceived subId]
-                    else [closedEffect]
-
-                stateWithEose, effects
+            | RMAuth challenge ->
+                challengeReceived uri challenge state
 
         | EventReceived (uri, subId, event) ->
             // An event filtered out is not marked seen: when a subscription asks for it by id
@@ -1593,6 +1965,48 @@ module Update =
         // ---- Pictures ----
         | SetProfilePictureDownloads on ->
             { state with DownloadsProfilePictures = on }, []
+
+        // ---- Logins ----
+        | SetSigner (account, Some signer) ->
+            closedBeforeSigner account { state with Signers = Map.add (AuthorId.toBytes account) signer state.Signers }
+
+        | SetSigner (account, None) ->
+            { state with Signers = Map.remove (AuthorId.toBytes account) state.Signers }, []
+
+        | AuthenticationSigned (uri, client, challenge, event) ->
+            match loginOf uri event.PubKey state, (authenticationOf uri state).Challenge with
+            | Some ({ Status = Authenticating None } as login), current when isCurrent uri client state ->
+                match current with
+                | Some newer when newer <> challenge ->
+                    // The relay sent another challenge meanwhile, which the login has to answer
+                    match signerOf login.Account state with
+                    | Some signer -> state, [ SignAuthenticationEffect (uri, client, newer, login.Account, signer) ]
+                    | None -> loginFailed uri login "the app can no longer sign for the account" state
+                | _ ->
+                    withLogin uri { login with Status = Authenticating (Some event.Id) } state,
+                    [ AuthenticateOnRelayEffect (client, event) ]
+            | _ ->
+                state, []
+
+        | AuthenticationNotSigned (uri, client, account, reason) ->
+            match loginOf uri account state with
+            | Some ({ Status = Authenticating None } as login) when isCurrent uri client state ->
+                loginFailed uri login $"it could not be signed: {reason}" state
+            | _ ->
+                state, []
+
+        | AuthenticationTimedOut (uri, client, account, waitedFor) ->
+            match loginOf uri account state with
+            | Some login when isCurrent uri client state ->
+                match waitedFor, login.Status with
+                | AwaitingChallenge, AwaitingChallenge ->
+                    loginFailed uri login "the relay wants a login but sent no challenge" state
+                | Authenticating _, Authenticating _ ->
+                    loginFailed uri login "timed out: the relay did not answer the login" state
+                | _ ->
+                    state, []
+            | _ ->
+                state, []
 
         // ---- Listeners ----
         | AddEventListener (id, listener) ->
@@ -1763,12 +2177,12 @@ module Update =
     /// Pure function: (State, Msg) -> (State, Effect list). After every message the hidden
     /// events are judged again if what the filter goes by changed, the pool is brought in line
     /// with why each relay should be open, and what relays said of the subscriptions they no
-    /// longer get is forgotten.
+    /// longer get is forgotten, as are the logins of the relays no longer connected.
     let update (msg: Msg) (state: LibraryState) : LibraryState * Effect list =
         let newState, effects = step msg state
         let judged, releaseEffects = judgeHiddenAgain state newState
         let reconciled, poolEffects = reconcile judged
-        forgetClosed reconciled, effects @ releaseEffects @ poolEffects
+        reconciled |> forgetClosed |> forgetAuthentication, effects @ releaseEffects @ poolEffects
 
 
 // ============================================================================
@@ -1866,6 +2280,19 @@ module EffectExecutor =
 
             | UnsubscribeOnRelayEffect (client, subId) ->
                 client.unsubscribe subId
+
+            | SignAuthenticationEffect (uri, client, challenge, account, signer) ->
+                try
+                    let login = Event.createAuthentication uri challenge |> signer
+                    if AuthorId.equals login.PubKey account then
+                        dispatch (AuthenticationSigned (uri, client, challenge, login))
+                    else
+                        dispatch (AuthenticationNotSigned (uri, client, account, "it was signed for another key"))
+                with ex ->
+                    dispatch (AuthenticationNotSigned (uri, client, account, ex.Message))
+
+            | AuthenticateOnRelayEffect (client, event) ->
+                client.authenticate event
 
             | NotifyEventListeners (uri, subId, event, listeners) ->
                 do! notifyParallel listeners (fun l -> l uri subId event)
@@ -1980,6 +2407,10 @@ module Library =
         /// Whether the picture of each profile relays send from now on is downloaded into the
         /// image folder. On until turned off.
         SetProfilePictureDownloads: bool -> unit
+        /// Log in as this account (NIP-42), with what signs for it, on the relays that refuse its
+        /// subscriptions or events for want of a login, and send them again; None: no longer.
+        /// The application's subscriptions log in as the first account Ndk can sign for.
+        SetSigner: AuthorId -> Signer option -> unit
         /// The events the spam filter hid, newest first, with why
         GetHidden: unit -> SpamFilter.HiddenEvent list
         /// The events of these that the spam filter accepts now, as if relays sent them on a
@@ -2107,6 +2538,7 @@ module Library =
             PublishTo = fun uris event -> dispatch (PublishTo (uris, event))
             SetSpamFilter = fun filter -> dispatch (SetSpamFilter filter)
             SetProfilePictureDownloads = fun on -> dispatch (SetProfilePictureDownloads on)
+            SetSigner = fun account signer -> dispatch (SetSigner (account, signer))
             GetHidden = fun () -> getState().Hidden
             Accepted = fun events ->
                 let state = getState ()

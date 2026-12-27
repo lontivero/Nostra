@@ -22,6 +22,55 @@ type ``Nip27 Mentions``(output:ITestOutputHelper) =
             Tag ("p", ["a8bf32d90f21bc06cd5631c2a1144d18a3c926e436badce43b943e53a25f4ca9"])
         ]
 
+module private Parts =
+    // A part in words, as AuthorId and EventId are compared by reference
+    let describe (part: Content.ContentPart) =
+        match part with
+        | Content.TextPart text -> $"text {text}"
+        | Content.MentionPart (author, relays) -> $"""mention {AuthorId.toHex author} {String.concat "," relays}"""
+        | Content.EventPart (id, relays, author) ->
+            $"""note {EventId.toHex id} {String.concat "," relays} {author |> Option.map AuthorId.toHex |> Option.defaultValue "-"}"""
+        | Content.UrlPart url -> $"link {url}"
+        | other -> $"%A{other}"
+
+    let of' (content: string) = Content.parseContent content |> List.map describe
+
+type ``Bare NIP-19 codes``(output:ITestOutputHelper) =
+
+    [<Fact>]
+    let ``A bare npub is a mention, as with nostr: before it`` () =
+        Parts.of' "Hello npub1nccwjspr3nv7h67xx2qhdh2dzzvpyy55gte2dsu8yl7xd7n74y9qydz7mj !"
+        |> should equal [
+            "text Hello "
+            "mention 9e30e940238cd9ebebc6328176dd4d109812129442f2a6c38727fc66fa7ea90a "
+            "text  !" ]
+
+    [<Fact>]
+    let ``A bare nevent is a quoted note, with its relays and author`` () =
+        Parts.of' "did you see this: nevent1qqswdshtyvpxkfelmzrmk9uk35vm0762mmt5pde600ljstswzd275hcpp4mhxue69uhkummn9ekx7mqpr4mhxue69uhkummnw3ez6ur4vgh8wetvd3hhyer9wghxuet5qgsfuv8fgq3cek0ta0rr9qtkm4x3pxqjz22y9u4xcwrj0lrxlfl2jzsrqsqqqqqpx9tsca"
+        |> should equal [
+            "text did you see this: "
+            "note e6c2eb23026b273fd887bb17968d19b7fb4aded740b73a7bff282e0e1355ea5f wss://nos.lol,wss://nostr-pub.wellorder.net 9e30e940238cd9ebebc6328176dd4d109812129442f2a6c38727fc66fa7ea90a" ]
+
+    [<Fact>]
+    let ``A code in a link stays part of the link`` () =
+        Parts.of' "See https://njump.me/npub1nccwjspr3nv7h67xx2qhdh2dzzvpyy55gte2dsu8yl7xd7n74y9qydz7mj."
+        |> should equal [
+            "text See "
+            "link https://njump.me/npub1nccwjspr3nv7h67xx2qhdh2dzzvpyy55gte2dsu8yl7xd7n74y9qydz7mj"
+            "text ." ]
+
+    [<Fact>]
+    let ``Words that only look like a code stay text`` () =
+        Parts.of' "a note1 here, a note1xyz there, and denote1abc"
+        |> should equal [ "text a note1 here, a "; "text note1xyz"; "text  there, and denote1abc" ]
+
+    [<Fact>]
+    let ``A bare npub gives the note a p tag`` () =
+        "Hello npub1nccwjspr3nv7h67xx2qhdh2dzzvpyy55gte2dsu8yl7xd7n74y9qydz7mj"
+        |> Content.referenceTags
+        |> should equal [ Tag ("p", [ "9e30e940238cd9ebebc6328176dd4d109812129442f2a6c38727fc66fa7ea90a" ]) ]
+
 type ``Simple references``(output:ITestOutputHelper) =
 
     [<Fact>]

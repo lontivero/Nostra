@@ -108,6 +108,8 @@ module Client =
             | CMEvent of Event
             | CMSubscribe of SubscriptionId * SubscriptionFilter list
             | CMUnsubscribe of SubscriptionId
+            /// A login (NIP-42): a signed `Event.createAuthentication`, answering the relay's challenge
+            | CMAuth of Event
 
         module Encode =
 
@@ -115,6 +117,7 @@ module Client =
                 function
                 | CMEvent event -> Encode.tuple2 Encode.string Event.Encode.event ("EVENT", event)
                 | CMUnsubscribe subscriptionId -> Encode.tuple2 Encode.string Encode.string ("CLOSE", subscriptionId)
+                | CMAuth event -> Encode.tuple2 Encode.string Event.Encode.event ("AUTH", event)
                 | CMSubscribe(subscriptionId, filter) ->
                     Encode.list (
                         [ Encode.string "REQ"; Encode.string subscriptionId ]
@@ -134,6 +137,10 @@ module Client =
             | RMEOSE of string
             | RMCount of SubscriptionId * int
             | RMClosed of SubscriptionId * string
+            /// The relay wants clients to log in (NIP-42), with this challenge: valid for the
+            /// connection, until the relay sends another. It answers the login with an OK, and
+            /// says "auth-required:" when it refuses something for want of one.
+            | RMAuth of challenge: string
 
         // Functions for interoperability with C#
         [<CompiledName("GetEvent")>]
@@ -194,6 +201,10 @@ module Client =
                             (fun subscriptionId message -> RMClosed(subscriptionId, message))
                             (Decode.index 1 Decode.string)
                             (Decode.index 2 Decode.string)
+                    | "AUTH" ->
+                        Decode.map
+                            RMAuth
+                            (Decode.index 1 Decode.string)
                     | _ -> Decode.fail "Unknown message from the relay")
 
         let deserialize (str: string) =
@@ -301,6 +312,8 @@ module Client =
         publish: Event -> unit
         subscribe: SubscriptionId -> SubscriptionFilter list -> unit
         unsubscribe: SubscriptionId -> unit
+        /// Logs in (NIP-42): sends a signed `Event.createAuthentication` in an AUTH message
+        authenticate: Event -> unit
         /// Passes on what the relay sends until the connection ends: it returns when the relay
         /// closes it, and fails when it breaks or `disconnect` closes it
         startListening: (Result<RelayMessage,string> -> unit) -> CancellationToken -> Async<unit>
@@ -344,6 +357,7 @@ module Client =
             let subscribe sid filters = pushToRelay (ClientMessage.CMSubscribe (sid, filters))
             let publish event = pushToRelay (ClientMessage.CMEvent event)
             let unsubscribe sid = pushToRelay (ClientMessage.CMUnsubscribe sid)
+            let authenticate event = pushToRelay (ClientMessage.CMAuth event)
             let disconnect = fun () -> async {
                 if ws.State = WebSocketState.Open || ws.State = WebSocketState.CloseReceived then
                     do! ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Disconnect", CancellationToken.None) |> Async.AwaitTask
@@ -354,6 +368,7 @@ module Client =
                 publish = publish
                 subscribe = subscribe
                 unsubscribe = unsubscribe
+                authenticate = authenticate
                 startListening = receiveLoop
                 disconnect = disconnect
             }

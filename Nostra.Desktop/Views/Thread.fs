@@ -463,7 +463,10 @@ module Thread =
                 Button.background Brushes.Transparent
                 Button.foreground Colors.muted
                 Button.isEnabled parent.IsSome
-                Button.onClick (fun _ -> parent |> Option.iter (fun (note, _) -> feedDispatch (Feed.ViewThread note)))
+                // Drawn before the parent arrives, the button would keep a handler that has none
+                Button.onClick (
+                    (fun _ -> parent |> Option.iter (fun (note, _) -> feedDispatch (Feed.ViewThread note))),
+                    SubPatchOptions.OnChangeOf (parent |> Option.map (fun (note, _) -> Convert.ToHexString(EventId.toBytes note.Id))))
             ]
         | Top focus ->
             StackPanel.create [

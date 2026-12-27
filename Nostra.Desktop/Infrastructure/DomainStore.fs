@@ -41,6 +41,11 @@ type DomainStore = {
     /// `RelayInformation.normalizeUrl`. A relay not connected is not in it.
     RelaySubscriptions: Map<string, Nostra.Ndk.State.RelaySubscription list>
 
+    /// The accounts that logged in on each connected relay (NIP-42), or tried to, as the latest
+    /// relay snapshot saw them, by `RelayInformation.normalizeUrl`. A relay where none did is not
+    /// in it.
+    RelayLogins: Map<string, (AuthorId * Nostra.Ndk.State.AuthStatus) list>
+
     /// The current user's author ID
     CurrentUser: AuthorId option
 
@@ -59,6 +64,7 @@ module DomainStore =
         RelayDocuments = Map.empty
         RelayLogs = Map.empty
         RelaySubscriptions = Map.empty
+        RelayLogins = Map.empty
         CurrentUser = None
         Bookmarks = Set.empty
     }
@@ -92,6 +98,15 @@ module DomainStore =
     let setRelaySubscriptions (byRelay: Map<string, Nostra.Ndk.State.RelaySubscription list>) (store: DomainStore) : DomainStore =
         let byAddress = byRelay |> Map.toSeq |> Seq.map (fun (relay, subscriptions) -> RelayInformation.normalizeUrl relay, subscriptions) |> Map.ofSeq
         { store with RelaySubscriptions = byAddress }
+
+    /// The accounts that logged in on a relay, or tried to: none when it wanted no login
+    let relayLogins (relay: string) (store: DomainStore) : (AuthorId * Nostra.Ndk.State.AuthStatus) list =
+        store.RelayLogins |> Map.tryFind (RelayInformation.normalizeUrl relay) |> Option.defaultValue []
+
+    /// The logins of each connected relay, by its address
+    let setRelayLogins (byRelay: Map<string, (AuthorId * Nostra.Ndk.State.AuthStatus) list>) (store: DomainStore) : DomainStore =
+        let byAddress = byRelay |> Map.toSeq |> Seq.map (fun (relay, logins) -> RelayInformation.normalizeUrl relay, logins) |> Map.ofSeq
+        { store with RelayLogins = byAddress }
 
     // Profile operations
 
