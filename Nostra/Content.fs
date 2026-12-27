@@ -5,7 +5,9 @@ open System.Text.RegularExpressions
 module Content =
   // A link ends at its last character that is not sentence punctuation, so a link that ends
   // a sentence leaves out the sentence's period while a link ending in "/" keeps it.
-  let private contentRegex = Regex(@"\bnostr:(?<nip27>(?:note|npub|naddr|nevent|nprofile)1\w+)\b|#(?<hashtag>\w+)\b|\b(?<reference>https?:\/\/\S*[^\s.,;:!?'"")\]}>])", RegexOptions.Compiled)
+  // A NIP-19 code is read with "nostr:" before it (NIP-27) or without: many write it bare. In a
+  // link it stays part of the link, which matches first.
+  let private contentRegex = Regex(@"\b(?:nostr:)?(?<nip27>(?:note|npub|naddr|nevent|nprofile)1\w+)\b|#(?<hashtag>\w+)\b|\b(?<reference>https?:\/\/\S*[^\s.,;:!?'"")\]}>])", RegexOptions.Compiled)
   let private imageExtensions = [| ".jpg"; ".jpeg"; ".png"; ".gif"; ".webp" |]
   let private videoExtensions = [| ".mp4"; ".webm"; ".mov"; ".m4v"; ".mkv"; ".ogv" |]
 

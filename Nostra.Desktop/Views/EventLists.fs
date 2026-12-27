@@ -385,6 +385,24 @@ module EventLists =
                 ]
             ])
 
+    /// A relay of a list of the relays someone receives private messages on (NIP-17, kind 10050):
+    /// they have no use to show, as all are for that
+    let messageRelayRow (url: string) (document: RelayDocument option) (status: RelayStatus option) (openPage: unit -> unit) (remove: (unit -> unit) option) : IView =
+        let controls = [
+            match remove with
+            | Some remove -> removeButton url "Take it out of the list" remove
+            | None -> ()
+        ]
+        rowCard [] (
+            DockPanel.create [
+                DockPanel.children [
+                    match status with
+                    | Some status -> Border.create [ Border.dock Dock.Left; Border.child (statusDot status) ]
+                    | None -> ()
+                    Common.relayRow url document openPage controls
+                ]
+            ])
+
     // ---- Media servers ----
 
     /// How a server is named in a list: its host, and its path if it has one

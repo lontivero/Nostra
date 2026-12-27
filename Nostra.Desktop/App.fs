@@ -25,6 +25,24 @@ module App =
         LastRefusal: string option
     }
 
+    /// A gift wrap of a private message (NIP-17) sent from here, for one member of its room: the
+    /// relays it went to (by relay key), those of the member's list of relays for private messages
+    type MessageWrap = {
+        Message: string
+        Member: string
+        Relays: Set<string>
+        Refused: Set<string>
+        LastRefusal: string option
+    }
+
+    /// A private message waiting for the relays its members receive messages on (kind 10050),
+    /// asked for as it was sent: it goes to those members once the relays answered
+    type PendingMessage = {
+        Rumor: Rumor
+        Secret: SecretKey
+        Members: AuthorId list
+    }
+
     /// What Search looks for on the relays, when it is not stored here
     type Lookup = {
         Subscription: SubscriptionId
@@ -51,6 +69,7 @@ module App =
         Navigation: Navigation.Model
         Home: Home.Model
         Notifications: Notifications.Model
+        Messages: Messages.Model
         Bookmarks: Bookmarks.Model
         Search: Search.Model
         Settings: Settings.Model
@@ -88,6 +107,19 @@ module App =
         // notifications.json, next to the accounts file
         NotificationsSeen: NotificationsStore.Saved
         NotificationsFile: string
+        // What each saved account read of its private messages, and the file it is saved in,
+        // messages.json, next to the accounts file
+        MessagesRead: MessagesStore.Saved
+        MessagesFile: string
+        // The subscription of the account's gift wraps, and the relays it names: those it
+        // receives private messages on (kind 10050), where others send them
+        MessagesSubscription: (SubscriptionId * string list) option
+        // The searches for the relays members of rooms receive messages on, and whom each is for
+        MessageRelaysSearches: Map<SubscriptionId, AuthorId list>
+        // The messages sent while their members' relays were being searched, by search
+        PendingMessages: Map<SubscriptionId, PendingMessage list>
+        // The gift wraps sent from here still waiting for answers, by event id (hex)
+        MessageWraps: Map<string, MessageWrap>
         // The subscription of the thread shown, for the replies, reposts, reactions and zaps of its note
         ThreadSubscription: SubscriptionId option
         // The subscription of the note whose info is shown, for the relays that have it
@@ -111,6 +143,22 @@ module App =
         | NavigationMsg of Navigation.Msg
         | HomeMsg of Home.Msg
         | NotificationsMsg of Notifications.Msg
+        | MessagesMsg of Messages.Msg
+        // A gift wrap for an account, from a relay: it may hold a private message (NIP-17)
+        | GiftWrapReceived of AuthorId * Event
+        // The messages gift wraps for an account held, and how many held none or could not be
+        // opened. `stored`: they are the ones Ndk held when the account was shown.
+        | ChatMessagesOpened of AuthorId * ChatMessage list * unopened: int * stored: bool
+        // Someone's list of the relays they receive private messages on (kind 10050)
+        | MessageRelaysReceived of Event
+        // The account changed its relays for private messages here: its gift wraps are asked there
+        | MessageRelaysListed of AuthorId * relays: string list
+        // The relays answered a search for the relays members of rooms receive messages on, or took too long
+        | MessageRelaysSearched of SubscriptionId
+        // Home asked for a private message to an author: the Messages page, on their room
+        | WriteTo of AuthorId
+        // A message'"'"'s content sent this: what it opens shows in Home, as from a note card
+        | FromMessages of Feed.Msg
         | BookmarksMsg of Bookmarks.Msg
         | SearchMsg of Search.Msg
         | SettingsMsg of Settings.Msg
@@ -231,11 +279,19 @@ module App =
             | Error error ->
                 eprintfn "The notifications file could not be read (%s): every notification counts as new." error
                 Map.empty
+        let messagesFile = MessagesStore.pathNextTo accountsFile
+        let messagesRead =
+            match MessagesStore.load messagesFile with
+            | Ok saved -> saved
+            | Error error ->
+                eprintfn "The messages file could not be read (%s): the messages until now count as read." error
+                Map.empty
         { Store = DomainStore.empty
           Ndk = ndk
           Navigation = Navigation.init () |> Navigation.withSavedAccounts saved
           Home = Home.init () |> Home.update (Home.FeedMsg (Feed.PicturesChanged settings.Pictures)) |> fst
           Notifications = Notifications.init None
+          Messages = Messages.init None None
           Bookmarks = Bookmarks.init ()
           Search = Search.init ()
           Settings = Settings.init settings.Pictures
@@ -255,6 +311,12 @@ module App =
           NextMiningId = 0
           NotificationsSeen = notificationsSeen
           NotificationsFile = notificationsFile
+          MessagesRead = messagesRead
+          MessagesFile = messagesFile
+          MessagesSubscription = None
+          MessageRelaysSearches = Map.empty
+          PendingMessages = Map.empty
+          MessageWraps = Map.empty
           ThreadSubscription = None
           EventInfoSubscription = None
           AuthorSubscription = None
@@ -355,17 +417,84 @@ module App =
             |> List.choose (fun event -> notificationOf (NdkClient.seenOn event.Id ndk) account event)
     }
 
+    // ---- Private messages (NIP-17) ----
+
+    let private toMessages (msg: Messages.Msg) = MessagesMsg msg
+
+    /// The relays an author receives private messages on: for the account shown, its list as
+    /// Settings > Relays has it (changed here at once); for others, the newest Ndk holds. None:
+    /// no list is known.
+    let private messageRelaysFor (author: AuthorId) (model: Model) =
+        if currentAccount model |> Option.exists (AuthorId.equals author) then
+            MessageRelays.known model.Settings.MessageRelays
+        else
+            messageRelaysOf author model.Ndk
+
+    /// Makes the account's subscription of gift wraps name `relays`, its relays for private
+    /// messages, when they changed: made again with the same id, which Ndk takes as a replacement
+    let private followMessageRelays (account: AuthorId) (relays: string list) (model: Model) =
+        let keys (urls: string list) = urls |> List.map RelayInformation.normalizeUrl |> Set.ofList
+        match model.MessagesSubscription with
+        | Some (subscription, named) when currentAccount model |> Option.exists (AuthorId.equals account) && keys named <> keys relays ->
+            subscribeMessages model.Ndk account relays subscription
+            { model with MessagesSubscription = Some (subscription, relays) }
+        | _ -> model
+
+    /// Saves what the account read of its private messages. A visited account is not saved, and
+    /// neither is what it read.
+    let private saveMessagesRead (account: AuthorId) (read: MessagesRead) (model: Model) =
+        if model.Navigation.Accounts |> List.exists (fun saved -> AuthorId.equals saved.PublicKey account) then
+            let saved = model.MessagesRead |> Map.add (AuthorId.toHex account) read
+            let cmd =
+                match MessagesStore.save model.MessagesFile saved with
+                | Ok () -> Cmd.none
+                | Error error ->
+                    let status = $"What was read of the messages could not be saved: {error}"
+                    eprintfn "%s" status
+                    Cmd.ofMsg (SetStatusMessage status)
+            { model with MessagesRead = saved }, cmd
+        else
+            model, Cmd.none
+
+    /// The account's private messages that Ndk holds in their gift wraps, opened with its secret
+    /// key, and how many it could not open (all of them, without the key). Off the UI thread:
+    /// each opening takes two key exchanges.
+    let private storedMessages (account: AuthorId) (secret: SecretKey option) (ndk: NdkClient.NdkClient) = async {
+        do! Async.SwitchToThreadPool ()
+        let giftWraps = NdkClient.events ndk |> List.filter (isGiftWrapFor account)
+        return
+            match secret with
+            | Some secret -> openGiftWraps secret giftWraps
+            | None -> [], giftWraps.Length
+    }
+
+    /// The account shown, with its secret key here, when it is `account`
+    let private secretOf (account: AuthorId) (model: Model) =
+        Navigation.currentAccount model.Navigation
+        |> Option.filter (fun shown -> AuthorId.equals shown.PublicKey account)
+        |> Option.bind _.SecretKey
+
     /// Shows an account (Navigation already has it as the current account): Ndk keeps its relays
     /// connected and fetches its profile, contacts and relay list, which start its feed.
     let private showAccount (account: AuthorId) (model: Model) =
         // Ndk connects the relays of the account's relay list, as it knows it now and as it changes
         NdkClient.addAccount account model.Ndk
+        // And logs in as the account on the relays that want a login, when the app has its key
+        // (before the subscriptions, which relays may refuse without it)
+        Navigation.currentAccount model.Navigation
+        |> Option.filter (fun shown -> AuthorId.equals shown.PublicKey account)
+        |> Option.iter (fun shown -> NdkClient.setSigner account shown.SecretKey model.Ndk)
         // Ndk keeps this subscription and sends it to every relay as it connects
         fetchAccountMetadata model.Ndk account
         // And these, of what tags the account, until the account is removed
         subscribeNotifications model.Ndk account
         // And its own reactions and deletions, which the note cards mark
         subscribeOwnReactions model.Ndk account
+        // And its private messages (NIP-17), on its relays for them too, as Ndk knows them now:
+        // made again when they change
+        let messageRelays = messageRelaysOf account model.Ndk |> Option.defaultValue []
+        let messagesSubscription = messagesSubscriptionId ()
+        subscribeMessages model.Ndk account messageRelays messagesSubscription
         // What Ndk stored about the account is shown now: relays sending the same events
         // again are ignored by Ndk, so they only deliver newer versions.
         let storedAccountMsgs =
@@ -398,19 +527,31 @@ module App =
                      |> Option.map (fun event -> NostrMediaServersReceived (account, event.CreatedAt, Blossom.serversOf event))
                      |> Option.toList
               for kind in [ Kind.Contacts; Kind.RelayList; Kind.Metadata ] do
-                  yield! storedList kind |> Option.map NostrListReceived |> Option.toList ]
+                  yield! storedList kind |> Option.map NostrListReceived |> Option.toList
+              yield! storedList Kind.DirectMessageRelays |> Option.map MessageRelaysReceived |> Option.toList ]
+        // The messages sent before the app first opened the account's count as read
+        let read, isNewRead =
+            match model.MessagesRead |> Map.tryFind (AuthorId.toHex account) with
+            | Some read -> read, false
+            | None -> { Since = DateTime.UtcNow; Rooms = Map.empty }, true
         let model =
             { model with
                 Store = { model.Store with CurrentUser = Some account }
                 // Those that came after it last looked are new
                 Notifications = Notifications.init (model.NotificationsSeen |> Map.tryFind (AuthorId.toHex account))
+                Messages = Messages.init (Some account) (Some read)
+                MessagesSubscription = Some (messagesSubscription, messageRelays)
                 Settings =
                     { model.Settings with
                         ProofOfWork = ProofOfWork.ofAccount account model.ProofOfWork
                         // Settings > Account: the account's page, which the relay snapshots keep up to date
                         Profile = Some (Author.init account) } }
+        let model, savedRead = if isNewRead then saveMessagesRead account read model else model, Cmd.none
         model,
         Cmd.batch [
+            savedRead
+            UICmd.ofAsyncPerform (storedMessages account (secretOf account model)) model.Ndk (fun (messages, unopened) ->
+                ChatMessagesOpened (account, messages, unopened, true))
             Cmd.ofMsg (SettingsMsg (Settings.ProfileMsg (Author.DetailsFound (account, authorDetails account model))))
             yield! (storedAccountMsgs @ storedLists @ storedReactions) |> List.map Cmd.ofMsg
             // The relays answer at all-EOSE (AccountMetadataEnded), or not at all
@@ -423,6 +564,8 @@ module App =
     /// link previews, relays, deliveries) is kept.
     let private leaveAccount (account: AuthorId) (model: Model) =
         NdkClient.removeAccount account model.Ndk
+        // The connections it logged in on stay logged in until they end
+        NdkClient.setSigner account None model.Ndk
         model.ThreadSubscription |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
         model.EventInfoSubscription |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
         model.AuthorSubscription |> Option.iter (fun (_, subscription) -> NdkClient.unsubscribe subscription model.Ndk)
@@ -431,6 +574,12 @@ module App =
         { model with
             Home = Home.forAnotherAccount model.Home
             Notifications = Notifications.init None
+            // Ndk closed the subscription of its gift wraps with the account. Sent messages still
+            // waiting for relays are dropped with the page that shows them.
+            Messages = Messages.init None None
+            MessagesSubscription = None
+            PendingMessages = Map.empty
+            MessageWraps = Map.empty
             Bookmarks = Bookmarks.init ()
             // A lookup belonged to the account: Ndk closed it with the account
             Search = { model.Search with Status = (match model.Search.Status with Search.Looking _ -> Search.Idle | status -> status) }
@@ -511,12 +660,25 @@ module App =
         | Navigation.NoOp -> model, Cmd.none
         // The notifications shown are seen: when the page opens, and what came while it was open
         // when it is left
-        | Navigation.PageChanged page ->
-            match previousPage, page with
-            | NotificationsPage, NotificationsPage -> model, Cmd.none
-            | _, NotificationsPage -> updateNotifications (currentAccount model) (Notifications.Opened DateTime.UtcNow) model
-            | NotificationsPage, _ -> updateNotifications (currentAccount model) (Notifications.Left DateTime.UtcNow) model
-            | _ -> model, Cmd.none
+        | Navigation.PageChanged page
+        | Navigation.PageChosen page ->
+            // The room shown is read while the page is. Chosen in the sidebar, the page shows the
+            // list of chats; back on it, the chat shown before.
+            let messagesCmd =
+                match previousPage, page with
+                | _, MessagesPage when (match extMsg with Navigation.PageChosen _ -> true | _ -> false) ->
+                    Cmd.batch [ Cmd.ofMsg (MessagesMsg Messages.CloseRoom); Cmd.ofMsg (MessagesMsg Messages.PageShown) ]
+                | MessagesPage, MessagesPage -> Cmd.none
+                | _, MessagesPage -> Cmd.ofMsg (MessagesMsg Messages.PageShown)
+                | MessagesPage, _ -> Cmd.ofMsg (MessagesMsg Messages.PageLeft)
+                | _ -> Cmd.none
+            let model, cmd =
+                match previousPage, page with
+                | NotificationsPage, NotificationsPage -> model, Cmd.none
+                | _, NotificationsPage -> updateNotifications (currentAccount model) (Notifications.Opened DateTime.UtcNow) model
+                | NotificationsPage, _ -> updateNotifications (currentAccount model) (Notifications.Left DateTime.UtcNow) model
+                | _ -> model, Cmd.none
+            model, Cmd.batch [ cmd; messagesCmd ]
         | Navigation.AccountSwitched (previous, current) ->
             // On the notifications page, the account left saw what came while it was shown, and
             // the account shown now sees its own
@@ -541,7 +703,10 @@ module App =
                     |> Option.defaultValue (formatAuthorId current)
                 let status =
                     if shown.Navigation.Visit.IsSome then $"Viewing the feed of {name}" else $"Switched to account: {name}"
-                shown, Cmd.batch [ seenCmd; cmd; openedCmd; Cmd.ofMsg (SetStatusMessage status) ]
+                // On the messages page, the new account's room shown is read
+                let messagesCmd =
+                    if shown.Navigation.CurrentPage = MessagesPage then Cmd.ofMsg (MessagesMsg Messages.PageShown) else Cmd.none
+                shown, Cmd.batch [ seenCmd; cmd; openedCmd; messagesCmd; Cmd.ofMsg (SetStatusMessage status) ]
             // A visit started without an account ended: there is no feed to show
             | None ->
                 { left with Store = { left.Store with CurrentUser = None } }, seenCmd
@@ -645,6 +810,13 @@ module App =
     let private toProfileEditor (msg: ProfileEditor.Msg) =
         SettingsMsg (Settings.ProfileEditorMsg msg)
 
+    /// What a delivery of the account's list of relays for private messages is called. Settings >
+    /// Relays shows what the relays did with it.
+    let private messageRelaysWhat = "The list of message relays"
+
+    let private toMessageRelays (msg: MessageRelays.Msg) =
+        SettingsMsg (Settings.MessageRelaysMsg msg)
+
     /// Uploads a file to the account's media servers (Settings > Media), in the order of its list,
     /// off the UI thread, and answers with what the server says of it or why none took it
     let private uploadToMediaServers (model: Model) (media: ClipboardMedia.Media) (answer: Result<Blossom.BlobDescriptor, string> -> Msg) =
@@ -668,6 +840,7 @@ module App =
             Cmd.ofMsg (toMediaServers MediaServers.SearchEnded)
             Cmd.ofMsg (toFollows Follows.SearchEnded)
             Cmd.ofMsg (toAccountRelays AccountRelays.SearchEnded)
+            Cmd.ofMsg (toMessageRelays MessageRelays.SearchEnded)
             Cmd.ofMsg (toProfileEditor ProfileEditor.SearchEnded)
             Cmd.ofMsg (SettingsMsg (Settings.ProfileMsg (Author.SearchEnded account))) ]
 
@@ -681,6 +854,8 @@ module App =
             Cmd.ofMsg (toAccountRelays (AccountRelays.DeliveryChanged (deliveryStatus delivery)))
         elif delivery.What = profileWhat then
             Cmd.ofMsg (toProfileEditor (ProfileEditor.DeliveryChanged (deliveryStatus delivery)))
+        elif delivery.What = messageRelaysWhat then
+            Cmd.ofMsg (toMessageRelays (MessageRelays.DeliveryChanged (deliveryStatus delivery)))
         else
             Cmd.none
 
@@ -725,6 +900,90 @@ module App =
                 return picture
     }
 
+    /// Asks for the relays these authors receive private messages on, those Ndk has no list of
+    /// and that no search asks for already, of the relays they write to too. The others are known.
+    let private searchMessageRelays (authors: AuthorId list) (model: Model) =
+        let searched = model.MessageRelaysSearches |> Map.values |> Seq.concat |> Seq.map AuthorId.toHex |> Set.ofSeq
+        let wanted =
+            authors
+            |> List.distinctBy AuthorId.toHex
+            |> List.filter (fun author -> (messageRelaysFor author model).IsNone && not (searched.Contains (AuthorId.toHex author)))
+        if wanted.IsEmpty then
+            model, None, Cmd.none
+        else
+            let relays = wanted |> List.collect (fun author -> writeRelaysOf (Some author) model |> List.truncate 3)
+            let subscription = fetchMessageRelays model.Ndk (currentAccount model) wanted relays
+            { model with MessageRelaysSearches = Map.add subscription wanted model.MessageRelaysSearches },
+            Some subscription,
+            // At all-EOSE, or after this
+            UICmd.ofAsyncPerform (fun () -> Async.Sleep 8000) () (fun () -> MessageRelaysSearched subscription)
+
+    /// What the Messages page knows of these authors' relays for private messages: those known
+    let private knownMessageRelays (authors: AuthorId list) (model: Model) =
+        authors |> List.choose (fun author -> messageRelaysFor author model |> Option.map (fun relays -> author, relays))
+
+    /// Seals a private message for each of `members` and sends each gift wrap to the relays that
+    /// member receives private messages on, and nowhere else (NIP-17). A member whose relays are
+    /// not known yet waits for a search of them, unless `searched`: then they have none.
+    let private deliverMessage (pending: PendingMessage) (searched: bool) (model: Model) =
+        let messageId = EventId.toHex pending.Rumor.Id
+        let isYou (author: AuthorId) = AuthorId.equals author pending.Rumor.PubKey
+        let notDelivered (author: AuthorId) (reason: string) =
+            Cmd.ofMsg (toMessages (Messages.DeliveryChanged (messageId, AuthorId.toHex author, Messages.NotDelivered reason)))
+        let ready, waiting =
+            if searched then pending.Members, []
+            else pending.Members |> List.partition (fun author -> (messageRelaysFor author model).IsSome)
+        let now = DateTime.UtcNow
+        let model, cmds =
+            ready
+            |> List.fold (fun (model: Model, cmds) author ->
+                match messageRelaysFor author model |> Option.defaultValue [] with
+                | [] ->
+                    let reason =
+                        if isYou author then "you have no relays for private messages (kind 10050): set them in Settings > Relays"
+                        else "they have no relays for private messages (kind 10050), and cannot receive any yet"
+                    model, notDelivered author reason :: cmds
+                | relays ->
+                    let giftWrap = GiftWrap.create pending.Secret author now pending.Rumor
+                    match NdkClient.publishTo relays giftWrap model.Ndk with
+                    | [] -> model, notDelivered author "none of their relays for private messages is a relay's address" :: cmds
+                    | sentTo ->
+                        let wrap = { Message = messageId; Member = AuthorId.toHex author; Relays = Set.ofList sentTo; Refused = Set.empty; LastRefusal = None }
+                        { model with MessageWraps = Map.add (EventId.toHex giftWrap.Id) wrap model.MessageWraps }, cmds) (model, [])
+        match waiting with
+        | [] -> model, Cmd.batch cmds
+        | waiting ->
+            let model, subscription, searchCmd = searchMessageRelays waiting model
+            let waitingFor =
+                // Asked by a search under way already: the message waits for that one
+                subscription
+                |> Option.orElse (model.MessageRelaysSearches |> Map.tryFindKey (fun _ authors -> authors |> List.exists (fun author -> waiting |> List.exists (AuthorId.equals author))))
+            match waitingFor with
+            | Some subscription ->
+                let others = model.PendingMessages |> Map.tryFind subscription |> Option.defaultValue []
+                { model with PendingMessages = Map.add subscription (others @ [ { pending with Members = waiting } ]) model.PendingMessages },
+                Cmd.batch (searchCmd :: cmds)
+            | None -> model, Cmd.batch (cmds @ (waiting |> List.map (fun author -> notDelivered author "their relays for private messages could not be asked for")))
+
+    /// Writes a private message from the account shown to the members of a room
+    let private sendMessage (members: AuthorId list) (content: string) (model: Model) =
+        match Navigation.currentAccount model.Navigation with
+        | Some { PublicKey = account; SecretKey = Some secret } ->
+            let receivers = ChatMessage.othersFor account members
+            let rumor = PrivateMessage.create account receivers DateTime.UtcNow None None content
+            match ChatMessage.ofRumor rumor with
+            | Some message ->
+                // Shown at once, waiting for the relays
+                let shown, sent = Messages.update (Messages.Sent message) model.Messages
+                let model = { model with Messages = shown }
+                let model, deliverCmd = deliverMessage { Rumor = rumor; Secret = secret; Members = message.Members } false model
+                // What its content shows, drawn as a note's
+                let wanted = Feed.wantedBy [ content ] |> List.map (Home.FeedMsg >> HomeMsg >> Cmd.ofMsg)
+                model, sent, Cmd.batch (deliverCmd :: wanted)
+            | None -> model, [], Cmd.none
+        | _ ->
+            model, [], Cmd.ofMsg (SetStatusMessage "Cannot send the message: add the account's secret key in Settings > Account")
+
     let rec private handleHomeExternal (model: Model) (extMsg: Home.ExternalMsg) =
         match extMsg with
         | Home.NoOp -> Cmd.none
@@ -745,6 +1004,7 @@ module App =
         | Home.WatchRelay relay -> Cmd.ofMsg (RelayShown relay)
         | Home.UnwatchAuthor -> Cmd.ofMsg AuthorClosed
         | Home.ViewFeedOf author -> Cmd.ofMsg (NavigationMsg (Navigation.VisitAccount author))
+        | Home.MessageTo author -> Cmd.ofMsg (WriteTo author)
         | Home.ShowHome -> Cmd.ofMsg (NavigationMsg (Navigation.NavigateTo HomePage))
         // Closed with its Back button, so on Home
         | Home.ReturnTo page when model.Navigation.CurrentPage = HomePage -> Cmd.ofMsg (NavigationMsg (Navigation.GoBackTo page))
@@ -1203,6 +1463,24 @@ module App =
                 ]
             | _ ->
                 Cmd.ofMsg (toAccountRelays (AccountRelays.DeliveryChanged "Not published: the account has no secret key here."))
+        | Settings.MessageRelaysChanged (tags, content, publishedAt) ->
+            match Navigation.currentAccount model.Navigation with
+            | Some { PublicKey = account; SecretKey = Some _ } ->
+                // To the shared relays and the account's write relays (publishEvent's outbox),
+                // where others look for it, and to the relays of the list before and after
+                let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
+                let relays = enabledRelays @ MessageRelays.relays model.Settings.MessageRelays @ PrivateMessage.Relays.relays tags
+                let notSent = Cmd.ofMsg (toMessageRelays (MessageRelays.DeliveryChanged "Not published: there is no relay to send it to."))
+                let bits = accountProofOfWork model
+                Cmd.batch [
+                    // The account's gift wraps are asked of the new relays at once
+                    Cmd.ofMsg (MessageRelaysListed (account, PrivateMessage.Relays.relays tags))
+                    if bits > 0 then
+                        Cmd.ofMsg (toMessageRelays (MessageRelays.DeliveryChanged $"Computing its proof of work ({bits} bits) before publishing it…"))
+                    publish model messageRelaysWhat (ReplaceableList (Kind.DirectMessageRelays, tags, content, publishedAt)) bits relays notSent
+                ]
+            | _ ->
+                Cmd.ofMsg (toMessageRelays (MessageRelays.DeliveryChanged "Not published: the account has no secret key here."))
         | Settings.BroadcastRelayList ->
             match currentAccount model with
             | Some account ->
@@ -1297,6 +1575,51 @@ module App =
 
         { model with Store = newStore; Home = newHome; Navigation = newNavigation }, Cmd.none
 
+    /// What the Messages page asks of the account shown
+    let rec private handleMessagesExternal (model: Model) (extMsg: Messages.ExternalMsg) : Model * Cmd<Msg> =
+        match extMsg with
+        | Messages.SendMessage (members, content) ->
+            let model, sent, cmd = sendMessage members content model
+            let model, sentCmd = handleMessagesExternals sent model
+            model, Cmd.batch [ cmd; sentCmd ]
+        | Messages.ReadChanged read ->
+            match model.Messages.Account with
+            | Some account -> saveMessagesRead account read model
+            | None -> model, Cmd.none
+        | Messages.RelaysWanted authors ->
+            let known = knownMessageRelays authors model
+            let model, _, searchCmd = searchMessageRelays authors model
+            model,
+            Cmd.batch [
+                if not known.IsEmpty then Cmd.ofMsg (toMessages (Messages.RelaysFound known))
+                searchCmd
+            ]
+        | Messages.ProfilesWanted authors ->
+            model, Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ProfilesWanted authors)))
+        | Messages.ResolveAddresses addresses ->
+            model,
+            Cmd.batch [
+                for address in addresses ->
+                    UICmd.ofAsyncPerform lookupNip05 address (fun found -> toMessages (Messages.AddressResolved (address, found)))
+            ]
+        | Messages.OpenAuthor author -> model, openInHome model (Feed.ViewAuthor author)
+        | Messages.OpenRelaySettings ->
+            model,
+            Cmd.batch [
+                Cmd.ofMsg (SettingsMsg (Settings.SwitchTab Settings.RelaysTab))
+                Cmd.ofMsg (NavigationMsg (Navigation.NavigateTo SettingsPage)) ]
+
+    and private handleMessagesExternals (extMsgs: Messages.ExternalMsg list) (model: Model) =
+        extMsgs
+        |> List.fold (fun (model, cmds) extMsg ->
+            let model, cmd = handleMessagesExternal model extMsg
+            model, cmd :: cmds) (model, [])
+        |> fun (model, cmds) -> model, Cmd.batch (List.rev cmds)
+
+    let private updateMessages (msg: Messages.Msg) (model: Model) =
+        let updated, extMsgs = Messages.update msg model.Messages
+        handleMessagesExternals extMsgs { model with Messages = updated }
+
     let private updateModel (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         match msg with
         | NavigationMsg subMsg ->
@@ -1310,6 +1633,98 @@ module App =
             let newHome, extMsg = Home.update subMsg model.Home
             let cmd = handleHomeExternal model extMsg
             { model with Home = newHome }, cmd
+
+        | MessagesMsg subMsg -> updateMessages subMsg model
+
+        // Opened off the UI thread: each takes two key exchanges, and relays send hundreds at once
+        | GiftWrapReceived (account, giftWrap) ->
+            if currentAccount model |> Option.exists (AuthorId.equals account) then
+                match secretOf account model with
+                | Some secret ->
+                    let opened () = async {
+                        do! Async.SwitchToThreadPool ()
+                        return openGiftWraps secret [ giftWrap ]
+                    }
+                    model, UICmd.ofAsyncPerform opened () (fun (messages, unopened) -> ChatMessagesOpened (account, messages, unopened, false))
+                | None -> model, Cmd.ofMsg (ChatMessagesOpened (account, [], 1, false))
+            else
+                model, Cmd.none
+
+        | ChatMessagesOpened (account, messages, unopened, stored) ->
+            if currentAccount model |> Option.exists (AuthorId.equals account) then
+                let model, receivedCmd = updateMessages (Messages.Received messages) model
+                let model, unopenedCmd = if unopened > 0 then updateMessages (Messages.NotOpened unopened) model else model, Cmd.none
+                let model, loadedCmd = if stored then updateMessages Messages.Loaded model else model, Cmd.none
+                let authors = messages |> List.collect _.Members |> List.distinctBy AuthorId.toHex
+                model,
+                Cmd.batch [
+                    receivedCmd; unopenedCmd; loadedCmd
+                    // Their names and pictures, and where to answer them
+                    if not authors.IsEmpty then
+                        Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ProfilesWanted authors)))
+                    // What their contents show, drawn as notes': who they mention, the notes
+                    // they quote, the cards of their links
+                    yield! Feed.wantedBy (messages |> List.map _.Content) |> List.map (Home.FeedMsg >> HomeMsg >> Cmd.ofMsg)
+                    match knownMessageRelays authors model with
+                    | [] -> ()
+                    | known -> Cmd.ofMsg (toMessages (Messages.RelaysFound known))
+                ]
+            else
+                model, Cmd.none
+
+        | MessageRelaysReceived event ->
+            let author = event.PubKey
+            // Relays send older versions too: the newest Ndk holds, unless this one is newer
+            let relays =
+                match messageRelaysOf author model.Ndk with
+                | Some relays when
+                    NdkClient.events model.Ndk
+                    |> List.exists (fun held -> held.Kind = Kind.DirectMessageRelays && AuthorId.equals held.PubKey author && held.CreatedAt > event.CreatedAt) ->
+                    relays
+                | _ -> PrivateMessage.Relays.relays event.Tags
+            let isAccount = currentAccount model |> Option.exists (AuthorId.equals author)
+            let model = if isAccount then followMessageRelays author relays model else model
+            model,
+            Cmd.batch [
+                if isAccount then
+                    Cmd.ofMsg (toMessageRelays (MessageRelays.ListReceived event))
+                Cmd.ofMsg (toMessages (Messages.RelaysFound [ author, relays ]))
+            ]
+
+        | MessageRelaysListed (account, relays) ->
+            followMessageRelays account relays model,
+            Cmd.ofMsg (toMessages (Messages.RelaysFound [ account, relays ]))
+
+        | MessageRelaysSearched subscription ->
+            match model.MessageRelaysSearches |> Map.tryFind subscription with
+            | Some authors ->
+                // Closed at all-EOSE already, unless it took too long
+                NdkClient.unsubscribe subscription model.Ndk
+                let pending = model.PendingMessages |> Map.tryFind subscription |> Option.defaultValue []
+                let model =
+                    { model with
+                        MessageRelaysSearches = Map.remove subscription model.MessageRelaysSearches
+                        PendingMessages = Map.remove subscription model.PendingMessages }
+                // Those of whom no list came have none
+                let found = authors |> List.map (fun author -> author, messageRelaysFor author model |> Option.defaultValue [])
+                let model, cmds =
+                    pending
+                    |> List.fold (fun (model, cmds) message ->
+                        let model, cmd = deliverMessage message true model
+                        model, cmd :: cmds) (model, [])
+                model, Cmd.batch (Cmd.ofMsg (toMessages (Messages.RelaysFound found)) :: cmds)
+            | None -> model, Cmd.none
+
+        // A picture, a mention, a hashtag, a quoted note... over Home's pages, and Back comes back
+        | FromMessages feedMsg -> model, openInHome model feedMsg
+
+        | WriteTo author ->
+            let model, cmd = updateMessages (Messages.OpenWith [ author ]) model
+            model,
+            Cmd.batch [
+                cmd
+                Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ProfilesWanted [ author ])))
+                Cmd.ofMsg (NavigationMsg (Navigation.NavigateTo MessagesPage)) ]
 
         | NotificationsMsg subMsg ->
             updateNotifications (currentAccount model) subMsg model
@@ -1528,6 +1943,19 @@ module App =
                         DomainStore.logRelay relay { At = now; Kind = LogConnectionFailed; Message = error } store
                     | _ -> store)
                     (DomainStore.setRelaySubscriptions snapshot.RelaySubscriptions model.Store)
+            // So does a login that failed (NIP-42), when a snapshot first sees it
+            let store =
+                snapshot.RelayLogins
+                |> Map.fold (fun store relay logins ->
+                    let before = DomainStore.relayLogins relay model.Store
+                    logins
+                    |> List.fold (fun store (account, status) ->
+                        match status with
+                        | Nostra.Ndk.State.AuthenticationFailed reason
+                            when not (before |> List.exists (fun (known, was) -> AuthorId.equals known account && was = status)) ->
+                            DomainStore.logRelay relay { At = now; Kind = LogLoginFailed account; Message = reason } store
+                        | _ -> store) store) store
+                |> DomainStore.setRelayLogins snapshot.RelayLogins
             { model with
                 Store = store
                 RelayStatuses = snapshot.Relays
@@ -1946,12 +2374,35 @@ module App =
                     model, Cmd.ofMsg (toFollows (Follows.DeliveryChanged "Not published: its proof of work was canceled. Your relays still have the list before this change."))
                 elif what = relayListWhat then
                     model, Cmd.ofMsg (toAccountRelays (AccountRelays.DeliveryChanged "Not published: its proof of work was canceled. Your relays still have the list before this change."))
+                elif what = messageRelaysWhat then
+                    model, Cmd.ofMsg (toMessageRelays (MessageRelays.DeliveryChanged "Not published: its proof of work was canceled. Your relays still have the list before this change."))
                 elif what = profileWhat then
                     model, Cmd.ofMsg (toProfileEditor (ProfileEditor.DeliveryChanged "Not published: its proof of work was canceled. Your relays still have your profile before this change."))
                 else
                     model, onFailure
             | None, _ ->
                 model, Cmd.none
+
+        // A gift wrap of a private message sent from here: delivered once a relay of the member's
+        // took it, not delivered once all refused it
+        | PublishResult (relayUrl, eventId, accepted, reason) when model.MessageWraps.ContainsKey (EventId.toHex eventId) ->
+            let key = EventId.toHex eventId
+            let wrap = model.MessageWraps[key]
+            let relay = NdkClient.relayKey relayUrl |> Option.defaultValue relayUrl
+            let changed delivery = Cmd.ofMsg (toMessages (Messages.DeliveryChanged (wrap.Message, wrap.Member, delivery)))
+            if not (wrap.Relays.Contains relay) then
+                model, Cmd.none
+            elif accepted then
+                { model with MessageWraps = Map.remove key model.MessageWraps }, changed Messages.Delivered
+            else
+                let refused = { wrap with Refused = wrap.Refused.Add relay; LastRefusal = Some $"{relayUrl}: {reason}" }
+                if refused.Refused.Count >= refused.Relays.Count then
+                    let reason =
+                        if refused.Relays.Count = 1 then $"their relay refused it ({refused.LastRefusal.Value})"
+                        else $"their {refused.Relays.Count} relays refused it (last, {refused.LastRefusal.Value})"
+                    { model with MessageWraps = Map.remove key model.MessageWraps }, changed (Messages.NotDelivered reason)
+                else
+                    { model with MessageWraps = Map.add key refused model.MessageWraps }, Cmd.none
 
         | PublishResult (relayUrl, eventId, accepted, reason) ->
             let key = EventId.toHex eventId
@@ -2004,6 +2455,7 @@ module App =
         let wanted =
             (model.Settings.Relays.Relays |> List.map _.Url)
             @ (AccountRelays.relays model.Settings.AccountRelays |> List.map _.Url)
+            @ MessageRelays.relays model.Settings.MessageRelays
             @ Home.relaysShown model.Home
             |> List.filter (fun relay -> (DomainStore.relayDocument relay model.Store).IsNone)
             |> List.distinctBy RelayInformation.normalizeUrl
@@ -2022,8 +2474,32 @@ module App =
         if obj.ReferenceEquals(feed, model.Home.Feed) then model, cmd
         else { model with Home = { model.Home with Feed = feed } }, cmd
 
+    /// Wraps `updateModel`: Ndk logs in as the account shown (NIP-42) with its secret key, on the
+    /// relays that want a login, and is told when the account is given its key, or stripped of
+    /// it. `showAccount` and `leaveAccount` tell it when the account shown changes.
+    /// The account's private messages are opened again with the key given, or closed without it.
+    let private followSecretKey (previous: Model) (model: Model, cmd: Cmd<Msg>) =
+        if LanguagePrimitives.PhysicalEquality previous.Navigation model.Navigation then
+            model, cmd
+        else
+            match Navigation.currentAccount previous.Navigation, Navigation.currentAccount model.Navigation with
+            | Some before, Some after when AuthorId.equals before.PublicKey after.PublicKey ->
+                let keyOf (account: Account) = account.SecretKey |> Option.map SecretKey.toBytes
+                if keyOf before <> keyOf after then
+                    NdkClient.setSigner after.PublicKey after.SecretKey model.Ndk
+                    let account = after.PublicKey
+                    let messages = { Messages.init (Some account) model.Messages.Read with IsShown = model.Messages.IsShown }
+                    { model with Messages = messages },
+                    Cmd.batch [
+                        cmd
+                        UICmd.ofAsyncPerform (storedMessages account after.SecretKey) model.Ndk (fun (messages, unopened) ->
+                            ChatMessagesOpened (account, messages, unopened, true)) ]
+                else
+                    model, cmd
+            | _ -> model, cmd
+
     let update (msg: Msg) (model: Model) : Model * Cmd<Msg> =
-        updateModel msg model |> saveAccounts model |> askRelayDocuments |> withFeedAccount
+        updateModel msg model |> saveAccounts model |> followSecretKey model |> askRelayDocuments |> withFeedAccount
 
     /// Home before an account is added: there is no feed to show
     let private welcomeView dispatch : Avalonia.FuncUI.Types.IView =
@@ -2050,6 +2526,21 @@ module App =
             ]
         ]
 
+    /// Whether the account shown follows an author
+    let private follows (model: Model) (author: AuthorId) =
+        model.Home.FollowedAuthors.Contains (authorIdToBytes author)
+
+    /// Why the account shown cannot send private messages: none when it can
+    let private whyCannotMessage (model: Model) =
+        match Navigation.currentAccount model.Navigation with
+        | None -> Some "Add an account to send private messages."
+        | Some { SecretKey = None } -> Some "This account has no secret key here: messages are sealed and signed with it. Add it in Settings > Account."
+        | Some _ ->
+            match MessageRelays.known model.Settings.MessageRelays with
+            | None -> Some "Looking for your relays for private messages on your relays…"
+            | Some [] -> Some "You have no relays for private messages (kind 10050): no one could answer you, and your other clients would not have what you send. Add them in Settings > Relays."
+            | Some _ -> None
+
     let private contentView (model: Model) dispatch =
         let goBack () = dispatch (NavigationMsg Navigation.GoBack)
         match model.Navigation.CurrentPage with
@@ -2066,6 +2557,10 @@ module App =
 
         | NotificationsPage ->
             Notifications.view model.Store model.Home.Feed (currentAccount model) model.Notifications goBack (FromNotifications >> dispatch) (NotificationsMsg >> dispatch)
+
+        | MessagesPage ->
+            let relaysMissing = MessageRelays.known model.Settings.MessageRelays = Some []
+            Messages.view model.Store model.Home.Feed (follows model) (whyCannotMessage model) relaysMissing model.Messages goBack (FromMessages >> dispatch) (MessagesMsg >> dispatch)
 
         | BookmarksPage ->
             Bookmarks.view model.Bookmarks goBack (BookmarksMsg >> dispatch)
@@ -2087,7 +2582,9 @@ module App =
                 // bell counts them while it is not shown.
                 let unread =
                     if model.Navigation.CurrentPage = NotificationsPage then 0 else Notifications.unread model.Notifications
-                Navigation.view model.Navigation model.Stats (model.Settings.Pictures.ProfilePictures <> DoNotDisplay) unread (NavigationMsg >> dispatch)
+                // Messages count the unread of the account's chats, the page shown or not
+                let unreadMessages = Messages.unread (follows model) model.Messages
+                Navigation.view model.Navigation model.Stats (model.Settings.Pictures.ProfilePictures <> DoNotDisplay) unread unreadMessages (NavigationMsg >> dispatch)
 
                 // Main content area, under the bar of a visit. The bar comes after the content,
                 // so the content keeps its place among the children when the bar comes and goes.
@@ -2123,6 +2620,14 @@ module App =
                 for account in NdkClient.accounts ndk do
                     notificationOf [ relayUrl ] account event
                     |> Option.iter (fun notification -> dispatch (NotificationReceived (account, notification)))
+            // A private message, maybe (NIP-17): only the account it is for can tell
+            if event.Kind = Kind.GiftWrap then
+                for account in NdkClient.accounts ndk do
+                    if isGiftWrapFor account event then
+                        dispatch (GiftWrapReceived (account, event))
+            // Where someone receives private messages: the account's, or a member's of a room
+            if event.Kind = Kind.DirectMessageRelays then
+                dispatch (MessageRelaysReceived event)
             match classifyEvent relayUrl event with
             // What Search looks for, whatever its kind: it opens as a thread, not in the feed
             | _ when isLookupSubscription subscriptionId -> dispatch (LookupEventReceived (subscriptionId, relayUrl, event))
@@ -2191,6 +2696,8 @@ module App =
                     dispatch (AuthorSearchEnded subscriptionId)
                 if isLookupSubscription subscriptionId then
                     dispatch (LookupEnded subscriptionId)
+                if isMessageRelaysSubscription subscriptionId then
+                    dispatch (MessageRelaysSearched subscriptionId)
                 if isNoteListSubscription subscriptionId then
                     dispatch (NotesLoadEnded subscriptionId)
                 if isAccountMetadataSubscription subscriptionId then

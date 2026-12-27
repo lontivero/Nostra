@@ -99,16 +99,16 @@ module Mentions =
     let private shownNip05 (address: string) =
         if address.StartsWith "_@" then address.Substring 2 else address
 
-    // The names an author is found by: display name, name, and the name of their NIP-05 address
-    // (its domain for "_@domain")
+    // The names an author is found by: display name, name, and their NIP-05 address, whole and
+    // its name alone (the domain for "_@domain")
     let private searchNames (profile: UserProfile) =
         let nip05Name = profile.Nip05 |> Option.map (fun address -> (shownNip05 address).Split('@')[0])
-        [ profile.DisplayName; profile.Name; nip05Name ]
+        [ profile.DisplayName; profile.Name; nip05Name; profile.Nip05 |> Option.map shownNip05 ]
         |> List.choose id
         |> List.filter (String.IsNullOrWhiteSpace >> not)
         |> List.map folded
 
-    let private wordSeparators = [| ' '; '_'; '-'; '.'; '|'; '/'; '(' |]
+    let private wordSeparators = [| ' '; '_'; '-'; '.'; '|'; '/'; '('; '@' |]
 
     /// How well an author's names match what was typed: 0 a name starts with it, 1 a word of a
     /// name does, 2 a name has it anywhere. None: none has it.

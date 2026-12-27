@@ -269,9 +269,9 @@ module NostrService =
         | _ -> OtherEvent
 
     /// The kinds of events that tell someone something (see `notificationOf`): replies, quotes
-    /// and mentions (notes), comments (NIP-22), reactions, zap receipts, and direct messages:
-    /// NIP-04's, and NIP-17's in gift wraps
-    let notificationKinds = [ Kind.Text; Kind.Comment; Kind.Reaction; Kind.ZapReceipt; Kind.Encrypted; Kind.GiftWrap ]
+    /// and mentions (notes), comments (NIP-22), reactions, zap receipts, and NIP-04's direct
+    /// messages. Private messages (NIP-17) have a page of their own.
+    let notificationKinds = [ Kind.Text; Kind.Comment; Kind.Reaction; Kind.ZapReceipt; Kind.Encrypted ]
 
     /// Whether an event may tell someone something: it is of a notification kind, and tags
     /// someone ("p"). Cheaper than `notificationOf`, which it comes before.
@@ -298,7 +298,7 @@ module NostrService =
     ///   reactions also copy the other "p" tags of the note;
     /// - a zap of its note or of the account: the receipt's "p" tag names who was paid, and its
     ///   author is the zap's server, not who paid;
-    /// - a direct message (NIP-04), or a gift wrap (NIP-17), whose sender is sealed inside.
+    /// - a direct message (NIP-04).
     /// None for the account's own events, and for those that do not tag it.
     let notificationOf (relays: string list) (account: AuthorId) (event: Event) : Notification option =
         let accountHex = AuthorId.toHex account
@@ -328,8 +328,6 @@ module NostrService =
                     notification zap.Sender zap.Note (Zapped (sats, zap.Comment))
                 | _ -> None
             | Kind.Encrypted when byOthers -> notification (Some event.PubKey) None DirectMessage
-            // Signed by a key made for it: its sender is inside
-            | Kind.GiftWrap -> notification None None PrivateMessage
             | _ -> None
 
     let private newSubscriptionId (prefix: string) =
@@ -338,7 +336,7 @@ module NostrService =
 
     /// Subscriptions that only fetch stored events. They are closed once every relay has
     /// answered, so Ndk neither keeps them open nor replays them to relays that connect later.
-    let private oneShotPrefixes = [ "metadata-"; "search-"; "profile-"; "fetch-"; "lookup-"; "notes-"; "follows-"; "notified-"; "info-" ]
+    let private oneShotPrefixes = [ "metadata-"; "search-"; "profile-"; "fetch-"; "lookup-"; "notes-"; "follows-"; "notified-"; "info-"; "message-relays-" ]
 
     let isOneShot (subscriptionId: SubscriptionId) =
         oneShotPrefixes |> List.exists (fun (prefix: string) -> subscriptionId.StartsWith prefix)
@@ -346,7 +344,7 @@ module NostrService =
     // What each kind of subscription is for, by the prefix of its id (see newSubscriptionId). The
     // longer prefix first: "account-metadata-" before "metadata-".
     let private purposes = [
-        "account-metadata-", "The account's profile, follow list, relay list and media servers"
+        "account-metadata-", "The account's profile, follow list, relay list, media servers and message relays"
         "metadata-", "The profiles and relay lists of the accounts followed"
         "events-", "The home feed: notes and reposts of the accounts followed"
         "follows-", "The follow lists of the accounts followed, for the web of trust"
@@ -358,7 +356,8 @@ module NostrService =
         "notes-", "A list of notes: an author's, a hashtag's or a relay's"
         "lookup-", "What Search looks for"
         "notifications-", "The account's notifications: replies, comments, quotes, mentions, reactions and zaps"
-        "messages-", "The account's direct messages, apart from its other notifications: a relay may want a login for them"
+        "messages-", "The account's private messages (NIP-17) and direct messages (NIP-04): a relay may want a login for them"
+        "message-relays-", "The relays the members of a room receive private messages on, to send them a message"
         "notified-", "The notes notifications are about"
         "reactions-", "The account's own reactions, and its deletions of them"
     ]
@@ -605,10 +604,17 @@ module NostrService =
             |> Filter.authors [author]
             |> Filter.limit 1
 
+        // The relays it receives private messages on (NIP-17)
+        let messageRelaysFilter =
+            Filter.all
+            |> Filter.kinds [ Kind.DirectMessageRelays ]
+            |> Filter.authors [author]
+            |> Filter.limit 1
+
         NdkClient.subscribe
             (Some author)
             (newSubscriptionId "account-metadata")
-            [metadataFilter; contactsFilter; relayListFilter; mediaServersFilter]
+            [metadataFilter; contactsFilter; relayListFilter; mediaServersFilter; messageRelaysFilter]
             ndk
 
     /// Fetch the relay lists of authors, which say where events reach them (NIP-65)
@@ -628,13 +634,10 @@ module NostrService =
         subscriptionId.StartsWith "notifications-" || subscriptionId.StartsWith "messages-"
 
     /// Subscribes, for the account, to what tags it ("p"): the newest notes and comments,
-    /// reactions, zap receipts and direct messages, and what comes after. Each kind has a limit
-    /// of its own, so reactions, the most numerous, leave room for the replies. Ndk keeps them
-    /// open until the account is removed. Relays send what Ndk stored again, and Ndk ignores it:
-    /// the stored notifications are read from Ndk.
-    /// Direct messages are asked in a subscription of their own ("messages-"): a relay may want
-    /// a login (NIP-42) for them, which the app cannot give yet, and it refuses the whole
-    /// request (CLOSED "auth-required:"), the public notifications with them.
+    /// reactions and zap receipts, and what comes after. Each kind has a limit of its own, so
+    /// reactions, the most numerous, leave room for the replies. Ndk keeps them open until the
+    /// account is removed. Relays send what Ndk stored again, and Ndk ignores it: the stored
+    /// notifications are read from Ndk. Messages are asked apart (`subscribeMessages`).
     let subscribeNotifications (ndk: NdkClient.NdkClient) (account: AuthorId) =
         let tagging kinds count =
             Filter.all |> Filter.kinds kinds |> Filter.referenceAuthor [ account ] |> Filter.limit count
@@ -643,9 +646,62 @@ module NostrService =
               tagging [ Kind.Reaction ] 100
               tagging [ Kind.ZapReceipt ] 50 ]
             ndk
-        NdkClient.subscribe (Some account) (newSubscriptionId "messages")
-            [ tagging [ Kind.Encrypted; Kind.GiftWrap ] 50 ]
+
+    /// A new id for the subscription of an account's messages, kept while the account is shown
+    let messagesSubscriptionId () = newSubscriptionId "messages"
+
+    /// How many gift wraps each relay is asked for: their dates, up to 2 days back at random,
+    /// cannot page them
+    let giftWrapLimit = 500
+
+    /// Subscribes, for the account, to its private messages (NIP-17: gift wraps tagging it) and
+    /// its NIP-04 direct messages: on the app's relays and the account's, and on `relays`, those
+    /// it receives private messages on (kind 10050), where others send them. Made again with the
+    /// same id when that list changes. Apart from the notifications: a relay may want a login
+    /// (NIP-42) for them and refuse the whole request (CLOSED "auth-required:"). Ndk then logs in
+    /// and asks again, but it cannot without the account's secret key, or when the relay refuses
+    /// the login, and the public notifications would be lost with them.
+    let subscribeMessages (ndk: NdkClient.NdkClient) (account: AuthorId) (relays: string list) (subscriptionId: SubscriptionId) =
+        let tagging kinds count =
+            Filter.all |> Filter.kinds kinds |> Filter.referenceAuthor [ account ] |> Filter.limit count
+        NdkClient.subscribeOn (Some account) subscriptionId relays
+            [ tagging [ Kind.GiftWrap ] giftWrapLimit
+              tagging [ Kind.Encrypted ] 50 ]
             ndk
+
+    /// The subscription that asks for the relays the members of a room receive messages on
+    let isMessageRelaysSubscription (subscriptionId: SubscriptionId) =
+        subscriptionId.StartsWith "message-relays-"
+
+    /// Asks once for the relays these authors receive private messages on (kind 10050), which
+    /// Ndk keeps: a message to them goes there and nowhere else. Asked of the app's relays, the
+    /// account's, and `relays`: the ones the authors write to, where they publish their lists.
+    let fetchMessageRelays (ndk: NdkClient.NdkClient) (account: AuthorId option) (authors: AuthorId list) (relays: string list) =
+        let subscriptionId = newSubscriptionId "message-relays"
+        NdkClient.subscribeOn account subscriptionId relays
+            [ Filter.all |> Filter.kinds [ Kind.DirectMessageRelays ] |> Filter.authors authors ]
+            ndk
+        subscriptionId
+
+    /// The relays an author receives private messages on, from the newest list Ndk holds of
+    /// theirs (kind 10050). None: Ndk has no list, and they cannot receive any.
+    let messageRelaysOf (author: AuthorId) (ndk: NdkClient.NdkClient) =
+        // Newest first
+        NdkClient.events ndk
+        |> List.tryFind (fun event -> event.Kind = Kind.DirectMessageRelays && AuthorId.equals event.PubKey author)
+        |> Option.map (fun event -> PrivateMessage.Relays.relays event.Tags)
+
+    /// Whether a gift wrap is for the account: its "p" tag names it
+    let isGiftWrapFor (account: AuthorId) (event: Event) =
+        event.Kind = Kind.GiftWrap
+        && event.Tags |> List.exists (function Tag ("p", key :: _) -> key.ToLowerInvariant() = AuthorId.toHex account | _ -> false)
+
+    /// The messages these gift wraps hold for `secret`'s owner, and how many could not be opened
+    /// or held something else than a message. Each opening takes two key exchanges: off the UI
+    /// thread for many.
+    let openGiftWraps (secret: SecretKey) (giftWraps: Event list) =
+        let opened = giftWraps |> List.map (GiftWrap.unwrap secret >> Result.toOption >> Option.bind ChatMessage.ofRumor)
+        opened |> List.choose id, opened |> List.filter Option.isNone |> List.length
 
     /// The subscription of the notes notifications are about: they are for the feed's cache,
     /// which the notifications draw them from, not for the feed
@@ -831,7 +887,7 @@ module NostrService =
                 else
                     return Error $"NIP-05 lookup failed: HTTP {int response.StatusCode}"
             with ex ->
-                return Error $"NIP-05 lookup failed: {ex.Message}"
+                return Error $"NIP-05 lookup failed: {ex.GetBaseException().Message}"
     }
 
     // URL Preview types and functions

@@ -16,7 +16,7 @@ open Nostra.Desktop.Store
 open Styles
 
 /// What others did that concerns the account shown (see `Notification`): replies, comments,
-/// quotes and mentions of it, reactions to its notes, zaps, and direct messages, which the app
+/// quotes and mentions of it, reactions to its notes, zaps, and NIP-04 direct messages, which the app
 /// cannot read yet. Those that came after it last looked at the page are new: the sidebar's bell
 /// counts them.
 module Notifications =
@@ -62,12 +62,8 @@ module Notifications =
         { Items = []; Seen = seen; SeenBefore = seen; NotesAsked = Set.empty }
 
     /// How long before the account looked a notification can be dated and still come after:
-    /// relays deliver late, and a gift wrap (NIP-17) is dated up to 2 days back, to hide when it
-    /// was sent
-    let private margin (notification: Notification) =
-        match notification.Action with
-        | PrivateMessage -> TimeSpan.FromDays 2.0 + TimeSpan.FromHours 1.0
-        | _ -> TimeSpan.FromHours 1.0
+    /// relays deliver late
+    let private margin (_: Notification) = TimeSpan.FromHours 1.0
 
     /// Whether a notification is new since the account looked as `seen` says: it is dated after,
     /// or close enough before to have come after, and was not among those it saw then
@@ -246,7 +242,7 @@ module Notifications =
         | Mentioned _ -> glyph "@" mentionColor "A mention"
         | Reacted emoji -> glyph emoji Colors.normalText $"A reaction: {emoji}"
         | Zapped _ -> Feed.icon zapIcon Colors.proofOfWork 18.0 true
-        | DirectMessage | PrivateMessage -> Feed.icon messageIcon messageColor 18.0 false
+        | DirectMessage -> Feed.icon messageIcon messageColor 18.0 false
 
     /// What the notification says it is, after the name of who did it in a short card
     let private actionText (card: Card) =
@@ -264,7 +260,6 @@ module Notifications =
         | Zapped _ when card.Notification.About.IsSome -> "zapped your note"
         | Zapped _ -> "zapped you"
         | DirectMessage -> "sent you a direct message"
-        | PrivateMessage -> "sent you a private message"
 
     // A dot after a notification that is new since the page was opened before
     let private newDot (isNew: bool) : IView list =
@@ -341,9 +336,7 @@ module Notifications =
         let body =
             match notification.Action with
             | Zapped (_, comment) when not (String.IsNullOrWhiteSpace comment) -> Some comment
-            | DirectMessage -> Some "Nostra cannot read direct messages yet."
-            | PrivateMessage ->
-                Some "Its sender is sealed inside it (NIP-17), and Nostra cannot open private messages yet. It is dated up to 2 days before it was sent."
+            | DirectMessage -> Some "An old kind of direct message (NIP-04), which Nostra does not read. Private messages (NIP-17) are under Messages."
             | _ -> None
         Border.create (opensOnClick $"{card.Key}-{card.About.IsSome}" opens @ [
             Border.background Brushes.Transparent

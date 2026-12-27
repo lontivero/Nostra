@@ -94,6 +94,7 @@ type ``RelayPool tests``() =
             publish = fun _ -> ()
             subscribe = fun _ _ -> ()
             unsubscribe = fun _ -> ()
+            authenticate = fun _ -> ()
             startListening = fun _ _ -> async { () }
             disconnect = fun () -> async { () }
         }
@@ -173,6 +174,7 @@ type ``Update tests``() =
             publish = fun _ -> ()
             subscribe = fun _ _ -> ()
             unsubscribe = fun _ -> ()
+            authenticate = fun _ -> ()
             startListening = fun _ _ -> async { () }
             disconnect = fun () -> async { () }
         }
@@ -205,6 +207,7 @@ module TestHelpers =
         publish = fun _ -> ()
         subscribe = fun _ _ -> ()
         unsubscribe = fun _ -> ()
+        authenticate = fun _ -> ()
         startListening = fun _ _ -> async { () }
         disconnect = fun () -> async { () }
     }
@@ -1275,6 +1278,7 @@ type ``The app hears from Ndk in the order relays answer``() =
                     send (Nostra.Client.Response.RMEvent (subId, createTestEvent DateTime.UtcNow subId))
                     send (Nostra.Client.Response.RMEOSE subId)
                 unsubscribe = fun _ -> ()
+                authenticate = fun _ -> ()
                 startListening = fun onMessage _ -> async {
                     lock gate (fun () ->
                         for message in waiting do onMessage (Ok message)
@@ -1488,6 +1492,7 @@ type ``A spam filter judges what relays send``() =
                         send (Nostra.Client.Response.RMEvent (subId, spam))
                         send (Nostra.Client.Response.RMEOSE subId)
                     unsubscribe = fun _ -> ()
+                    authenticate = fun _ -> ()
                     startListening = fun onMessage _ -> async {
                         lock gate (fun () ->
                             for message in waiting do onMessage (Ok message)
@@ -2079,3 +2084,376 @@ type ``An author's profile, follow list and relay list are the newest received``
 
         holdsUserMetadata lower (receiveAll [ lower; higher ]) |> should equal true
         holdsUserMetadata lower (receiveAll [ higher; lower ]) |> should equal true
+
+
+open Nostra.Client.Response
+
+type ``Logging in on relays that want a login (NIP-42)``() =
+
+    let filters = [ Nostra.Client.Request.Filter.all |> Nostra.Client.Request.Filter.kinds [ Kind.GiftWrap ] ]
+
+    /// An account Ndk has and can sign for, testUri1 chosen and connected, and the account's
+    /// "messages" subscription on it
+    let loggedOut () =
+        let secret = SecretKey.createNewRandom ()
+        let account = SecretKey.getPubKey secret
+        let state, _ =
+            updateAll [ ConnectToRelay testUri1; AddAccount account; SetSigner (account, Some (Event.sign secret)) ] (State.empty dummyConnector)
+        let connectedState, _ = connected [ testUri1 ] state
+        let subscribed, _ = update (Subscribe (Account account, "messages", filters)) connectedState
+        secret, account, subscribed
+
+    let received message (state: LibraryState) = update (RelayMessageReceived (testUri1, message)) state
+
+    let clientOf (state: LibraryState) = (RelayPool.tryGetRelay testUri1 state.RelayPool).Value.Client.Value
+
+    /// What signing the logins these effects ask for gives, as the executor would
+    let signed effects =
+        effects
+        |> List.choose (function
+            | SignAuthenticationEffect (uri, client, challenge, _, signer) ->
+                Some (AuthenticationSigned (uri, client, challenge, Event.createAuthentication uri challenge |> signer))
+            | _ -> None)
+
+    let loginsSent effects =
+        effects |> List.choose (function AuthenticateOnRelayEffect (_, event) -> Some event | _ -> None)
+
+    let signingAs effects =
+        effects |> List.choose (function SignAuthenticationEffect (_, _, _, account, _) -> Some (AuthorId.toHex account) | _ -> None)
+
+    let closedSubscriptions effects =
+        effects |> List.choose (function SubscriptionClosed (_, subId, message) -> Some (subId, message) | _ -> None)
+
+    let allEose effects =
+        effects |> List.choose (function AllEoseReceived subId -> Some subId | _ -> None)
+
+    let acks effects =
+        effects |> List.choose (function NotifyAckListeners (_, id, accepted, message, _) -> Some (EventId.toHex id, accepted, message) | _ -> None)
+
+    let published effects =
+        effects |> List.choose (function PublishToRelayEffect (_, event) -> Some (EventId.toHex event.Id) | _ -> None)
+
+    let progress (state: LibraryState) =
+        subscriptionsOn testUri1 state |> List.map (fun subscription -> subscription.Id, subscription.Progress)
+
+    let statuses (state: LibraryState) = authenticationsOn testUri1 state |> List.map snd
+
+    /// The relay sends its challenge and ends "messages" for want of a login, which is signed
+    /// and sent: the state, and the login sent
+    let refusedThenSigned (state: LibraryState) =
+        let challenged, _ = received (RMAuth "challenge") state
+        let closed, closedEffects = received (RMClosed ("messages", "auth-required: messages are private")) challenged
+        let sent, sentEffects = updateAll (signed closedEffects) closed
+        sent, loginsSent sentEffects |> List.exactlyOne
+
+    [<Fact>]
+    let ``A subscription a relay ends for want of a login is sent again once the account logged in`` () =
+        let _, account, state = loggedOut ()
+        let challenged, challengeEffects = received (RMAuth "challenge") state
+        let closed, closedEffects = received (RMClosed ("messages", "auth-required: messages are private")) challenged
+        let sent, sentEffects = updateAll (signed closedEffects) closed
+        let login = loginsSent sentEffects |> List.exactlyOne
+        let answered, answerEffects = received (RMACK (login.Id, true, "")) sent
+
+        // Ndk logs in only when a relay wants it to
+        challengeEffects |> should be Empty
+        statuses challenged |> should be Empty
+        // Not closed meanwhile: the relay has not answered
+        closedSubscriptions closedEffects |> should be Empty
+        allEose closedEffects |> should be Empty
+        progress closed |> should equal [ "messages", AwaitingAuthentication ]
+        signingAs closedEffects |> should equal [ AuthorId.toHex account ]
+        statuses sent |> should equal [ Authenticating (Some login.Id) ]
+        login.Kind |> should equal Kind.ClientAuthentication
+        AuthorId.toHex login.PubKey |> should equal (AuthorId.toHex account)
+        login.Tags |> should equal [ Tag ("relay", [ testUri1.AbsoluteUri ]); Tag ("challenge", [ "challenge" ]) ]
+        Event.verify login |> should equal true
+        // The answer to the login is not an event the app published
+        acks answerEffects |> should be Empty
+        subscribedOn "messages" answered answerEffects |> should equal [ string testUri1 ]
+        statuses answered |> should equal [ Authenticated ]
+        progress answered |> should equal [ "messages", Sending ]
+
+    [<Fact>]
+    let ``A subscription is closed for good when the relay refuses the login, with what the relay said of it`` () =
+        let _, account, state = loggedOut ()
+        let sent, login = refusedThenSigned state
+        let refused, effects = received (RMACK (login.Id, false, "restricted: not a member")) sent
+        // Made again, it is not logged in for again on this connection
+        let again, _ = update (Subscribe (Account account, "messages", filters)) refused
+        let _, againEffects = received (RMClosed ("messages", "auth-required: messages are private")) again
+
+        closedSubscriptions effects |> should equal [ "messages", "auth-required: messages are private" ]
+        allEose effects |> should equal [ "messages" ]
+        statuses refused |> should equal [ AuthenticationFailed "restricted: not a member" ]
+        progress refused |> should equal [ "messages", Closed "auth-required: messages are private" ]
+        signed againEffects |> should be Empty
+        closedSubscriptions againEffects |> should equal [ "messages", "auth-required: messages are private" ]
+
+    [<Fact>]
+    let ``A login waits for the relay's challenge, for a while`` () =
+        let _, account, state = loggedOut ()
+        let closed, closedEffects = received (RMClosed ("messages", "auth-required: log in")) state
+        let challenged, challengeEffects = received (RMAuth "late") closed
+        let waitedTooLong = AuthenticationTimedOut (testUri1, clientOf closed, account, AwaitingChallenge)
+        let timedOut, timeoutEffects = update waitedTooLong closed
+
+        signed closedEffects |> should be Empty
+        closedEffects
+        |> List.exists (function
+            | DispatchAfter (delay, AuthenticationTimedOut (uri, _, waiting, AwaitingChallenge)) ->
+                delay = authTimeout && uri = testUri1 && AuthorId.equals waiting account
+            | _ -> false)
+        |> should equal true
+        statuses closed |> should equal [ AwaitingChallenge ]
+        signingAs challengeEffects |> should equal [ AuthorId.toHex account ]
+        statuses challenged |> should equal [ Authenticating None ]
+        // Once the challenge came, the wait for it is over
+        update waitedTooLong challenged |> fst |> statuses |> should equal [ Authenticating None ]
+        statuses timedOut |> should equal [ AuthenticationFailed "the relay wants a login but sent no challenge" ]
+        closedSubscriptions timeoutEffects |> should equal [ "messages", "auth-required: log in" ]
+
+    [<Fact>]
+    let ``A login the relay does not answer in time fails`` () =
+        let _, account, state = loggedOut ()
+        let sent, _ = refusedThenSigned state
+        let timedOut, effects = update (AuthenticationTimedOut (testUri1, clientOf sent, account, Authenticating None)) sent
+
+        statuses timedOut |> should equal [ AuthenticationFailed "timed out: the relay did not answer the login" ]
+        closedSubscriptions effects |> should equal [ "messages", "auth-required: messages are private" ]
+
+    [<Fact>]
+    let ``A login signed for an older challenge is signed again for the relay's latest`` () =
+        let _, account, state = loggedOut ()
+        let challenged, _ = received (RMAuth "first") state
+        let closed, closedEffects = received (RMClosed ("messages", "auth-required: log in")) challenged
+        let rechallenged, _ = received (RMAuth "second") closed
+        let _, effects = updateAll (signed closedEffects) rechallenged
+
+        loginsSent effects |> should be Empty
+        effects
+        |> List.choose (function SignAuthenticationEffect (_, _, challenge, signer, _) -> Some (challenge, AuthorId.toHex signer) | _ -> None)
+        |> should equal [ "second", AuthorId.toHex account ]
+
+    [<Fact>]
+    let ``An event a relay refuses for want of a login is published again once its author logged in`` () =
+        let secret, _, state = loggedOut ()
+        let note = Event.createNote "hello" |> Event.sign secret
+        let publishing, _ = update (PublishTo ([ testUri1 ], note)) state
+        let challenged, _ = received (RMAuth "challenge") publishing
+        let refused, refusedEffects = received (RMACK (note.Id, false, "auth-required: members only")) challenged
+        let sent, sentEffects = updateAll (signed refusedEffects) refused
+        let login = loginsSent sentEffects |> List.exactlyOne
+        let loggedIn, loginEffects = received (RMACK (login.Id, true, "")) sent
+        let _, answerEffects = received (RMACK (note.Id, true, "")) loggedIn
+
+        // The app hears only the relay's last word
+        acks refusedEffects |> should be Empty
+        acks loginEffects |> should be Empty
+        published loginEffects |> should equal [ EventId.toHex note.Id ]
+        acks answerEffects |> should equal [ EventId.toHex note.Id, true, "" ]
+
+    [<Fact>]
+    let ``A gift wrap a relay refuses for want of a login logs in as the account, not as the key that signed it`` () =
+        let secret, account, state = loggedOut ()
+        let recipient = SecretKey.getPubKey (SecretKey.createNewRandom ())
+        let wrap =
+            PrivateMessage.create account [ recipient ] DateTime.UtcNow None None "hello"
+            |> GiftWrap.create secret recipient DateTime.UtcNow
+        let publishing, _ = update (PublishTo ([ testUri1 ], wrap)) state
+        let challenged, _ = received (RMAuth "challenge") publishing
+        let refused, refusedEffects = received (RMACK (wrap.Id, false, "auth-required: log in to send messages")) challenged
+        let sent, sentEffects = updateAll (signed refusedEffects) refused
+        let login = loginsSent sentEffects |> List.exactlyOne
+        let loggedIn, loginEffects = received (RMACK (login.Id, true, "")) sent
+
+        signingAs refusedEffects |> should equal [ AuthorId.toHex account ]
+        AuthorId.toHex login.PubKey |> should equal (AuthorId.toHex account)
+        acks refusedEffects |> should be Empty
+        published loginEffects |> should equal [ EventId.toHex wrap.Id ]
+        let _, answerEffects = received (RMACK (wrap.Id, true, "")) loggedIn
+        acks answerEffects |> should equal [ EventId.toHex wrap.Id, true, "" ]
+
+    [<Fact>]
+    let ``An event refused when the login failed reaches the app with what the relay said of it`` () =
+        let secret, _, state = loggedOut ()
+        let note = Event.createNote "hello" |> Event.sign secret
+        let publishing, _ = update (PublishTo ([ testUri1 ], note)) state
+        let challenged, _ = received (RMAuth "challenge") publishing
+        let refused, refusedEffects = received (RMACK (note.Id, false, "auth-required: members only")) challenged
+        let sent, sentEffects = updateAll (signed refusedEffects) refused
+        let login = loginsSent sentEffects |> List.exactlyOne
+        let _, effects = received (RMACK (login.Id, false, "invalid: bad challenge")) sent
+
+        acks effects |> should equal [ EventId.toHex note.Id, false, "auth-required: members only" ]
+
+    [<Fact>]
+    let ``A relay open to publish an event stays open while the event waits for a login`` () =
+        let secret, _, state = loggedOut ()
+        let note = Event.createNote "hello" |> Event.sign secret
+        let publishing, _ = update (PublishTo ([ testUri2 ], note)) state
+        let connectedState, _ = connected [ testUri2 ] publishing
+        let refused, effects = update (RelayMessageReceived (testUri2, RMACK (note.Id, false, "auth-required: members only"))) connectedState
+
+        disconnectEffects effects |> should be Empty
+        RelayPool.isConnected testUri2 refused.RelayPool |> should equal true
+
+    [<Fact>]
+    let ``Without a signer for its account, a subscription a relay ends for want of a login is closed`` () =
+        let account = SecretKey.getPubKey (SecretKey.createNewRandom ())
+        let state, _ = updateAll [ ConnectToRelay testUri1; AddAccount account ] (State.empty dummyConnector)
+        let connectedState, _ = connected [ testUri1 ] state
+        let subscribed, _ = updateAll [ Subscribe (Account account, "messages", filters); RelayMessageReceived (testUri1, RMAuth "challenge") ] connectedState
+        let _, effects = received (RMClosed ("messages", "auth-required: log in")) subscribed
+
+        signed effects |> should be Empty
+        closedSubscriptions effects |> should equal [ "messages", "auth-required: log in" ]
+
+    [<Fact>]
+    let ``The application's subscriptions log in as the first account Ndk can sign for`` () =
+        let readOnly = SecretKey.getPubKey (SecretKey.createNewRandom ())
+        let secret = SecretKey.createNewRandom ()
+        let account = SecretKey.getPubKey secret
+        let state, _ =
+            updateAll [ ConnectToRelay testUri1; AddAccount readOnly; AddAccount account; SetSigner (account, Some (Event.sign secret)) ] (State.empty dummyConnector)
+        let connectedState, _ = connected [ testUri1 ] state
+        let subscribed, _ = updateAll [ Subscribe (Application, "feed", filters); RelayMessageReceived (testUri1, RMAuth "challenge") ] connectedState
+        let _, effects = received (RMClosed ("feed", "auth-required: log in")) subscribed
+
+        signingAs effects |> should equal [ AuthorId.toHex account ]
+
+    [<Fact>]
+    let ``What a relay refuses again after the login is sent again once, then refused`` () =
+        let secret, account, state = loggedOut ()
+        let note = Event.createNote "hello" |> Event.sign secret
+        let others, _ = updateAll [ Subscribe (Account account, "notifications", filters); PublishTo ([ testUri1 ], note) ] state
+        let sent, login = refusedThenSigned others
+        let loggedIn, _ = received (RMACK (login.Id, true, "")) sent
+        // The relay answers what it got before the login after it took the login
+        let late, lateEffects = updateAll [ RelayMessageReceived (testUri1, RMClosed ("notifications", "auth-required: log in")); RelayMessageReceived (testUri1, RMACK (note.Id, false, "auth-required: log in")) ] loggedIn
+        let _, finalEffects = updateAll [ RelayMessageReceived (testUri1, RMClosed ("notifications", "auth-required: log in")); RelayMessageReceived (testUri1, RMACK (note.Id, false, "auth-required: log in")) ] late
+
+        subscribedOn "notifications" late lateEffects |> should equal [ string testUri1 ]
+        published lateEffects |> should equal [ EventId.toHex note.Id ]
+        acks lateEffects |> should be Empty
+        closedSubscriptions finalEffects |> should equal [ "notifications", "auth-required: log in" ]
+        acks finalEffects |> should equal [ EventId.toHex note.Id, false, "auth-required: log in" ]
+
+    [<Fact>]
+    let ``A lost connection forgets its logins, and refuses the events that waited for one`` () =
+        let secret, _, state = loggedOut ()
+        let note = Event.createNote "hello" |> Event.sign secret
+        let publishing, _ = update (PublishTo ([ testUri1 ], note)) state
+        let refused, _ = received (RMACK (note.Id, false, "auth-required: members only")) publishing
+        let lost, effects = update (RelayDisconnected (testUri1, clientOf refused, "reset")) refused
+
+        acks effects |> should equal [ EventId.toHex note.Id, false, "connection lost: reset" ]
+        lost.Authentication |> should be Empty
+
+    [<Fact>]
+    let ``A subscription made again forgets that it waited for a login`` () =
+        let _, account, state = loggedOut ()
+        let sent, login = refusedThenSigned state
+        let again, _ = update (Subscribe (Account account, "messages", filters)) sent
+        let _, effects = received (RMACK (login.Id, true, "")) again
+
+        progress again |> should equal [ "messages", Sending ]
+        subscribedOn "messages" again effects |> should be Empty
+
+    [<Fact>]
+    let ``Subscriptions ended for want of a login before Ndk could sign for their account are sent again once it can`` () =
+        let secret = SecretKey.createNewRandom ()
+        let account = SecretKey.getPubKey secret
+        let state, _ = updateAll [ ConnectToRelay testUri1; AddAccount account ] (State.empty dummyConnector)
+        let connectedState, _ = connected [ testUri1 ] state
+        let subscribed, _ = updateAll [ Subscribe (Account account, "messages", filters); RelayMessageReceived (testUri1, RMAuth "challenge") ] connectedState
+        let closed, _ = received (RMClosed ("messages", "auth-required: log in")) subscribed
+        let signing, signerEffects = update (SetSigner (account, Some (Event.sign secret))) closed
+        let sent, sentEffects = updateAll (signed signerEffects) signing
+        let login = loginsSent sentEffects |> List.exactlyOne
+        let _, answerEffects = received (RMACK (login.Id, true, "")) sent
+
+        progress closed |> should equal [ "messages", Closed "auth-required: log in" ]
+        progress signing |> should equal [ "messages", AwaitingAuthentication ]
+        subscribedOn "messages" sent answerEffects |> should equal [ string testUri1 ]
+
+    /// A relay that wants a login for everything: it answers subscriptions and events with
+    /// "auth-required:" until a login answers its challenge, and then as relays do. What it sends
+    /// before Ndk listens waits for it, as it would in a socket.
+    let wantingLogin (logins: Collections.Concurrent.ConcurrentQueue<Event>) : ConnectToRelay =
+        fun uri _ -> async {
+            let gate = obj ()
+            let listener : (Result<RelayMessage, string> -> unit) option ref = ref None
+            let waiting = Collections.Generic.List<RelayMessage>()
+            let loggedIn = ref false
+            let send message =
+                lock gate (fun () ->
+                    match listener.Value with
+                    | Some listen -> listen (Ok message)
+                    | None -> waiting.Add message)
+            return {
+                publish = fun event ->
+                    if loggedIn.Value then send (RMACK (event.Id, true, ""))
+                    else send (RMACK (event.Id, false, "auth-required: members only"))
+                subscribe = fun subId _ ->
+                    if loggedIn.Value then
+                        send (RMEvent (subId, createTestEvent DateTime.UtcNow subId))
+                        send (RMEOSE subId)
+                    else
+                        send (RMAuth "challenge")
+                        send (RMClosed (subId, "auth-required: members only"))
+                unsubscribe = fun _ -> ()
+                authenticate = fun login ->
+                    logins.Enqueue login
+                    let answers =
+                        login.Kind = Kind.ClientAuthentication
+                        && Event.verify login
+                        && List.contains (Tag ("challenge", [ "challenge" ])) login.Tags
+                        && List.contains (Tag ("relay", [ uri.AbsoluteUri ])) login.Tags
+                    loggedIn.Value <- answers
+                    send (RMACK (login.Id, answers, if answers then "" else "invalid: not a login"))
+                startListening = fun onMessage _ -> async {
+                    lock gate (fun () ->
+                        for message in waiting do onMessage (Ok message)
+                        waiting.Clear ()
+                        listener.Value <- Some onMessage)
+                    // Listening lasts as long as the connection, which this relay never closes
+                    do! Async.Sleep Threading.Timeout.Infinite }
+                disconnect = fun () -> async { () } } }
+
+    [<Fact>]
+    let ``Ndk logs in on a relay that wants a login, and gets what the relay refused before`` () =
+        let logins = Collections.Concurrent.ConcurrentQueue<Event>()
+        let allEoses = Collections.Concurrent.ConcurrentQueue<SubscriptionId>()
+        let heard = Collections.Concurrent.ConcurrentQueue<SubscriptionId>()
+        let answers = Collections.Concurrent.ConcurrentQueue<bool * string>()
+        let path = tempStorePath ()
+        let library =
+            Library.create
+                (wantingLogin logins)
+                (Path.GetDirectoryName path |> nonNull)
+                EventStore.noOp
+                allEoses.Enqueue
+                Library.noOpSubscriptionClosedHandler
+                Threading.CancellationToken.None
+        library.AddEventListener (fun _ subId _ -> heard.Enqueue subId) |> ignore
+        library.Dispatch (AddAckListener (newListenerId (), fun _ _ accepted message -> answers.Enqueue (accepted, message)))
+        let secret = SecretKey.createNewRandom ()
+        let account = SecretKey.getPubKey secret
+        library.AddAccount account
+        library.SetSigner account (Some (Event.sign secret))
+        library.Connect testUri1
+        library.Subscribe (Account account) "messages" filters
+        library.PublishTo [ testUri1 ] (Event.createNote "hello" |> Event.sign secret)
+
+        let deadline = DateTime.UtcNow.AddSeconds 10.0
+        while (allEoses.IsEmpty || answers.IsEmpty) && DateTime.UtcNow < deadline do
+            Threading.Thread.Sleep 20
+        // Nothing more comes
+        Threading.Thread.Sleep 100
+
+        List.ofSeq heard |> should equal [ "messages" ]
+        List.ofSeq allEoses |> should equal [ "messages" ]
+        List.ofSeq answers |> should equal [ true, "" ]
+        logins.Count |> should equal 1
+        authenticationsOn testUri1 (library.GetState ()) |> List.map snd |> should equal [ Authenticated ]

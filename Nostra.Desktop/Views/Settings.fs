@@ -25,6 +25,8 @@ module Settings =
         Relays: Relays.Model
         // The account's relays, published as its kind 10002 event
         AccountRelays: AccountRelays.Model
+        // The relays the account receives private messages on, published as its kind 10050 event
+        MessageRelays: MessageRelays.Model
         // The account's Blossom servers, published as its kind 10063 event
         MediaServers: MediaServers.Model
         // The accounts the account follows, published as its kind 3 event
@@ -52,6 +54,7 @@ module Settings =
         | SwitchTab of SettingsTab
         | RelaysMsg of Relays.Msg
         | AccountRelaysMsg of AccountRelays.Msg
+        | MessageRelaysMsg of MessageRelays.Msg
         | MediaServersMsg of MediaServers.Msg
         | FollowsMsg of Follows.Msg
         | ProfileEditorMsg of ProfileEditor.Msg
@@ -89,6 +92,8 @@ module Settings =
         | RelayListChanged of Tag list * content: string * publishedAt: System.DateTime
         // App sends the account's relay list again, as published
         | BroadcastRelayList
+        // The relays the account receives private messages on changed: App publishes the list
+        | MessageRelaysChanged of Tag list * content: string * publishedAt: System.DateTime
         // The account's profile changed: App publishes it
         | ProfileChanged of content: string * Tag list * publishedAt: System.DateTime
         // App sends the account's profile again, as published
@@ -110,6 +115,7 @@ module Settings =
         CurrentTab = RelaysTab
         Relays = Relays.init ()
         AccountRelays = AccountRelays.init ()
+        MessageRelays = MessageRelays.init ()
         MediaServers = MediaServers.init ()
         Follows = Follows.init ()
         ProfileEditor = ProfileEditor.init ()
@@ -132,6 +138,7 @@ module Settings =
             Follows = Follows.init ()
             ProfileEditor = ProfileEditor.init ()
             AccountRelays = AccountRelays.init ()
+            MessageRelays = MessageRelays.init ()
             ProofOfWork = 0
             Profile = None }
 
@@ -204,6 +211,16 @@ module Settings =
                 | AccountRelays.InspectList -> InspectList Kind.RelayList
             { model with AccountRelays = relays }, externalMsg
 
+        | MessageRelaysMsg subMsg ->
+            let relays, extMsg = MessageRelays.update subMsg model.MessageRelays
+            let externalMsg =
+                match extMsg with
+                | MessageRelays.NoOp -> NoOp
+                | MessageRelays.ListChanged (tags, content, publishedAt) -> MessageRelaysChanged (tags, content, publishedAt)
+                | MessageRelays.OpenRelay url -> OpenRelay url
+                | MessageRelays.InspectList -> InspectList Kind.DirectMessageRelays
+            { model with MessageRelays = relays }, externalMsg
+
         | FollowsMsg subMsg ->
             let follows, extMsg = Follows.update subMsg model.Follows
             let externalMsg =
@@ -236,8 +253,8 @@ module Settings =
                 let externalMsg =
                     match extMsg with
                     | Author.ShowNotesOf author -> Open (Feed.ViewNotes (ByAuthor author))
-                    // The account's own page has no Back, Follow or Feed
-                    | Author.NoOp | Author.Close | Author.FollowChanged _ | Author.ShowFeedOf _ -> NoOp
+                    // The account's own page has no Back, Follow, Feed or Message
+                    | Author.NoOp | Author.Close | Author.FollowChanged _ | Author.ShowFeedOf _ | Author.MessageTo _ -> NoOp
                 { model with Profile = Some profile }, externalMsg
             | None -> model, NoOp
 
@@ -526,6 +543,7 @@ module Settings =
                                             match account with
                                             | Some account ->
                                                 AccountRelays.view model.AccountRelays account.SecretKey.IsSome relayDocumentOf relayStatusOf (AccountRelaysMsg >> dispatch)
+                                                MessageRelays.view model.MessageRelays account.SecretKey.IsSome relayDocumentOf relayStatusOf (MessageRelaysMsg >> dispatch)
                                             | None ->
                                                 noAccount "Your relays" "Add an account to see its relays here: its relay list (NIP-65)."
                                             Relays.view model.Relays relayDocumentOf (RelaysMsg >> dispatch)

@@ -8,7 +8,7 @@ records instead of classes, pipelines, Option/Result, companion modules next to 
 
 | Project | What it is | Depends on |
 |---|---|---|
-| `Nostra` | Protocol: keys, events, tags, filters, NIP-19 (`Shareable`, naddr included), NIP-13 proof of work (`Event.proofOfWork`, mined with `Event.withProofOfWork`), NIP-11 relay information (`RelayInformation`), NIP-02 follow lists (`FollowList`: who a list follows, and following or unfollowing an author while keeping its other tags), NIP-65 relay lists (`RelayList`: its relays and their use, changing one while keeping the other tags, and `parseUrl` for what a user types), profiles (`Profile`; `Profile.Fields` reads and changes the text fields of a kind 0's content, keeping its other fields as written, and the deprecated `displayName` and `username` with theirs), NIP-25 reactions (`Event.createReaction`) and NIP-09 deletion requests (`Event.createDeletionRequest`), note content (`Content`, `Markdown`), relay client, Blossom media servers (`Blossom`, see below) | none |
+| `Nostra` | Protocol: keys, events, tags, filters, NIP-19 (`Shareable`, naddr included), NIP-13 proof of work (`Event.proofOfWork`, mined with `Event.withProofOfWork`), NIP-11 relay information (`RelayInformation`), NIP-02 follow lists (`FollowList`: who a list follows, and following or unfollowing an author while keeping its other tags), NIP-65 relay lists (`RelayList`: its relays and their use, changing one while keeping the other tags, and `parseUrl` for what a user types), profiles (`Profile`; `Profile.Fields` reads and changes the text fields of a kind 0's content, keeping its other fields as written, and the deprecated `displayName` and `username` with theirs), NIP-25 reactions (`Event.createReaction`) and NIP-09 deletion requests (`Event.createDeletionRequest`), NIP-42 logins (`Event.createAuthentication`, kind 22242, sent with `RelayClient.authenticate` as `CMAuth`; a relay's challenge is `RMAuth`), private messages (see below), note content (`Content`, `Markdown`), relay client, Blossom media servers (`Blossom`, see below) | none |
 | `Nostra.Ndk` | Relay pool, accounts, subscriptions, dedup, event store. One file: `Library.fs` | Nostra |
 | `Nostra.Desktop` | Avalonia + FuncUI Elmish client | Nostra, Nostra.Ndk |
 | `Nostra.Relay` | sqlite relay | Nostra |
@@ -106,6 +106,29 @@ Blossom servers keep files ("blobs") by their SHA-256 (specs: github.com/hzrd149
   server's BUD-08 "nip94" fields such as "dim" and "blurhash").
 - Tests: `BlossomTests.fs`, against fake servers on localhost (`HttpListener`).
 
+## Private messages (`EncryptedPayload.fs`, `GiftWrap.fs`, `PrivateMessage.fs`)
+
+NIP-17 messages, sealed as NIP-59 says, encrypted as NIP-44 says. Specs: github.com/nostr-protocol/nips.
+- `EncryptedPayload` is NIP-44 v2: `conversationKeyOf secret other`, `encryptFor secret recipient
+  text` (a random nonce), `decryptFrom secret sender payload`. Texts of 1 to 65535 bytes. `unpad`
+  read the length with byte arithmetic, and every text of 256 bytes or more failed: the spec's
+  long-message vectors (`encrypt_decrypt_long_msg`) and its invalid payloads are tested now.
+- `Rumor` (in `GiftWrap.fs`): an event that is never signed, with its NIP-01 id (`Rumor.create`
+  dates it in whole seconds; `Rumor.decoder` computes the id again and ignores a "sig").
+- `GiftWrap.create secret recipient now rumor`: the seal (kind 13, no tags, signed by the author,
+  the rumor encrypted for the recipient) in a gift wrap (kind 1059, `["p", recipient]`, signed by a
+  key made for it alone), both dated up to 2 days back at random (`maxDateShift`). `unwrap` opens
+  one and refuses a seal whose signature fails or whose author is not the rumor's: anyone can seal
+  a rumor that names someone else.
+- `PrivateMessage.create sender receivers createdAt replyTo subject content`: the kind 14 rumor
+  ("p" for each receiver, "e" for the message it answers, "subject"). A room is its author and its
+  receivers (`members`, `roomKey`: their keys sorted, joined by commas). `wrapForMembers` makes a gift
+  wrap for each member, the sender included, whose copy keeps it for its other clients.
+- `PrivateMessage.Relays`: the kind 10050 list (`Kind.DirectMessageRelays`) of the relays someone
+  receives messages on, as "relay" tags. NIP-17 sends a gift wrap there and nowhere else, and not at
+  all to someone without the list. Kind 15 (`Kind.FileMessage`) is known, not read or written.
+- Tests: `PrivateMessageTests.fs`, with the specs' examples (`TestData/nip17-*.json`, `nip59-*.json`).
+
 ## Nostra.Ndk (`Nostra.Ndk/Library.fs`)
 
 The file is split into modules, in this order:
@@ -158,7 +181,8 @@ Concepts:
   `State.ClosedByRelay` those that ended it (CLOSED, which counts as EOSE too) with their reason.
   `subscriptionsOn uri state` lists the subscriptions a connected relay gets (`RelaySubscription`:
   its id, the `Subscription`, whether it goes there only as a relay it names, and its progress:
-  `Sending`, `Live` or `Closed reason`). A CLOSED is forgotten once the relay no longer gets the
+  `Sending`, `Live`, `AwaitingAuthentication` (see Logins) or `Closed reason`). A CLOSED is
+  forgotten once the relay no longer gets the
   subscription (`forgetClosed`, after every message: closed, no longer sent there, or the connection
   lost). A subscription made again with the same id forgets both records for it: the relays answer anew.
 - `State.Users`: the latest profile, contacts and relay list of each author, keyed by pubkey bytes.
@@ -192,6 +216,40 @@ Concepts:
     `NdkClient.accepted`) judges them by the filter as it is now: the app does it for what it
     shows of them unasked for by id or author (a thread's stored replies, a hashtag's or a
     relay's stored notes).
+- **Logins** (NIP-42): Ndk logs in on a relay only when the relay refuses something for want of
+  a login (CLOSED or OK false starting with "auth-required", `State.isAuthRequired`), so a relay
+  learns who the app is only when it asks; nostr-tools does the same. It logs in as the account
+  the subscription is for (for `Application` and `NamedRelaysOnly`, the first of `Accounts` it
+  can sign for), or for an event as its author, else as the first of `Accounts` it can sign for
+  (`loginForEvent`: a gift wrap is signed by a key made for it, and inbox relays may want a login
+  to take one), with the `Signer` set by `SetSigner` (Ndk has no keys: without a signer, the
+  refusal stands as before).
+  - `State.Authentication`, by relay key, is the connection's (`RelayAuthentication`): the relay's
+    latest challenge (`RMAuth`), and for each account an `AccountAuthentication`: its `AuthStatus`
+    (`AwaitingChallenge`, `Authenticating` with the login's id once signed, `Authenticated`,
+    `AuthenticationFailed reason`) and what waits for it (`WaitingSubscriptions`,
+    `WaitingEvents`, each with what the relay said). `authenticationsOn uri state` lists them.
+    Forgotten when the connection ends (`forgetAuthentication`, after every message; also at
+    `RelayConnected` and `RelayDisconnected`).
+  - Signing is an effect (`SignAuthenticationEffect`): the login is dated, which `update` cannot
+    do. The executor dispatches `AuthenticationSigned`, and `update` sends it
+    (`AuthenticateOnRelayEffect`), already knowing its id. A login signed for a challenge the
+    relay has replaced is signed again.
+  - The relay's OK to a login is not passed to the ack listeners. Taken: the subscriptions are
+    sent again (on that connection only) and the events published again. Refused, or no answer
+    in `authTimeout` (10 s, which also bounds the wait for a challenge, `AuthenticationTimedOut`
+    carrying the status it waited in): the subscriptions are closed with what the relay first
+    said (that counts as EOSE) and the events refused to the listeners. Until then, a waiting
+    subscription has not answered (no EOSE, no `SubscriptionClosed`) and a waiting event's
+    refusal is not heard; such an event keeps its relay open (`Publishing`).
+  - An account is tried once per connection. Once logged in, what the relay refuses again for
+    want of a login is sent again once (`ResentSubscriptions`, `ResentEvents`): a relay may
+    answer, after it took the login, what it got before it. A second refusal stands.
+  - `SetSigner` with a signer also tries the subscriptions relays ended for want of a login
+    before Ndk could sign for their account (`closedBeforeSigner`). A subscription made again
+    with the same id forgets what waited for a login.
+  - A fake `RelayClient` in a test has an `authenticate`; `wantingLogin` in `NdkTests.fs` is a
+    fake relay that wants a login for everything.
 - The agent is asynchronous: state read right after a dispatch may not include it yet. The agent
   publishes its state after each message, and the reads (`GetState`, `GetEvents`, `GetUsers`,
   `Accepted`...) return that copy at once, without waiting for the messages queued before them:
@@ -210,7 +268,9 @@ wiring in `MainWindow`. Folders, in compile order:
   `FeedEvent` (with `Media`, what its "imeta" tags say of the files it links to: `Content.mediaOf`), `AppPage`, `NoteSource` (what a list of notes shows), the relay and stats types, `AccountList` (what Settings' lists of the account share: their search `Status`, `publicationTime`, `isNewer`), and what others did with a note:
   `Reaction`, `Zap`, `NoteRepost`, collected per note in `NoteInteractions` (`reactionsBy` an author,
   `emojiOf` a reaction's content, `contentOf` an emoji, see Reactions); and what the account is
-  told of: `Notification` (its `NotificationAction`), and when it last looked (`NotificationsSeen`).
+  told of: `Notification` (its `NotificationAction`), and when it last looked (`NotificationsSeen`);
+  a private message of the account's (`ChatMessage`, `ChatMessage.ofRumor`) and what it read of
+  them (`MessagesRead`).
 - `Infrastructure/AccountStore.fs`: the accounts file (`~/.local/share/nostra/accounts.json` on
   Linux, next to Ndk's `events.jsonl`): each account's public key and nsec, and the account shown last.
   Names and pictures come from the stored profiles. Written whole through a temporary file created
@@ -222,6 +282,9 @@ wiring in `MainWindow`. Folders, in compile order:
 - `Infrastructure/NotificationsStore.fs`: `notifications.json`, next to the accounts file: when each
   saved account last looked at its notifications (see Notifications). An entry it cannot read is left
   out: that account's notifications count as never seen.
+- `Infrastructure/MessagesStore.fs`: `messages.json`, next to the accounts file: what each saved
+  account read of its private messages (`MessagesRead`: since when, and each room's time). No
+  message is saved there: they are in their gift wraps, in Ndk's store.
 - `Infrastructure/PictureCache.fs`: `PictureCache`, the pictures kept on disk, a folder for each
   kind under `~/.local/share/nostra/pictures`, each file named after the SHA-256 of its URL; and
   `PictureSource`, what a picture control is given to load: its URL, or `cachedIn folder url` for
@@ -239,12 +302,14 @@ wiring in `MainWindow`. Folders, in compile order:
   and of relays' information documents (`relayDocument`, `setRelayDocument`, keyed by
   `RelayInformation.normalizeUrl`: `DocumentLoading`, `DocumentLoaded` with its JSON, `DocumentFailed`),
   and their logs (`relayLog`, `logRelay`: the latest `RelayLog.size` entries of each relay), and
-  the subscriptions each connected relay gets (`relaySubscriptions`: None while it is not connected),
-  set from every relay snapshot.
+  the subscriptions each connected relay gets (`relaySubscriptions`: None while it is not connected)
+  and the accounts that logged in on it or tried to (`relayLogins`, NIP-42), set from every relay
+  snapshot.
 - `Infrastructure/NdkClient.fs`: the app's wrapper around Ndk. `Handlers` receives the callbacks.
   `Owners` maps each subscription id to its account. `watch` polls a relay snapshot every second
-  (`Snapshot`: the relays' statuses, counts, and `RelaySubscriptions`, Ndk's `subscriptionsOn` for
-  each connected relay).
+  (`Snapshot`: the relays' statuses, counts, `RelaySubscriptions`, Ndk's `subscriptionsOn` for
+  each connected relay, and `RelayLogins`, where an account logged in or tried to).
+  `setSigner` gives Ndk an account's secret key to log in with (NIP-42), or takes it back.
   Ndk takes its all-EOSE and CLOSED callbacks when it is created (`createWith`), so they go through
   references (`AllEoseHandler`, `SubscriptionClosedHandler`) that `attach` sets.
   `createWith` sets the app's spam filter (`spamFilter`: follows trusted; others' notes and comments hidden
@@ -254,8 +319,9 @@ wiring in `MainWindow`. Folders, in compile order:
 - `Infrastructure/NostrService.fs`: filters and subscriptions (`fetchAccountMetadata`,
   `subscribeMetadataOnly`, `subscribeEventsOnly`, `subscribeThread`, `subscribeSeenOn`,
   `subscribeAuthorPage`, `subscribeNoteList`, `subscribeLookup`, `fetchProfiles`, `fetchEvents`, `fetchFollowLists`,
-  `subscribeNotifications`, `subscribeOwnReactions`, `fetchNotifiedNotes`; `noteFilter`, `hasHashtag`, and for
-  an naddr `addressFilter` and `isAt`),
+  `subscribeNotifications`, `subscribeOwnReactions`, `fetchNotifiedNotes`, `subscribeMessages`,
+  `fetchMessageRelays`; `noteFilter`, `hasHashtag`, and for an naddr `addressFilter` and `isAt`),
+  private messages (`messageRelaysOf`, `isGiftWrapFor`, `openGiftWraps`),
   `subscriptionPurpose` (what one of the app's subscriptions is for, in words, by its id's prefix:
   a new kind of subscription needs a line there),
   `classifyEvent`, `notificationOf` (with `mayNotify`, its cheap check), NIP-10 `extractReplyTo`/`extractRoot`, reactions, reposts and zap receipts
@@ -267,9 +333,11 @@ wiring in `MainWindow`. Folders, in compile order:
     (jf.x.com/images/media-preview/<id>), asked for only when the post has a pic.x.com link. The
     embed has no profile picture: the card shows the author's initial.
 - `Views/`: one module per screen. `Navigation` is the sidebar and owns the account list and `CurrentAccount`.
-  Its menu's icons are emoji, except the notifications bell, a path (`bellIcon`) so that it takes a color.
+  A page chosen in its menu is `Choose` (`PageChosen`): shown from its start.
+  Its menu's icons are emoji, except the notifications bell and the messages envelope, paths
+  (`bellIcon`, `envelopeIcon`) so that they take a color.
   `History` holds the pages shown before the current one, the latest first (at most `historyLimit`, 20).
-  The other pages (Notifications, Bookmarks, Search, Settings) have a "← Back" button left of their
+  The other pages (Notifications, Messages, Bookmarks, Search, Settings) have a "← Back" button left of their
   title (`Common.backButton`, `Common.headerWithBack`) that sends `GoBack`, to Home when the history
   is empty. Home, the feed, has none: its pages have their own.
   `Home` contains `Feed`, the compose box, the thread (`Thread.fs`), an author's page (`Author.fs`) and
@@ -296,7 +364,8 @@ wiring in `MainWindow`. Folders, in compile order:
     (`ListPage.fs`, see Lists' pages). A follow list's rows (`followRows`, `followRowsView`, a
     `VirtualList`, with `followFilter`), a relay list's (`relayRow`: status dot where the app keeps
     the relay connected, then Read and Write, lit or not) and a list of media servers'
-    (`serverRow`: Default on the first). Each takes its buttons (Unfollow, Read/Write toggles, ✕,
+    (`serverRow`: Default on the first); a list of message relays' (`messageRelayRow`, kind 10050: no use
+    to show). Each takes its buttons (Unfollow, Read/Write toggles, ✕,
     Make default) only where the list can change; elsewhere it shows the same row without them. A
     follow row of someone else's list says "You follow" when the account shown follows them too.
     `infoButton` is the Info of every list, and `settingsHeader` the title row of Settings' lists.
@@ -320,8 +389,10 @@ wiring in `MainWindow`. Folders, in compile order:
     Event Info, as on an author's page. "Edit profile" and "Broadcast" follow "Notes" (see Profile).
   - A note's content is read by `Markdown.parse` (headings, quotes, code, rules, nested list items,
     bold, italic, code, links and HTML entities), and the text in it by `Content.parseContent`
-    (mentions, hashtags, links, images, videos, quoted notes). Plain text reads the same. `Feed` caches both
-    per note (`contentBlocks`, `contentParts`).
+    (mentions, hashtags, links, images, videos, quoted notes). Plain text reads the same. `Feed`
+    caches both per note (`contentBlocks`, `contentParts`). A NIP-19 code (npub, nprofile, note,
+    nevent) is read with "nostr:" before it (NIP-27) or bare, as many write it; in a link it stays
+    part of the link. A bare one gives a published note its tags too (`Content.referenceTags`).
   - Quoted notes are drawn as cards inside the note, two levels deep (`maxQuoteDepth`). The level
     below is a short card with the author and first lines, and so is a quote that has not arrived.
     `Feed.Model.QuotedNotes` maps each quoted note to its depth: a quoted note asks for its own
@@ -343,9 +414,10 @@ wiring in `MainWindow`. Folders, in compile order:
     follows the link, so a link being typed is not fetched at each letter, and all of them when
     the preview opens.
   - Mentions (`Mentions.fs`): an "@" that starts the text or follows a space lists, in a popup
-    under it, up to 8 authors whose profile the app has (the store's and the feed's) and whose
-    display name, name or NIP-05 name (the domain for "_@") matches what follows: names starting
-    with it, then a word of a name, then anywhere (lowercase, without accents); the followed
+    under it, up to 8 authors whose profile the app has (the store's and the feed's,
+    `Feed.knownProfiles`) and whose display name, name or NIP-05 address (whole, or its name
+    alone; the domain for "_@") matches what follows: names starting with it, then a word of a
+    name, then anywhere (lowercase, without accents); the followed
     first. The arrows move the choice, Tab or Enter (or a click) put the author's
     `nostr:nprofile` (with 2 of their write relays, from App's `writeRelaysOf`) in place of the
     "@word", Escape closes the list for that "@". Publishing makes a "p" tag of each mention
@@ -472,7 +544,8 @@ and `leaveAccount` close it sooner.
   the newest of that kind Ndk holds of the account, published from here or sent by a relay) and a
   list's own page.
 - `contentsCard` says, by kind: a profile's fields; a reaction and the note it is for; a zap's
-  amount, who paid, its comment and its note; what a deletion deletes. Other kinds say only that
+  amount, who paid, its comment and its note; what a deletion deletes; the relays of a list of
+  message relays (kind 10050); that a gift wrap is sealed. Other kinds say only that
   the app does not show them. `Feed.kindName` names kinds in words. The `Event` is read again from
   the `FeedEvent`'s JSON, once (`signedEvent`, a `ConditionalWeakTable` by the JSON string), which
   `ListPage` uses too.
@@ -500,8 +573,10 @@ Event Info (`Feed.InspectEvent`).
 - Buttons: "Notes" opens the page of the notes they posted (see below), on the account's own page
   too. "Feed" visits their account (see Multiple accounts): it shows their home feed without adding
   them. It is disabled once the search ends without a follow list (`Author.followsNobody`): that
-  feed would be empty. "Follow" or "Unfollow" changes the account's follow list (see Follows), and
-  is disabled, with the reason (`Follows.whyNotEditable`), while it cannot change.
+  feed would be empty. "Message" opens the Messages page on the account's room with them
+  (`Author.MessageTo`, Home's `MessageTo`, App's `WriteTo`; see Private messages). "Follow" or
+  "Unfollow" changes the account's follow list (see Follows), and is disabled, with the reason
+  (`Follows.whyNotEditable`), while it cannot change. Feed and Message are not on the account's own page.
 - The profile comes from the feed's caches (`Feed.profileOf`). The rest (`Author.Details`) is read
   from Ndk's `tryUser` by `App.authorDetails`: the banner of the latest profile, the relay list and
   the follow list, compared with `currentAccount` and `Home.FollowedAuthors`, and the events of the
@@ -762,7 +837,7 @@ address name@domain (`Field.problemOf`); Save waits for them and for uploads.
   about (`DeliveryChanged`, from the deliveries of `profileWhat`).
 - Without the secret key, "Edit profile" is disabled with the reason.
 
-**Relays** (Settings > Relays). Two lists, the account's and the app's:
+**Relays** (Settings > Relays). The account's two lists, then the app's:
 - "Your relays" (`AccountRelays.fs`): the account's relay list (NIP-65, kind 10002) on its relays.
   Other clients go by it: they read what it posts from its Write relays and send what mentions it
   to its Read relays. Ndk keeps them connected for the account (the `AccountRelay` reason) and
@@ -771,13 +846,21 @@ address name@domain (`Field.problemOf`); Save waits for them and for uploads.
   `NdkClient.statusIn`), `Common.relayRow`, Read and Write toggles (a relay's only use cannot be
   turned off: it is removed instead) and ✕. Under the box, advice when no relay is Write or Read,
   or more than 4 are (NIP-65 advises 2 to 4). "Info", beside "Broadcast", shows the list's event.
+- "Message relays" (`MessageRelays.fs`): the relays the account receives private messages on
+  (NIP-17, kind 10050), where others send it messages and where its copies of what it sends go (see
+  Private messages). Rows are `EventLists.messageRelayRow`s with ✕; the box adds one as "Your
+  relays"' does. Advice above 3 relays (NIP-17 advises 1 to 3). It works as `AccountRelays.Model`
+  does (tags kept, newest version, no change while `Searching`), and each change is published at
+  once (Settings' `MessageRelaysChanged`, a `ReplaceableList` of kind 10050, `messageRelaysWhat`)
+  to the enabled shared relays, the account's write relays and the relays of the list before and
+  after. App's `MessageRelaysListed` then asks for the account's gift wraps there. No Broadcast yet.
 - "Shared relays" (`Relays.fs`, `Relays.sharedRelays`): fixed in code, the same for every account.
   The app reads from them and publishes to them besides each account's relays. They can be turned
   off, not added or removed: another relay goes in the account's list.
 - `AccountRelays.Model` works as `Follows.Model` does: the tags and content as published, a change
   (`Nostra.RelayList`) changes the "r" tags and keeps the rest (and a relay's address as written),
   `ListReceived` (from `NostrListReceived`) keeps the newest version, and the list cannot change
-  while `Searching` (App's `accountListsSearched` ends the three lists' searches).
+  while `Searching` (App's `accountListsSearched` ends the searches of the account's lists).
 - Changes: the box takes a host (wss:// is added) or a ws or wss address (`RelayList.parseUrl`);
   another scheme and a relay already listed are refused. Read and Write; ✕, then "Add again", which
   puts back its tag; "Add to your relays" and "Remove from your relays" on a relay's page
@@ -801,7 +884,7 @@ It shows what the relay's information document (NIP-11) says: its icon, name, de
 badges (paid, login required, restricted writes), with a "Feed" button for the notes it has (see
 Lists of notes) and "Add to your relays" or "Remove from your relays" (see Relays); its name, owner (their picture and name, which
 open their page), contact, software and version; its address, web page and payments page, and how the
-app gets on with it when it is one of the shared relays, and its use when it is in the account's relay list; its NIPs (each opens
+app gets on with it when it is one of the shared relays, its use when it is in the account's relay list, and who logged in on it (NIP-42: "Logged in", from the store's `relayLogins`); its NIPs (each opens
 its text on GitHub); its limitations, fees and policies; and the document's JSON.
 - A value that is a link opens in the browser, and an email address (as written, or a "mailto:"
   link, as relays give their contact) opens the mail client with it (`mailto:`, through the shell).
@@ -814,17 +897,19 @@ its text on GitHub); its limitations, fees and policies; and the document's JSON
 - A relay without an icon in its document shows a letter: the site's favicon is not tried.
 - "Subscriptions": what the app asks of the relay now, from the store's `relaySubscriptions` (so
   up to a second late). Each subscription shows what it is for (`subscriptionPurpose`), its id, whom
-  it is for, a label for its progress (Sending until EOSE, Live, or Closed with the relay's reason),
+  it is for, a label for its progress (Sending until EOSE, Live, Logging in while it waits for a
+  login, or Closed with the relay's reason),
   each filter's fields in words (a few accounts by name, or how many) and, on "Show request"
   (`ShownRequests`, `ToggleRequest`), the REQ the relay got as JSON, to copy. The description gives
   the relay's `max_subscriptions` when its document states one.
 - At the bottom, "Notices and errors": the latest 20 things the relay told the app or that went
   wrong with it, since the app started (`RelayLogEntry`, in the store's `RelayLogs`): its NOTICEs, the
   subscriptions it ended with a reason (CLOSED; an empty CLOSED answering the app's CLOSE is not
-  kept), the notes it refused (OK false, or it could not be reached to take them) and the failed
-  connections. The handlers in `App.initializeNostrClient` send `RelayLogged`; a failed connection
-  is found in the relay snapshot, when a relay's status turns to `Failed` (`Model.RelayStatuses`
-  holds the last snapshot's).
+  kept), the notes it refused (OK false, or it could not be reached to take them), the failed
+  connections and the failed logins (`LogLoginFailed`). The handlers in `App.initializeNostrClient`
+  send `RelayLogged`; a failed connection is found in the relay snapshot, when a relay's status
+  turns to `Failed` (`Model.RelayStatuses` holds the last snapshot's), and a failed login when a
+  snapshot first has it (the store's `relayLogins` holds the last snapshot's).
 
 **Search** (`Search.fs`). `Search.parse` reads what is pasted: an npub, nprofile, note, nevent or
 naddr (alone, after `nostr:`, or in a link), a hex public key or a NIP-05 address. An nsec is
@@ -845,14 +930,15 @@ event of someone else's that tags it ("p"), read by `NostrService.notificationOf
 comments (NIP-22), quotes (a "q" tag naming the account as the author, or no author), mentions (a
 note that tags it without replying or quoting), reactions (only when the last "p" tag is the
 account, as NIP-25 says: reactions copy the reacted note's other "p" tags), zaps (the receipt's "p"
-is who was paid; a zap of the profile has no note) and direct messages: NIP-04 (kind 4) and NIP-17
-gift wraps (`Kind.GiftWrap`, 1059, whose sender is sealed inside). The app cannot read either yet.
-Reposts are not notifications.
+is who was paid; a zap of the profile has no note) and NIP-04 direct messages (kind 4), which the
+app does not read: the card points to Messages. Private messages (NIP-17) are not notifications:
+they have a page of their own (see Private messages). Reposts are not notifications.
 - `showAccount` opens `subscribeNotifications` (ids prefixed "notifications-", a limit for each
-  group of kinds so reactions leave room for replies; kept until Ndk removes the account). Direct
-  messages go in a subscription of their own ("messages-"): a relay that wants a login (NIP-42,
-  which the app cannot give yet) refuses the whole request with CLOSED "auth-required:", and asked
-  with the rest, the public notifications were lost with them. `showAccount` also reads
+  group of kinds so reactions leave room for replies; kept until Ndk removes the account). NIP-04
+  messages come with the gift wraps, in a subscription of their own ("messages-", see Private
+  messages): a relay that wants a login (NIP-42) refuses the whole request with CLOSED
+  "auth-required:", and asked with the rest, the public notifications were lost with them when
+  Ndk could not log in. `showAccount` also reads
   what Ndk stored (`storedNotifications`, off the UI thread, once Ndk has the account
   (`NdkClient.awaitAccount`): the spam filter trusts the accounts and whom they follow). Stored
   ones go through `NdkClient.accepted`.
@@ -867,7 +953,7 @@ Reposts are not notifications.
   (`QueueNotifiedNotes`), taken from Ndk or fetched (`fetchNotifiedNotes`, ids prefixed "notified-",
   for the feed's cache only). The newest `Notifications.limit` (300) are kept.
 - New: dated after the account last looked (`NotificationsSeen.At`), or less than a margin before
-  it (1 h, as relays deliver late; 2 days more for a gift wrap, dated back) and not among those it
+  it (1 h, as relays deliver late) and not among those it
   saw then (`Ids`, which also keeps a future-dated one from staying new). Never looked: all new.
 - Opening the page (`Opened`, from Navigation's `PageChanged`) and leaving it (`Left`: what came
   while it was open) mark them seen, saved in `notifications.json` (not for a visited account).
@@ -881,8 +967,75 @@ Reposts are not notifications.
   opens the note's thread (`ShowNote`), once the note is loaded; a click on a profile picture opens the
   author's page.
 
+**Private messages** (`Messages.fs`, NIP-17; see Private messages under Nostra). The Messages page
+lists the account's chats as cards (`chatCard`), the newest first: the people's picture (a "+N"
+on it for a group), their names, "N unread" and how old the newest message is, the newest message
+as plain text and how many there are. A click opens the chat in place of the list (`Open`), whose
+"← Back" goes back to the list (`CloseRoom`); the list stays drawn, hidden, so it keeps its scroll
+position. Messages chosen in the sidebar shows the list (Navigation's `Choose`, answered with
+`PageChosen`, where `NavigateTo` answers `PageChanged`); back on the page from one opened in Home,
+the chat shown before. A chat shows its people (a click opens their page), its messages as bubbles
+(the account's on the right, in a deep blue that links read on), under each day's date, and the
+box to write in (Enter sends, Shift+Enter is a new line, handled on the tunnel phase). The list of
+a chat stays at its bottom as messages come, unless scrolled up; it draws the newest `pageSize`
+(200), and "Show earlier messages" more. A file message (kind 15) shows as a line saying the app
+does not open files yet. Without message relays of its own, a card over the list offers to set
+them up.
+- A message's content is drawn as a note's (`Feed.contentView`: Markdown, mentions by name,
+  hashtags, links and their cards, pictures, videos, quoted notes as cards), by the feed's own
+  renderer. What it opens goes to Home through App's `FromMessages` (`openInHome`), so Back comes
+  back to Messages. What it needs is asked for as messages arrive or are sent (`Feed.wantedBy`:
+  the profiles it mentions, the notes it quotes, its link previews). Its text cannot be selected:
+  a right-click has "Copy text". The room list shows the newest message as plain text
+  (`Feed.plainText`: no Markdown, mentions by name, a quoted note in words).
+- Tabs: "Chats", the rooms the account wrote in or opened here, those with someone it follows,
+  and its notes to itself (`isChat`); "Requests", the others, where strangers' messages and spam go.
+  Answering one makes it a chat.
+- Starting a room: the box right of the tabs takes npubs, nprofiles, hex keys and NIP-05 addresses,
+  several for a group (`parseMembers`, at most `maxRoomSize`, 10; an nsec is refused). A name, or
+  the start of an address, lists under the box up to `maxSuggested` (6) people the app knows
+  (`suggestionsFor`: `Feed.knownProfiles`, matched as mentions are, by name or NIP-05 address);
+  the arrows move the choice, Enter, Tab or a click picks one, shown above the box with an ×
+  (`Picked`). Enter with nothing listed starts the room (`StartRoom`). A whole address is not
+  listed (`typedName`): anyone can write any address in their profile. It is looked up as the
+  room starts (`ResolveAddresses`, App's `lookupNip05`, answered with `AddressResolved`), and the
+  room opens once every address names a key; a failure shows under the box. Typing again
+  forgets the lookup.
+- Unread: someone else's message dated after both `MessagesRead.Since` (when the app first opened
+  the account's messages: older ones count as read) and the room's time in `MessagesRead.Rooms`. The
+  room shown is read up to its newest message while the page is shown (`markRead`), saved in
+  `messages.json` (not for a visited account). The sidebar's envelope is amber with a red count of
+  the unread messages of chats; requests are counted on their tab only.
+- Receiving: `showAccount` opens `subscribeMessages` (ids prefixed "messages-", 500 gift wraps
+  tagging the account and 50 NIP-04 messages, kept until Ndk removes the account), on the app's and
+  the account's relays and on its message relays (kind 10050), named as Ndk knows them then;
+  `followMessageRelays` makes it again with the same id when that list changes. Inbox relays
+  usually want a login first (Ndk logs in, see Logins). `onEvent` sends every gift wrap that tags an
+  account as `GiftWrapReceived`, whatever subscription brought it; App opens it off the UI thread
+  with the account's key (`openGiftWraps`) and answers `ChatMessagesOpened`. `showAccount` also
+  opens the gift wraps Ndk stored (`storedMessages`). Without the key, they are counted as sealed
+  (`Unopened`), and opened when the key is given (`followSecretKey`). A gift wrap whose seal is
+  not by the rumor's author is dropped (`GiftWrap.unwrap`).
+- Sending (`sendMessage`, from the page's `SendMessage`): the kind 14 rumor is shown at once
+  (`Messages.Sent`), then sealed for each member, the account included, and each gift wrap sent with
+  `NdkClient.publishTo` to that member's message relays only (`deliverMessage`): the account's from
+  Settings' list, the others' the newest Ndk holds (`messageRelaysOf`). Relays not known yet are asked
+  for (`searchMessageRelays`, `fetchMessageRelays`, ids prefixed "message-relays-", of the app's and the
+  account's relays and of the members' write relays); the message waits for them in
+  `PendingMessages`, until all-EOSE or 8 s (`MessageRelaysSearched`). A member without the list gets
+  nothing: NIP-17 sends nowhere else. `MessageWraps` follows each gift wrap's answers
+  (`PublishResult`): `Delivered` once a relay took it, `NotDelivered` once all refused it, shown
+  under the bubble ("Sent", "Not delivered to Carol" with the reasons on hover).
+- Sending needs the account's secret key and its own message relays (`whyCannotMessage`): without
+  them no one could answer, and the account's other clients would not have the copy. Without the
+  list the page offers to set it up (Settings > Relays). A room where no one else has message
+  relays says so in place of the box.
+- The page asks for the message relays of a room's people when it opens (`RelaysWanted`), and Home's
+  feed for their profiles (`Feed.ProfilesWanted`). `MessageRelaysReceived` (any kind 10050 a relay
+  sends) keeps the page's `Relays` up to date, and Settings' list for the account's own.
+
 **Child module pattern.** Each view module has `Model`, `Msg`, `ExternalMsg`, `init` and
-`update : Msg -> Model -> Model * ExternalMsg`. App wraps child messages (`HomeMsg`, ...) and reacts
+`update : Msg -> Model -> Model * ExternalMsg` (`Messages.update` gives a list of them). App wraps child messages (`HomeMsg`, ...) and reacts
 to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App does.
 
 **Event flow.**
@@ -892,7 +1045,9 @@ to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App 
    `NostrContactsReceived` and `NostrRelayListReceived` (each with `NostrListReceived`, the whole
    event, for Settings > Follows and Relays; so does an account's own profile, for its editor). Reposts, reactions, deletions, zaps and the notes of a
    thread subscription go straight to the feed's messages. Before that, an event that tells the
-   account something also becomes `NotificationReceived` (see Notifications). A profile, follow list
+   account something also becomes `NotificationReceived` (see Notifications), a gift wrap for an
+   account `GiftWrapReceived` and a list of message relays `MessageRelaysReceived` (see Private
+   messages). A profile, follow list
    or relay list older than the one Ndk keeps for its author is dropped (`NdkClient.isNewestOf`):
    Ndk passes it on all the same, as a new event.
 3. `MainWindow` posts every dispatch to the UI thread with `Dispatcher.UIThread.Post`.
@@ -902,8 +1057,8 @@ to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App 
    shows a welcome screen instead of the feed, and the switcher starts open.
 1. `StartSession` (sent once Ndk is attached) connects the relays, names the other accounts after
    their stored profiles, and calls `showAccount` on the account shown last, which runs
-   `NdkClient.addAccount` and `fetchAccountMetadata`, then sends the stored profile, contacts, relay list
-   and media servers.
+   `NdkClient.addAccount` and `fetchAccountMetadata`, then sends the stored profile, contacts, relay list,
+   media servers and message relays, and opens its private messages (see Private messages).
 2. When the current account's contacts arrive, `NostrContactsReceived` runs `subscribeMetadataOnly`
    for them. The subscription is recorded in `PendingMetadataSubscriptions`. It also asks for
    their follow lists (`fetchFollowLists`, ids prefixed "follows-", once per author while the
@@ -923,6 +1078,10 @@ to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App 
   module's `forAnotherAccount` or `init`. Caches survive.
 - Notes from subscriptions of an account that is no longer current are dropped.
 - Accounts without a secret key are read-only.
+- Ndk logs in (NIP-42) as the account shown only: `showAccount` gives it the account's key
+  (`NdkClient.setSigner`), `leaveAccount` takes it back, and `followSecretKey` (which wraps
+  `update` like `saveAccounts`) tells it when the account shown is given its key or stripped of it.
+  A visited account has no key. Connections it logged in on stay logged in until they end.
 - **Visits.** "View feed" on an author's page shows their feed as if their account were added
   (`Navigation.VisitAccount`): `Navigation.Visit` holds their `Account`, and `CurrentAccount` is
   their key, so the app switches to them as to any account. A visited account is read only, not

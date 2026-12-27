@@ -1909,6 +1909,114 @@ module Feed =
     let feedRowView dispatch (row: FeedRow) =
         noteCard dispatch row 0 row.Author None row.Event
 
+    /// Every author whose profile the app has: the store's, and the feed's it lacks
+    let knownProfiles (store: DomainStore) (model: Model) : UserProfile seq =
+        let fromStore =
+            store.ProfileCache
+            |> Map.toSeq
+            |> Seq.map (fun (_, cached) ->
+                { UserProfile.AuthorId = cached.Profile.AuthorId
+                  Name = cached.Profile.Name
+                  DisplayName = cached.Profile.DisplayName
+                  About = cached.Profile.About
+                  Picture = cached.Profile.Picture
+                  PictureData = cached.PictureData
+                  Nip05 = cached.Profile.Nip05 })
+        let fromFeed =
+            model.ProfileCache
+            |> Map.toSeq
+            |> Seq.filter (fun (key, _) -> not (store.ProfileCache.ContainsKey key))
+            |> Seq.map snd
+        Seq.append fromStore fromFeed
+
+    /// Content written as a note's is, drawn as a note card draws its content, without the card:
+    /// its Markdown, mentions by name, hashtags, links and the cards of the first ones, pictures,
+    /// videos, and the notes it quotes as cards. For a private message (kind 14), whose content
+    /// NIP-17 writes as a note's: `id` and `author` are the message's. Clicks send what a note
+    /// card's send.
+    let contentView (store: DomainStore) (model: Model) (id: EventId) (author: AuthorId) (content: string) dispatch : Types.IView =
+        let written : FeedEvent = {
+            Id = id
+            Author = author
+            AuthorName = None
+            Content = content
+            CreatedAt = System.DateTime.MinValue
+            Kind = Kind.Text
+            ReplyTo = None
+            Relays = []
+            RawJson = ""
+            ProofOfWork = None
+            Media = Map.empty }
+        let row = feedRow store model written
+        // The authors it mentions by name: the row has only those of the feed's cache
+        let profiles =
+            contentParts content
+            |> List.choose (function Content.MentionPart (mentioned, _) -> Some mentioned | _ -> None)
+            |> List.fold (fun profiles mentioned ->
+                match profileOf store model mentioned with
+                | Some profile -> Map.add (AuthorId.toBytes mentioned) profile profiles
+                | None -> profiles) row.Profiles
+        let row = { row with Profiles = profiles }
+        let quoteView (quoted: FeedEvent) =
+            noteCard dispatch row 1 (profileOf store model quoted.Author) None quoted :> Types.IView
+        let pictures =
+            contentParts content
+            |> List.choose (function Content.ImagePart url -> Some url | _ -> None)
+            |> List.distinct
+        let clicks =
+            { Key = EventId.toHex id
+              OpenPicture = fun url -> dispatch (ViewImage (pictures, url))
+              OpenVideo = fun url -> dispatch (ViewVideo url)
+              OpenHashtag = fun tag -> dispatch (ViewHashtag tag)
+              OpenAuthor = fun author relays -> dispatch (ViewMention (author, relays))
+              Pictures = model.Pictures
+              Media = Map.empty }
+        renderContent profiles row.Events row.Previews (Some quoteView) clicks content
+
+    /// Content written as a note's, as one line of plain text, for a list that shows how it
+    /// starts: without its Markdown, with a mention as the author's name, and a quoted note, a
+    /// picture or a video in words
+    let plainText (store: DomainStore) (model: Model) (content: string) =
+        let ofInline (item: Markdown.Inline) =
+            match item with
+            | Markdown.Part (Content.TextPart text, _) -> text
+            | Markdown.Part (Content.HashtagPart tag, _) -> $"#{tag}"
+            | Markdown.Part (Content.MentionPart (author, _), _) ->
+                let profiles =
+                    profileOf store model author
+                    |> Option.map (fun profile -> Map.ofList [ NostrService.authorIdToBytes author, profile ])
+                    |> Option.defaultValue Map.empty
+                mentionText profiles author
+            | Markdown.Part (Content.UrlPart url, _) -> url
+            | Markdown.Part (Content.ImagePart _, _) -> "[picture]"
+            | Markdown.Part (Content.VideoPart _, _) -> "[video]"
+            | Markdown.Part (Content.EventPart _, _) -> "[quoted note]"
+            | Markdown.Code code -> code
+            | Markdown.Link (label, _, _) -> label
+        let text =
+            contentBlocks content
+            |> List.map (function
+                | Markdown.Paragraph inlines
+                | Markdown.Heading (_, inlines)
+                | Markdown.Quote inlines
+                | Markdown.ListItem (_, _, inlines) -> inlines |> List.map ofInline |> String.concat ""
+                | Markdown.CodeBlock code -> code
+                | Markdown.Rule -> "")
+            |> String.concat " "
+        System.Text.RegularExpressions.Regex.Replace(text, @"\s+", " ").Trim()
+
+    /// What contents drawn with `contentView` need that the feed may not have yet: the profiles
+    /// they mention, the notes they quote and the previews of their first links, each asked for
+    /// once, as for a note that arrives
+    let wantedBy (contents: string list) : Msg list =
+        let parts = contents |> List.collect contentParts
+        let mentioned = parts |> List.choose (function Content.MentionPart (author, _) -> Some author | _ -> None)
+        let quoted = parts |> List.choose (function Content.EventPart (eventId, _, _) -> Some eventId | _ -> None)
+        let urls = contents |> List.collect previewUrlsOf
+        [ if not mentioned.IsEmpty then ProfilesWanted mentioned
+          if not quoted.IsEmpty then QuotesWanted quoted
+          if not urls.IsEmpty then PreviewsWanted urls ]
+
     // Below this offset the feed counts as being at the top
     let private topMargin = 4.0
 
@@ -1943,6 +2051,9 @@ module Feed =
         | 5 -> "Deletion"
         | 6 -> "Repost"
         | 7 -> "Reaction"
+        | 13 -> "Seal"
+        | 14 -> "Chat message"
+        | 15 -> "File message"
         | 1059 -> "Gift wrap"
         | 1111 -> "Comment"
         | 9734 -> "Zap request"
@@ -1952,6 +2063,7 @@ module Feed =
         | 10001 -> "Pinned notes"
         | 10002 -> "Relay list"
         | 10003 -> "Bookmarks"
+        | 10050 -> "Message relays"
         | 10063 -> "Media servers"
         | 30023 -> "Article"
         | _ when System.Enum.IsDefined kind -> $"{kind}"

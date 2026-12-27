@@ -17,6 +17,14 @@ type Kind =
     | Delete = 5
     | Repost = 6
     | Reaction = 7
+    /// A seal (NIP-59): an event encrypted for someone, signed by its real author, with no tags.
+    /// A gift wrap holds it.
+    | Seal = 13
+    /// A chat message (NIP-17), never signed nor published: sealed and gift wrapped for each of
+    /// the room's members. Its "p" tags name the receivers.
+    | ChatMessage = 14
+    /// A file sent in a chat (NIP-17): its content is the address of the file, encrypted
+    | FileMessage = 15
     | ChannelCreate = 40
     | ChannelMetadata = 41
     | ChannelMessage = 42
@@ -41,11 +49,17 @@ type Kind =
     | Highlight = 9_802
     | ReplaceableStart = 10_000
     | RelayList = 10_002
+    /// The relays a user receives private messages on (NIP-17): "relay" tags. Gift wraps for
+    /// them go to those relays only.
+    | DirectMessageRelays = 10_050
     /// The Blossom servers a user keeps their files on, the one they trust most first (BUD-03)
     | BlossomServerList = 10_063
     | UserGraspList = 10_317
     | ReplaceableEnd = 20_000
     | EphemeralStart = 20_000
+    /// A client's login on a relay (NIP-42): it answers the relay's challenge, and goes in an
+    /// AUTH message, never published
+    | ClientAuthentication = 22_242
     /// What a user allows a Blossom server to do for them (BUD-11), sent to it in a header
     | BlossomAuthorization = 24_242
     | EphemeralEnd = 30_000
@@ -194,6 +208,13 @@ module Event =
         let ids = events |> List.map (fst >> Tag.eventRefTag)
         let kinds = events |> List.map (fun (_, kind) -> string (int kind)) |> List.distinct |> List.map (fun kind -> Tag ("k", [ kind ]))
         create Kind.Delete (ids @ kinds) reason
+
+    /// A login on a relay (NIP-42), to sign and send in an AUTH message: it names the relay and
+    /// answers the challenge the relay sent on this connection. It is dated now: relays take one
+    /// made at most about 10 minutes before.
+    [<CompiledName("CreateAuthentication")>]
+    let createAuthentication (relay: Uri) (challenge: string) =
+        create Kind.ClientAuthentication [ Tag ("relay", [ relay.AbsoluteUri ]); Tag ("challenge", [ challenge ]) ] ""
 
     [<CompiledName("CreateProfile")>]
     let createProfileEvent (profile : Profile) =

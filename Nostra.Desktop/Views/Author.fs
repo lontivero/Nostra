@@ -80,6 +80,8 @@ module Author =
         | ChangeFollow of follow: bool
         /// Their feed is wanted: the notes of the accounts they follow
         | ViewFeed
+        /// A private message to them: their room with the account
+        | WriteMessage
         /// The notes they posted are wanted
         | ViewNotes
 
@@ -91,6 +93,8 @@ module Author =
         | FollowChanged of AuthorId * follow: bool
         /// Show their feed as if their account were added, without adding it
         | ShowFeedOf of AuthorId
+        /// Open the account's private messages with them
+        | MessageTo of AuthorId
         /// Show the notes they posted
         | ShowNotesOf of AuthorId
 
@@ -139,6 +143,7 @@ module Author =
         | ChangeFollow follow -> model, FollowChanged (model.Author, follow)
         | ViewFeed -> model, ShowFeedOf model.Author
         | ViewNotes -> model, ShowNotesOf model.Author
+        | WriteMessage -> model, MessageTo model.Author
 
     // ---- View ----
 
@@ -284,6 +289,13 @@ module Author =
                                 else
                                     ToolTip.tip "Their home feed, the notes of the accounts they follow, as if their account were added. Read only, and not added to your accounts."
                                 Button.onClick (fun _ -> dispatch ViewFeed)
+                            ])
+                            // A private message (NIP-17): only they and the account can read it
+                            Button.create (Attrs.secondaryButton @ [
+                                Button.padding (Thickness(14.0, 6.0))
+                                Button.content "Message"
+                                ToolTip.tip "Send them a private message (NIP-17): only they can read it, and no one else can tell you wrote to them."
+                                Button.onClick (fun _ -> dispatch WriteMessage)
                             ])
                             // Whom the account follows: its follow list, published on its relays
                             Button.create ((if isFollowed then Attrs.secondaryButton else Attrs.primaryButton) @ [

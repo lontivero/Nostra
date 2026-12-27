@@ -124,6 +124,14 @@ module EventInfo =
             Common.infoCard name [] $"Its author asks relays to delete events of theirs (NIP-09): {deleted.Length}." [
                 for id in deleted -> infoRow "Event" id
             ]
+        | Kind.DirectMessageRelays ->
+            let relays = tagValues "relay"
+            Common.infoCard name []
+                $"The relays its author receives private messages on (NIP-17): others send them messages there and nowhere else. {relays.Length} relays."
+                [ for relay in relays -> Common.copyableBox relay false ]
+        | Kind.GiftWrap ->
+            Common.infoCard name []
+                "A sealed private message (NIP-59, NIP-17), signed by a key made for it alone: only the account it names can open it, and only that account can tell who wrote it." []
         | kind ->
             Common.infoCard name [] $"An event of kind {int kind}, which the app does not show otherwise. What it says is in its JSON below." []
 

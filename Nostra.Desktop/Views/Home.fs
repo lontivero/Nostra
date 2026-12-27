@@ -179,6 +179,8 @@ module Home =
         | UnwatchAuthor
         // An author's feed is wanted, as if their account were added, without adding it
         | ViewFeedOf of AuthorId
+        // A private message to an author: the Messages page, on their room with the account
+        | MessageTo of AuthorId
         // A list's notes are wanted: the newest, or those posted until a time
         | LoadNotes of NoteSource * until: System.DateTime option
         // A picture is wanted at its full size, for the image viewer
@@ -487,6 +489,7 @@ module Home =
                 | Author.Close -> withPages pages [] model
                 | Author.FollowChanged (author, follow) -> withPages pages [ ChangeFollow (author, follow) ] model
                 | Author.ShowFeedOf author -> withPages pages [ ViewFeedOf author ] model
+                | Author.MessageTo author -> withPages pages [ MessageTo author ] model
                 | Author.ShowNotesOf author -> withPages (NotesPage (NoteList.init (ByAuthor author)) :: pages) [] model
             | None ->
                 model, NoOp
@@ -891,26 +894,6 @@ module Home =
                 ]
             ]
 
-    /// Every author whose profile the app has: the store's, and the feed's it lacks
-    let private knownProfiles (store: DomainStore) (model: Model) : UserProfile seq =
-        let fromStore =
-            store.ProfileCache
-            |> Map.toSeq
-            |> Seq.map (fun (_, cached) ->
-                { UserProfile.AuthorId = cached.Profile.AuthorId
-                  Name = cached.Profile.Name
-                  DisplayName = cached.Profile.DisplayName
-                  About = cached.Profile.About
-                  Picture = cached.Profile.Picture
-                  PictureData = cached.PictureData
-                  Nip05 = cached.Profile.Nip05 })
-        let fromFeed =
-            model.Feed.ProfileCache
-            |> Map.toSeq
-            |> Seq.filter (fun (key, _) -> not (store.ProfileCache.ContainsKey key))
-            |> Seq.map snd
-        Seq.append fromStore fromFeed
-
     /// The authors listed for the "@name" being typed, each with the reference choosing them puts
     /// in the text, and the one picked. None listed once Escape closed the list.
     let private mentionChoices (store: DomainStore) (model: Model) (writeRelaysOf: AuthorId -> string list) =
@@ -918,7 +901,7 @@ module Home =
         | Some mention when not mention.Dismissed ->
             let isFollowed author = model.FollowedAuthors.Contains (AuthorId.toBytes author)
             let shown =
-                knownProfiles store model
+                Feed.knownProfiles store model.Feed
                 |> Mentions.suggestions isFollowed mention.Typed.Query
                 |> List.map (fun profile ->
                     // With the picture the settings show

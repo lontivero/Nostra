@@ -342,8 +342,36 @@ module RelayPage =
         | RelayDisconnected -> "Not connected"
         | RelayError error -> $"Failed: {error}"
 
-    let private connection (url: string) (document: RelayInformation.Document option) (appRelay: RelayConfig option) (listed: RelayUsage option) : IView =
-        Common.infoCard "Connection" [] "Where to reach it." [
+    // An account by its name, or the start of its npub
+    let private authorName (store: DomainStore) (author: AuthorId) =
+        DomainStore.getCachedProfile author store
+        |> Option.bind (fun cached -> Domain.Profile.displayName cached.Profile)
+        |> Option.defaultWith (fun () -> (NostrService.formatAuthorId author)[..15] + "…")
+
+    // Who logs in on it (NIP-42), and where the login stands
+    let private loginText (store: DomainStore) (account: AuthorId, status: Nostra.Ndk.State.AuthStatus) =
+        let name = authorName store account
+        match status with
+        | Nostra.Ndk.State.AwaitingChallenge -> $"As {name}: waiting for the relay's challenge"
+        | Nostra.Ndk.State.Authenticating _ -> $"As {name}: logging in"
+        | Nostra.Ndk.State.Authenticated -> $"As {name}"
+        | Nostra.Ndk.State.AuthenticationFailed reason -> $"As {name}: failed, {reason}"
+
+    // The app logs in (NIP-42) only on a relay that refuses something for want of a login
+    let private logins (store: DomainStore) (url: string) : IView =
+        let text =
+            match DomainStore.relayLogins url store, DomainStore.relaySubscriptions url store with
+            | [], Some _ -> "None: it has refused nothing for want of one"
+            | [], None -> "None: the app is not connected to it"
+            | logins, _ -> logins |> List.map (loginText store) |> String.concat "\n"
+        row "Logged in" (
+            TextBlock.create (Attrs.wrappedText @ [
+                TextBlock.text text
+                ToolTip.tip "The app logs in (NIP-42) as the account shown, with its secret key, when the relay wants a login to answer a subscription or take a note, and asks again"
+            ]))
+
+    let private connection (store: DomainStore) (url: string) (document: RelayInformation.Document option) (appRelay: RelayConfig option) (listed: RelayUsage option) : IView =
+        Common.infoCard "Connection" [] "Where to reach it, and how the app gets on with it." [
             // Beside its copy button, which is taller than a line
             DockPanel.create [
                 DockPanel.children [
@@ -379,6 +407,7 @@ module RelayPage =
                         | Some WriteOnly -> "To write"
                         | None -> "No")
                 ]))
+            logins store url
         ]
 
     let private nipLink (nip: int) : IView =
@@ -429,13 +458,15 @@ module RelayPage =
         | LogClosed _ -> "Closed", Colors.warning, "It ended a subscription (CLOSED)"
         | LogRefused _ -> "Refused", Colors.warning, "It did not take a note published on it"
         | LogConnectionFailed -> "Failed", Colors.error, "The app could not connect to it, or lost the connection"
+        | LogLoginFailed _ -> "Login", Colors.warning, "The app could not log in on it (NIP-42): it refused the login, or did not answer it"
 
-    let private logEntry (entry: RelayLogEntry) : IView =
+    let private logEntry (store: DomainStore) (entry: RelayLogEntry) : IView =
         let label, color, tip = logKind entry.Kind
         let detail =
             match entry.Kind with
             | LogClosed subscription -> Some $"Subscription {subscription}"
             | LogRefused note -> Some $"Note {Shareable.encode (Note note)}"
+            | LogLoginFailed account -> Some $"As {authorName store account}"
             | LogNotice | LogConnectionFailed -> None
         DockPanel.create [
             DockPanel.children [
@@ -487,19 +518,14 @@ module RelayPage =
         ]
 
     /// What the relay told the app, and what went wrong with it
-    let private log (entries: RelayLogEntry list) : IView =
+    let private log (store: DomainStore) (entries: RelayLogEntry list) : IView =
         Common.infoCard $"Notices and errors ({entries.Length})" []
             (if entries.IsEmpty then
                 "Nothing yet: since the app started, the relay sent no notice and nothing went wrong with it."
              else
                 $"What the relay told the app, and what went wrong with it, since the app started: the latest {RelayLog.size}, newest first.")
-            [ for entry in entries -> logEntry entry ]
+            [ for entry in entries -> logEntry store entry ]
 
-    // An account by its name, or the start of its npub
-    let private authorName (store: DomainStore) (author: AuthorId) =
-        DomainStore.getCachedProfile author store
-        |> Option.bind (fun cached -> Domain.Profile.displayName cached.Profile)
-        |> Option.defaultWith (fun () -> (NostrService.formatAuthorId author)[..15] + "…")
 
     let private countOf (count: int) (one: string) (many: string) =
         if count = 1 then $"1 {one}" else $"{count:N0} {many}"
@@ -536,6 +562,8 @@ module RelayPage =
                 "Sending", Colors.link, "The relay is sending the events it holds: it has not said it sent them all (EOSE)"
             | Nostra.Ndk.State.Live ->
                 "Live", Colors.success, "The relay sent the events it held (EOSE), and sends the new ones as they come"
+            | Nostra.Ndk.State.AwaitingAuthentication ->
+                "Logging in", Colors.link, "The relay wants the app to log in (NIP-42) first: the subscription is sent again once it has"
             | Nostra.Ndk.State.Closed _ ->
                 "Closed", Colors.warning, "The relay ended the subscription (CLOSED)"
         Border.create [
@@ -623,7 +651,7 @@ module RelayPage =
                                             if String.IsNullOrWhiteSpace reason then "The relay ended it, without a reason."
                                             else $"The relay ended it: {reason}")
                                     ]
-                                | Nostra.Ndk.State.Sending | Nostra.Ndk.State.Live -> ()
+                                | Nostra.Ndk.State.Sending | Nostra.Ndk.State.Live | Nostra.Ndk.State.AwaitingAuthentication -> ()
                                 for index, filter in List.indexed filters do
                                     StackPanel.create [
                                         StackPanel.spacing 2.0
@@ -706,17 +734,17 @@ module RelayPage =
                                 summary model.Url relayDocument listed listBlocked dispatch
                                 match document with
                                 | Some document ->
-                                    Common.sideBySide (basicInformation store feed document feedDispatch) (connection model.Url (Some document) appRelay listed)
+                                    Common.sideBySide (basicInformation store feed document feedDispatch) (connection store model.Url (Some document) appRelay listed)
                                     supportedNips document
                                     limitations document
                                 | None ->
-                                    connection model.Url None appRelay listed
+                                    connection store model.Url None appRelay listed
                                 subscriptions store document model dispatch
                                 match relayDocument with
                                 | Some (DocumentLoaded (_, json)) -> raw json
                                 | _ -> ()
                                 // At the bottom of the page
-                                log (DomainStore.relayLog model.Url store)
+                                log store (DomainStore.relayLog model.Url store)
                             ]
                         ]
                     )
