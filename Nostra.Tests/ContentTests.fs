@@ -271,3 +271,69 @@ type ``Reposts (NIP-18)``(output:ITestOutputHelper) =
         Thoth.Json.Net.Decode.fromString Event.Decode.event repost.Content
         |> Result.map (_.Id >> EventId.toHex)
         |> should equal (Ok (EventId.toHex original.Id) : Result<string, string>)
+
+type ``Custom emoji (NIP-30)``(output:ITestOutputHelper) =
+
+    // The example of NIP-30's kind 1
+    let gleasonator = [
+        Tag ("emoji", ["ablobcatrainbow"; "https://gleasonator.com/emoji/blobcat/ablobcatrainbow.png"; "30030:79c2cae114ea28a981e7559b4fe7854a473521a8d22a66bbab9fa248eb820ff6:blobcats"])
+        Tag ("emoji", ["disputed"; "https://gleasonator.com/emoji/Fun/disputed.png"])
+        Tag ("emoji", ["gleasonator"; "https://gleasonator.com/emoji/Gleasonator/gleasonator.png"]) ]
+
+    [<Fact>]
+    let ``The emoji tags give each shortcode its picture`` () =
+        CustomEmoji.ofTags (Tag ("p", ["79c2cae114ea28a981e7559b4fe7854a473521a8d22a66bbab9fa248eb820ff6"]) :: gleasonator)
+        |> Map.toList
+        |> should equal [
+            "ablobcatrainbow", "https://gleasonator.com/emoji/blobcat/ablobcatrainbow.png"
+            "disputed", "https://gleasonator.com/emoji/Fun/disputed.png"
+            "gleasonator", "https://gleasonator.com/emoji/Gleasonator/gleasonator.png" ]
+
+    [<Fact>]
+    let ``A tag that is not a shortcode with a web address is left out, and the first of two is kept`` () =
+        CustomEmoji.ofTags [
+            Tag ("emoji", ["has space"; "https://example.com/a.png"])
+            Tag ("emoji", ["colon:"; "https://example.com/b.png"])
+            Tag ("emoji", ["script"; "javascript:alert(1)"])
+            Tag ("emoji", ["alone"])
+            Tag ("emoji", ["blob-cat_2"; "https://example.com/first.png"])
+            Tag ("emoji", ["blob-cat_2"; "https://example.com/second.png"]) ]
+        |> Map.toList
+        |> should equal [ "blob-cat_2", "https://example.com/first.png" ]
+
+    [<Fact>]
+    let ``A text is cut where it writes an emoji its tags give`` () =
+        "Hello :gleasonator: 😂 :ablobcatrainbow: :disputed: yolo"
+        |> CustomEmoji.split (CustomEmoji.ofTags gleasonator)
+        |> should equal [
+            CustomEmoji.Text "Hello "
+            CustomEmoji.Emoji ("gleasonator", "https://gleasonator.com/emoji/Gleasonator/gleasonator.png")
+            CustomEmoji.Text " 😂 "
+            CustomEmoji.Emoji ("ablobcatrainbow", "https://gleasonator.com/emoji/blobcat/ablobcatrainbow.png")
+            CustomEmoji.Text " "
+            CustomEmoji.Emoji ("disputed", "https://gleasonator.com/emoji/Fun/disputed.png")
+            CustomEmoji.Text " yolo" ]
+
+    [<Fact>]
+    let ``Other text between colons stays text`` () =
+        let emoji = Map.ofList [ "cat", "https://example.com/cat.png" ]
+        CustomEmoji.split emoji "at 10:30:45, :dog: and a:b:cat::cat:"
+        |> should equal [
+            CustomEmoji.Text "at 10:30:45, :dog: and a:b"
+            CustomEmoji.Emoji ("cat", "https://example.com/cat.png")
+            CustomEmoji.Emoji ("cat", "https://example.com/cat.png") ]
+
+    [<Fact>]
+    let ``Without emoji a text is one piece`` () =
+        CustomEmoji.split Map.empty "a :cat: here" |> should equal [ CustomEmoji.Text "a :cat: here" ]
+        CustomEmoji.split (Map.ofList [ "cat", "https://example.com/cat.png" ]) "" |> should be Empty
+
+    [<Fact>]
+    let ``A reaction reacts with a custom emoji when its content is one of its shortcodes alone`` () =
+        let tags = [ Tag ("emoji", ["dezh"; "https://example.com/dezh.png"]) ]
+        CustomEmoji.ofReaction ":dezh:" tags |> should equal (Some ("dezh", "https://example.com/dezh.png"))
+        CustomEmoji.ofReaction " :dezh: " tags |> should equal (Some ("dezh", "https://example.com/dezh.png"))
+        CustomEmoji.ofReaction ":other:" tags |> should equal (None: (string * string) option)
+        CustomEmoji.ofReaction "+" tags |> should equal (None: (string * string) option)
+        CustomEmoji.ofReaction "::" tags |> should equal (None: (string * string) option)
+        CustomEmoji.ofReaction ":dezh: :dezh:" tags |> should equal (None: (string * string) option)

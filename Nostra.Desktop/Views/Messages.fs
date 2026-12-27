@@ -733,7 +733,7 @@ module Messages =
                                         TextBlock.text "A file, which Nostra does not open yet."
                                     ]
                                 else
-                                    Feed.contentView store feed message.Id message.From message.Content feedDispatch
+                                    Feed.contentView store feed message.Id message.From message.Content message.Emoji feedDispatch
                                 StackPanel.create [
                                     StackPanel.orientation Orientation.Horizontal
                                     StackPanel.horizontalAlignment HorizontalAlignment.Right

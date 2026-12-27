@@ -22,7 +22,10 @@ module Client =
           Since: DateTime option
           Until: DateTime option
           Events: EventId list
-          PubKeys: AuthorId list }
+          PubKeys: AuthorId list
+          /// What to search for (NIP-50), on the relays that support it: they match it against the
+          /// events' content as they see fit, and send the best matches first
+          Search: string option }
 
     module Request =
         [<RequireQualifiedAccess>]
@@ -52,6 +55,7 @@ module Client =
                     |> encodeOption "limit" filter.Limit Encode.int
                     |> encodeOption "since" filter.Since Encode.unixDateTime
                     |> encodeOption "until" filter.Until Encode.unixDateTime
+                    |> encodeOption "search" filter.Search Encode.string
                     |> Encode.object
 
             let all: SubscriptionFilter =
@@ -63,7 +67,8 @@ module Client =
                   Since = None
                   Until = None
                   Events = []
-                  PubKeys = [] }
+                  PubKeys = []
+                  Search = None }
 
             let kinds kinds filter = { filter with Kinds = kinds }
             let notes = kinds [Kind.Text]
@@ -103,6 +108,11 @@ module Client =
 
             let limit count filter =
                 { filter with Limit = Some count }
+
+            /// Events that match a search (NIP-50). Send it only to relays that support it: the
+            /// others ignore the field, and send what the rest of the filter matches.
+            let search (text: string) filter =
+                { filter with Search = Some text }
 
         type ClientMessage =
             | CMEvent of Event
@@ -340,8 +350,13 @@ module Client =
         ws.Options.KeepAliveInterval <- keepAliveInterval
         ws.Options.KeepAliveTimeout <- keepAliveTimeout
 
+    /// What the app calls itself to relays. Some refuse a connection without a User-Agent, which
+    /// ClientWebSocket does not send: nostr.wine answered 403.
+    let userAgent = "Nostra/1.0"
+
     let connectToRelayWithProxy uri (proxy: System.Net.IWebProxy option) =
         let ws = new ClientWebSocket()
+        ws.Options.SetRequestHeader("User-Agent", userAgent)
         keepAlive ws
         proxy |> Option.iter (fun p -> ws.Options.Proxy <- p)
         let ctx = Communication.buildContext ws Console.Out

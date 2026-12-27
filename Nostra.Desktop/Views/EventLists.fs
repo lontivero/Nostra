@@ -385,9 +385,9 @@ module EventLists =
                 ]
             ])
 
-    /// A relay of a list of the relays someone receives private messages on (NIP-17, kind 10050):
-    /// they have no use to show, as all are for that
-    let messageRelayRow (url: string) (document: RelayDocument option) (status: RelayStatus option) (openPage: unit -> unit) (remove: (unit -> unit) option) : IView =
+    /// A relay of a list of "relay" tags (NIP-51), as the relays someone receives private messages
+    /// on (NIP-17, kind 10050) or searches on (kind 10007): they have no use to show, as all are for that
+    let listedRelayRow (url: string) (document: RelayDocument option) (status: RelayStatus option) (openPage: unit -> unit) (remove: (unit -> unit) option) : IView =
         let controls = [
             match remove with
             | Some remove -> removeButton url "Take it out of the list" remove

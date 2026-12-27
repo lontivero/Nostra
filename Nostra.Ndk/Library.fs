@@ -1146,6 +1146,10 @@ module Msg =
         // Relay messages received
         | RelayMessageReceived of Uri * RelayMessage
         | EventReceived of Uri * SubscriptionId * Event
+        /// An event Ndk passed on already, which a relay sent again for a subscription that searches
+        /// (NIP-50, see `searches`). Passed on to that subscription only: neither stored nor
+        /// recorded again.
+        | EventReceivedAgain of Uri * SubscriptionId * Event
 
         // Subscriptions
         /// Subscribe on the relays the owner's subscriptions go to (see SubscriptionOwner), and on
@@ -1674,6 +1678,16 @@ module Update =
             else state.RelayFailures |> Map.filter (fun key _ -> finalPool.Relays.ContainsKey key)
         { state with RelayPool = finalPool; RelayFailures = failures }, heldEffects @ connectEffects
 
+    /// Whether a subscription searches (NIP-50). What a search finds is the search's: the events
+    /// its relays send are passed on to it even when another subscription brought them first, as
+    /// a search for a note the feed shows must find it. Ndk passes every other event on once.
+    let searches (subscription: Subscription) =
+        subscription.Filters |> List.exists (fun filter -> filter.Search.IsSome)
+
+    /// Whether a subscription is open and searches: what its relays send is passed on to it again
+    let wantsEventsAgain (subId: SubscriptionId) (state: LibraryState) =
+        state.Subscriptions |> Map.tryFind subId |> Option.exists searches
+
     /// Whether a subscription asks for an event by its id or its author
     let private asksFor (event: Event) (subscription: Subscription) =
         let id = EventId.toBytes event.Id
@@ -1920,6 +1934,14 @@ module Update =
                 [ ForgetSeen event.Id ]
             | SpamFilter.Drop _ ->
                 state, [ ForgetSeen event.Id ]
+
+        | EventReceivedAgain (uri, subId, event) ->
+            // Judged anew: it may have come from the store, judged by an older filter. What the
+            // filter refuses now stays where it is: Ndk holds it, and the other subscriptions had it.
+            if wantsEventsAgain subId state && judge uri subId event state = SpamFilter.Accept then
+                state, [ NotifyEventListeners (uri, subId, event, state.Listeners.OnEvent) ]
+            else
+                state, []
 
         // ---- Subscriptions ----
         | Subscribe (owner, subId, filters) ->
@@ -2220,6 +2242,8 @@ module EffectExecutor =
     /// Execute a single effect
     let rec executeEffect
         (seenEvents: SeenEvents.SeenEvents)
+        // Whether a subscription wants the events Ndk passed on already (`Update.wantsEventsAgain`)
+        (wantsEventsAgain: SubscriptionId -> bool)
         (imageCache: ImageCache.ImageCache)
         (eventStore: EventStore.EventStore)
         (cancellationToken: CancellationToken)
@@ -2255,6 +2279,9 @@ module EffectExecutor =
                         | RMEvent (subId, event) ->
                             if SeenEvents.tryAdd uri event.Id seenEvents then
                                 dispatch (EventReceived (uri, subId, event))
+                            // Asked here, so that the agent does not hear of every copy relays send
+                            elif wantsEventsAgain subId then
+                                dispatch (EventReceivedAgain (uri, subId, event))
                         | _ ->
                             dispatch (RelayMessageReceived (uri, msg))
                     | Error err ->
@@ -2346,7 +2373,7 @@ module EffectExecutor =
 
             | Batch effects ->
                 for eff in effects do
-                    do! executeEffect seenEvents imageCache eventStore cancellationToken dispatch connector onAllEose onSubscriptionClosed eff
+                    do! executeEffect seenEvents wantsEventsAgain imageCache eventStore cancellationToken dispatch connector onAllEose onSubscriptionClosed eff
         }
 
 
@@ -2474,6 +2501,9 @@ module Library =
         // run, so a callback about an event finds the event in it.
         let current = ref initialState
 
+        // Read from the state as of the last message, as the queries are
+        let wantsEventsAgain subId = wantsEventsAgain subId (Volatile.Read(&current.contents))
+
         let agent = MailboxProcessor<Msg>.Start(fun inbox ->
             let rec loop (state: LibraryState) = async {
                 let! msg = inbox.Receive()
@@ -2482,7 +2512,7 @@ module Library =
 
                 for effect in effects do
                     let execution =
-                        executeEffect seenEvents imageCache eventStore cancellationToken inbox.Post connector onAllEose onSubscriptionClosed effect
+                        executeEffect seenEvents wantsEventsAgain imageCache eventStore cancellationToken inbox.Post connector onAllEose onSubscriptionClosed effect
                     if isNotification effect then
                         notifier.Post execution
                     else

@@ -19,6 +19,7 @@
         <Compile Include="Infrastructure\Types.fs" />
         <Compile Include="Infrastructure\AccountStore.fs" />
         <Compile Include="Infrastructure\SettingsStore.fs" />
+        <Compile Include="Infrastructure\AppConfig.fs" />
         <Compile Include="Infrastructure\NotificationsStore.fs" />
         <Compile Include="Infrastructure\MessagesStore.fs" />
         <Compile Include="Infrastructure\DomainStore.fs" />
@@ -32,7 +33,6 @@
         <!-- Views layer - UI components -->
         <Compile Include="Views\Styles.fs" />
         <Compile Include="Views\Common.fs" />
-        <Compile Include="Views\Connection.fs" />
         <Compile Include="Views\VirtualList.fs" />
         <Compile Include="Views\Feed.fs" />
         <Compile Include="Views\EventLists.fs" />
@@ -47,10 +47,11 @@
         <Compile Include="Views\Navigation.fs" />
         <Compile Include="Views\Relays.fs" />
         <Compile Include="Views\AccountRelays.fs" />
-        <Compile Include="Views\MessageRelays.fs" />
+        <Compile Include="Views\RelayTagList.fs" />
         <Compile Include="Views\MediaServers.fs" />
         <Compile Include="Views\Follows.fs" />
         <Compile Include="Views\ProfileEditor.fs" />
+        <Compile Include="Views\Applications.fs" />
         <Compile Include="Views\Settings.fs" />
         <Compile Include="Views\Notifications.fs" />
         <Compile Include="Views\Mentions.fs" />
@@ -63,6 +64,11 @@
         <!-- Application composition -->
         <Compile Include="App.fs" />
         <Compile Include="Program.fs" />
+    </ItemGroup>
+
+    <!-- The relays the app uses, which the code does not name (Infrastructure/AppConfig.fs) -->
+    <ItemGroup>
+        <None Include="config.json" CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>
 
     <ItemGroup>

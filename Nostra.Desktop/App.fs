@@ -96,6 +96,9 @@ module App =
         AccountsFile: string
         // Where the settings are saved: settings.json, next to the accounts file
         SettingsFile: string
+        // The relays the app uses besides an account's, and in place of the lists it lacks: the
+        // config.json next to the accounts file (`AppConfig`)
+        Config: AppConfig.Config
         // The bits of proof of work (NIP-13) each account gives its events, by the hex of its
         // public key, saved in the settings file. Settings > Content shows the current account's.
         ProofOfWork: Map<string, int>
@@ -128,6 +131,8 @@ module App =
         AuthorSubscription: (AuthorId * SubscriptionId) option
         // What Search looks for on the relays
         Lookup: Lookup option
+        // The search of words (NIP-50) whose results Search shows, while the relays answer
+        WordsSearch: SubscriptionId option
         // The notes a list of notes asked for
         NotesLoad: NotesLoad option
         // Relays a code pasted in Search named, by the hex of the note's id or the author's
@@ -181,6 +186,8 @@ module App =
         | FetchQueuedNotifiedNotes
         // A note card of the notifications page sent this: what it opens shows in Home
         | FromNotifications of Feed.Msg
+        // What a note Search found opens, in Home: a thread, an author's page, a picture...
+        | FromSearch of Feed.Msg
         | NostrProfileReceived of AuthorId * Nostra.Profile
         | StoredProfileLoaded of AuthorId * Nostra.Profile   // From Ndk's event store
         // A profile's picture, downloaded from the URL
@@ -227,6 +234,12 @@ module App =
         | LookupEventReceived of SubscriptionId * relayUrl: string * Event
         // Every relay asked answered the lookup, or some took too long
         | LookupEnded of SubscriptionId
+        // A note a search of words found
+        | SearchNoteFound of SubscriptionId * FeedEvent
+        // Someone whose profile a search of words found: the newest of their profiles, and its date
+        | SearchPersonFound of SubscriptionId * AuthorId * Nostra.Profile * publishedAt: DateTime
+        // Every relay asked answered the search of words, or some took too long
+        | WordsSearchEnded of SubscriptionId
         // The page of an author's notes wants their newest notes, or those posted until a time
         | NotesWanted of NoteSource * until: DateTime option
         // No page shows a list of notes anymore
@@ -251,7 +264,8 @@ module App =
     let mutable pendingImageFetches: Set<string> = Set.empty
 
     /// The app on `ndk`, with the accounts saved in `accountsFile` and the settings in the
-    /// settings.json beside it. An accounts file that cannot be read is moved aside, so saving
+    /// settings.json beside it, and the relays in the config.json there (written from the shipped
+    /// one the first time). An accounts file that cannot be read is moved aside, so saving
     /// the accounts added next does not overwrite it. Settings that cannot be read are the defaults.
     let initWith (ndk: NdkClient.NdkClient) (accountsFile: string) =
         printfn "[TRACE] App.init() starting"
@@ -272,6 +286,10 @@ module App =
             | Error error ->
                 eprintfn "The settings file could not be read (%s): the settings are the defaults." error
                 SettingsStore.defaults
+        // The relays: the first run writes the shipped config.json there
+        let config, problems = AppConfig.load AppConfig.shippedPath (AppConfig.pathNextTo accountsFile)
+        for problem in problems do
+            eprintfn "The configuration could not be read whole (%s): what it lacks is the shipped one's, or no relay." problem
         let notificationsFile = NotificationsStore.pathNextTo accountsFile
         let notificationsSeen =
             match NotificationsStore.load notificationsFile with
@@ -289,12 +307,15 @@ module App =
         { Store = DomainStore.empty
           Ndk = ndk
           Navigation = Navigation.init () |> Navigation.withSavedAccounts saved
-          Home = Home.init () |> Home.update (Home.FeedMsg (Feed.PicturesChanged settings.Pictures)) |> fst
+          Home =
+            Home.init ()
+            |> Home.update (Home.FeedMsg (Feed.PicturesChanged settings.Pictures)) |> fst
+            |> Home.update (Home.FeedMsg (Feed.ApplicationsChanged config.Applications)) |> fst
           Notifications = Notifications.init None
           Messages = Messages.init None None
           Bookmarks = Bookmarks.init ()
           Search = Search.init ()
-          Settings = Settings.init settings.Pictures
+          Settings = Settings.init settings.Pictures config.SharedRelays config.Applications
           Stats = { EventsReceived = 0; EventsStored = 0; RelaysConnected = 0; ActiveSubscriptions = 0 }
           StatusMessage = status
           PendingMetadataSubscriptions = Map.empty
@@ -306,6 +327,7 @@ module App =
           ProfilesToFetch = []
           AccountsFile = accountsFile
           SettingsFile = settingsFile
+          Config = config
           ProofOfWork = settings.ProofOfWork
           Mining = []
           NextMiningId = 0
@@ -321,6 +343,7 @@ module App =
           EventInfoSubscription = None
           AuthorSubscription = None
           Lookup = None
+          WordsSearch = None
           NotesLoad = None
           RelayHints = Map.empty
           RelayStatuses = Map.empty },
@@ -426,7 +449,7 @@ module App =
     /// no list is known.
     let private messageRelaysFor (author: AuthorId) (model: Model) =
         if currentAccount model |> Option.exists (AuthorId.equals author) then
-            MessageRelays.known model.Settings.MessageRelays
+            RelayTagList.known model.Settings.MessageRelays
         else
             messageRelaysOf author model.Ndk
 
@@ -526,7 +549,7 @@ module App =
             [ yield! storedList Kind.BlossomServerList
                      |> Option.map (fun event -> NostrMediaServersReceived (account, event.CreatedAt, Blossom.serversOf event))
                      |> Option.toList
-              for kind in [ Kind.Contacts; Kind.RelayList; Kind.Metadata ] do
+              for kind in [ Kind.Contacts; Kind.RelayList; Kind.Metadata; Kind.SearchRelays ] do
                   yield! storedList kind |> Option.map NostrListReceived |> Option.toList
               yield! storedList Kind.DirectMessageRelays |> Option.map MessageRelaysReceived |> Option.toList ]
         // The messages sent before the app first opened the account's count as read
@@ -814,8 +837,15 @@ module App =
     /// Relays shows what the relays did with it.
     let private messageRelaysWhat = "The list of message relays"
 
-    let private toMessageRelays (msg: MessageRelays.Msg) =
+    let private toMessageRelays (msg: RelayTagList.Msg) =
         SettingsMsg (Settings.MessageRelaysMsg msg)
+
+    /// What a delivery of the account's list of search relays is called. Settings > Relays shows
+    /// what the relays did with it.
+    let private searchRelaysWhat = "The list of search relays"
+
+    let private toSearchRelays (msg: RelayTagList.Msg) =
+        SettingsMsg (Settings.SearchRelaysMsg msg)
 
     /// Uploads a file to the account's media servers (Settings > Media), in the order of its list,
     /// off the UI thread, and answers with what the server says of it or why none took it
@@ -840,7 +870,8 @@ module App =
             Cmd.ofMsg (toMediaServers MediaServers.SearchEnded)
             Cmd.ofMsg (toFollows Follows.SearchEnded)
             Cmd.ofMsg (toAccountRelays AccountRelays.SearchEnded)
-            Cmd.ofMsg (toMessageRelays MessageRelays.SearchEnded)
+            Cmd.ofMsg (toMessageRelays RelayTagList.SearchEnded)
+            Cmd.ofMsg (toSearchRelays RelayTagList.SearchEnded)
             Cmd.ofMsg (toProfileEditor ProfileEditor.SearchEnded)
             Cmd.ofMsg (SettingsMsg (Settings.ProfileMsg (Author.SearchEnded account))) ]
 
@@ -855,7 +886,9 @@ module App =
         elif delivery.What = profileWhat then
             Cmd.ofMsg (toProfileEditor (ProfileEditor.DeliveryChanged (deliveryStatus delivery)))
         elif delivery.What = messageRelaysWhat then
-            Cmd.ofMsg (toMessageRelays (MessageRelays.DeliveryChanged (deliveryStatus delivery)))
+            Cmd.ofMsg (toMessageRelays (RelayTagList.DeliveryChanged (deliveryStatus delivery)))
+        elif delivery.What = searchRelaysWhat then
+            Cmd.ofMsg (toSearchRelays (RelayTagList.DeliveryChanged (deliveryStatus delivery)))
         else
             Cmd.none
 
@@ -1045,7 +1078,7 @@ module App =
                 Cmd.batch [ restoreDraft; Cmd.ofMsg (SetStatusMessage "Cannot reply: the note is not available anymore") ]
         | Home.UploadMedia (id, media) ->
             uploadToMediaServers model media (fun result -> HomeMsg (Home.MediaUploaded (id, result)))
-        | Home.React (note, content, replacing) ->
+        | Home.React (note, content, emojiPicture, replacing) ->
             match NdkClient.tryEvent note.Id model.Ndk with
             | Some noteEvent ->
                 let bits = accountProofOfWork model
@@ -1053,7 +1086,7 @@ module App =
                 Cmd.batch [
                     if not replacing.IsEmpty then deleteReactions model replacing
                     // Also where the note was seen, as a reply; Ndk adds its author's read relays
-                    publish model "Reaction" (NostrService.Reaction (noteEvent, relayHint, content)) bits note.Relays Cmd.none
+                    publish model "Reaction" (NostrService.Reaction (noteEvent, relayHint, content, emojiPicture)) bits note.Relays Cmd.none
                 ]
             | None ->
                 Cmd.ofMsg (SetStatusMessage "Cannot react: the note is not available anymore")
@@ -1215,7 +1248,7 @@ module App =
         match target with
         | Search.Note (eventId, _, _) -> EventId.toBytes event.Id = EventId.toBytes eventId
         | Search.Address (kind, author, identifier, _) -> isAt kind author identifier event
-        | Search.Profile _ | Search.Nip05 _ -> false
+        | Search.Profile _ | Search.Nip05 _ | Search.Words _ -> false
 
     /// The newest notes of a list that Ndk holds, posted until a time if there is one. Ndk does
     /// not pass on again what it already received, for the feed or a thread, so the list reads
@@ -1274,6 +1307,27 @@ module App =
             match NdkClient.events model.Ndk |> List.tryFind (isAt kind author identifier) with
             | Some event -> withHints (EventId.toHex event.Id) relays model, openFoundNote model "the event" (toFeedEvent (NdkClient.seenOn event.Id model.Ndk) event)
             | None -> lookUp target (addressFilter kind author identifier) relays (Some author) model
+        | Search.Find (Search.Words text) ->
+            // On the account's search relays (its kind 10007, or the one Ndk stored while the
+            // relays answer), else on the configuration's. A search still running is replaced.
+            model.WordsSearch |> Option.iter (fun search -> NdkClient.unsubscribe search model.Ndk)
+            let relays =
+                match RelayTagList.relays model.Settings.SearchRelays with
+                | [] -> model.Config.SearchRelays
+                | listed -> listed
+            let subscription = subscribeSearch model.Ndk (currentAccount model) relays text
+            // Before any result arrives
+            let search, _ = Search.update (Search.WordsSearched (text, relays)) model.Search
+            { model with WordsSearch = Some subscription; Search = search },
+            // Relays that never answer would leave Search searching
+            UICmd.ofAsyncPerform (fun () -> Async.Sleep 15000) () (fun () -> WordsSearchEnded subscription)
+        | Search.OpenAuthor author ->
+            model, openInHome model (Feed.ViewAuthor author)
+        | Search.OpenRelaySettings ->
+            model,
+            Cmd.batch [
+                Cmd.ofMsg (SettingsMsg (Settings.SwitchTab Settings.RelaysTab))
+                Cmd.ofMsg (NavigationMsg (Navigation.NavigateTo SettingsPage)) ]
 
     /// Writes the settings file, and says when it could not
     let private saveSettings (file: string) (saved: SettingsStore.Saved) =
@@ -1332,7 +1386,7 @@ module App =
             // The feed's copy draws the notes
             Cmd.batch [ saved; Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.PicturesChanged pictures))) ]
         // The SettingsMsg branch of update keeps it, as it changes the model
-        | Settings.ProofOfWorkChanged _ -> Cmd.none
+        | Settings.ProofOfWorkChanged _ | Settings.ApplicationsChanged _ -> Cmd.none
         | Settings.MediaServersChanged (servers, publishedAt) ->
             match Navigation.currentAccount model.Navigation with
             | Some { SecretKey = Some _ } ->
@@ -1469,18 +1523,33 @@ module App =
                 // To the shared relays and the account's write relays (publishEvent's outbox),
                 // where others look for it, and to the relays of the list before and after
                 let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
-                let relays = enabledRelays @ MessageRelays.relays model.Settings.MessageRelays @ PrivateMessage.Relays.relays tags
-                let notSent = Cmd.ofMsg (toMessageRelays (MessageRelays.DeliveryChanged "Not published: there is no relay to send it to."))
+                let relays = enabledRelays @ RelayTagList.relays model.Settings.MessageRelays @ PrivateMessage.Relays.relays tags
+                let notSent = Cmd.ofMsg (toMessageRelays (RelayTagList.DeliveryChanged "Not published: there is no relay to send it to."))
                 let bits = accountProofOfWork model
                 Cmd.batch [
                     // The account's gift wraps are asked of the new relays at once
                     Cmd.ofMsg (MessageRelaysListed (account, PrivateMessage.Relays.relays tags))
                     if bits > 0 then
-                        Cmd.ofMsg (toMessageRelays (MessageRelays.DeliveryChanged $"Computing its proof of work ({bits} bits) before publishing it…"))
+                        Cmd.ofMsg (toMessageRelays (RelayTagList.DeliveryChanged $"Computing its proof of work ({bits} bits) before publishing it…"))
                     publish model messageRelaysWhat (ReplaceableList (Kind.DirectMessageRelays, tags, content, publishedAt)) bits relays notSent
                 ]
             | _ ->
-                Cmd.ofMsg (toMessageRelays (MessageRelays.DeliveryChanged "Not published: the account has no secret key here."))
+                Cmd.ofMsg (toMessageRelays (RelayTagList.DeliveryChanged "Not published: the account has no secret key here."))
+        | Settings.SearchRelaysChanged (tags, content, publishedAt) ->
+            match Navigation.currentAccount model.Navigation with
+            | Some { SecretKey = Some _ } ->
+                // To the shared relays and the account's write relays (publishEvent's outbox),
+                // where its other clients look for it
+                let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
+                let notSent = Cmd.ofMsg (toSearchRelays (RelayTagList.DeliveryChanged "Not published: there is no relay to send it to."))
+                let bits = accountProofOfWork model
+                Cmd.batch [
+                    if bits > 0 then
+                        Cmd.ofMsg (toSearchRelays (RelayTagList.DeliveryChanged $"Computing its proof of work ({bits} bits) before publishing it…"))
+                    publish model searchRelaysWhat (ReplaceableList (Kind.SearchRelays, tags, content, publishedAt)) bits enabledRelays notSent
+                ]
+            | _ ->
+                Cmd.ofMsg (toSearchRelays (RelayTagList.DeliveryChanged "Not published: the account has no secret key here."))
         | Settings.BroadcastRelayList ->
             match currentAccount model with
             | Some account ->
@@ -1687,7 +1756,7 @@ module App =
             model,
             Cmd.batch [
                 if isAccount then
-                    Cmd.ofMsg (toMessageRelays (MessageRelays.ListReceived event))
+                    Cmd.ofMsg (toMessageRelays (RelayTagList.ListReceived event))
                 Cmd.ofMsg (toMessages (Messages.RelaysFound [ author, relays ]))
             ]
 
@@ -1793,6 +1862,18 @@ module App =
                 let proofOfWork = ProofOfWork.withAccount account bits model.ProofOfWork
                 { model with Settings = newSettings; ProofOfWork = proofOfWork },
                 saveSettings model.SettingsFile { Pictures = newSettings.Pictures; ProofOfWork = proofOfWork }
+            // Saved in config.json, the rest of which stays as it is; shown once saved
+            | Settings.ApplicationsChanged apps, _ ->
+                match AppConfig.saveApplications (AppConfig.pathNextTo model.AccountsFile) apps with
+                | Ok () ->
+                    { model with Settings = newSettings; Config = { model.Config with Applications = apps } },
+                    Cmd.batch [
+                        Cmd.ofMsg (SettingsMsg (Settings.ApplicationsMsg (Applications.Saved apps)))
+                        // The feed's copy draws the events' menus
+                        Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ApplicationsChanged apps))) ]
+                | Error reason ->
+                    { model with Settings = newSettings },
+                    Cmd.ofMsg (SettingsMsg (Settings.ApplicationsMsg (Applications.NotSaved reason)))
             | _ ->
                 let cmd = handleSettingsExternal model extMsg
                 let model = { model with Settings = newSettings }
@@ -2095,6 +2176,7 @@ module App =
                 | Kind.Contacts -> model, Cmd.ofMsg (toFollows (Follows.ListReceived event))
                 | Kind.RelayList -> model, Cmd.ofMsg (toAccountRelays (AccountRelays.ListReceived event))
                 | Kind.Metadata -> model, Cmd.ofMsg (toProfileEditor (ProfileEditor.ProfileReceived event))
+                | Kind.SearchRelays -> model, Cmd.ofMsg (toSearchRelays (RelayTagList.ListReceived event))
                 | _ -> model, Cmd.none
             | _ -> model, Cmd.none
 
@@ -2250,6 +2332,27 @@ module App =
                 Cmd.ofMsg (SearchMsg (Search.SearchFailed $"Not found: none of the relays asked has it. They were {asked}."))
             | _ -> model, Cmd.none
 
+        | SearchNoteFound (subscription, note) when model.WordsSearch = Some subscription ->
+            // Cached as a thread's notes are, so that its card draws it and its author is asked for
+            model,
+            Cmd.batch [
+                Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ThreadNotesReceived [ note ])))
+                Cmd.ofMsg (SearchMsg (Search.NoteFound note)) ]
+        | SearchNoteFound _ -> model, Cmd.none
+
+        | SearchPersonFound (subscription, author, profile, publishedAt) when model.WordsSearch = Some subscription ->
+            model, Cmd.ofMsg (SearchMsg (Search.PersonFound (author, profile, publishedAt)))
+        | SearchPersonFound _ -> model, Cmd.none
+
+        | WordsSearchEnded subscription when model.WordsSearch = Some subscription ->
+            NdkClient.unsubscribe subscription model.Ndk
+            { model with WordsSearch = None }, Cmd.ofMsg (SearchMsg Search.WordsSearchEnded)
+        | WordsSearchEnded _ -> model, Cmd.none
+
+        | FromSearch feedMsg ->
+            // What a note's card opens is one of Home's pages, from which Back comes back here
+            model, openInHome model feedMsg
+
         | NotesWanted (source, until) ->
             model.NotesLoad |> Option.iter (fun load -> NdkClient.unsubscribe load.Subscription model.Ndk)
             // An author's notes are on the relays they write to, and on those a pasted code
@@ -2375,7 +2478,9 @@ module App =
                 elif what = relayListWhat then
                     model, Cmd.ofMsg (toAccountRelays (AccountRelays.DeliveryChanged "Not published: its proof of work was canceled. Your relays still have the list before this change."))
                 elif what = messageRelaysWhat then
-                    model, Cmd.ofMsg (toMessageRelays (MessageRelays.DeliveryChanged "Not published: its proof of work was canceled. Your relays still have the list before this change."))
+                    model, Cmd.ofMsg (toMessageRelays (RelayTagList.DeliveryChanged "Not published: its proof of work was canceled. Your relays still have the list before this change."))
+                elif what = searchRelaysWhat then
+                    model, Cmd.ofMsg (toSearchRelays (RelayTagList.DeliveryChanged "Not published: its proof of work was canceled. Your relays still have the list before this change."))
                 elif what = profileWhat then
                     model, Cmd.ofMsg (toProfileEditor (ProfileEditor.DeliveryChanged "Not published: its proof of work was canceled. Your relays still have your profile before this change."))
                 else
@@ -2455,7 +2560,8 @@ module App =
         let wanted =
             (model.Settings.Relays.Relays |> List.map _.Url)
             @ (AccountRelays.relays model.Settings.AccountRelays |> List.map _.Url)
-            @ MessageRelays.relays model.Settings.MessageRelays
+            @ RelayTagList.relays model.Settings.MessageRelays
+            @ RelayTagList.relays model.Settings.SearchRelays
             @ Home.relaysShown model.Home
             |> List.filter (fun relay -> (DomainStore.relayDocument relay model.Store).IsNone)
             |> List.distinctBy RelayInformation.normalizeUrl
@@ -2536,7 +2642,7 @@ module App =
         | None -> Some "Add an account to send private messages."
         | Some { SecretKey = None } -> Some "This account has no secret key here: messages are sealed and signed with it. Add it in Settings > Account."
         | Some _ ->
-            match MessageRelays.known model.Settings.MessageRelays with
+            match RelayTagList.known model.Settings.MessageRelays with
             | None -> Some "Looking for your relays for private messages on your relays…"
             | Some [] -> Some "You have no relays for private messages (kind 10050): no one could answer you, and your other clients would not have what you send. Add them in Settings > Relays."
             | Some _ -> None
@@ -2559,7 +2665,7 @@ module App =
             Notifications.view model.Store model.Home.Feed (currentAccount model) model.Notifications goBack (FromNotifications >> dispatch) (NotificationsMsg >> dispatch)
 
         | MessagesPage ->
-            let relaysMissing = MessageRelays.known model.Settings.MessageRelays = Some []
+            let relaysMissing = RelayTagList.known model.Settings.MessageRelays = Some []
             Messages.view model.Store model.Home.Feed (follows model) (whyCannotMessage model) relaysMissing model.Messages goBack (FromMessages >> dispatch) (MessagesMsg >> dispatch)
 
         | BookmarksPage ->
@@ -2569,7 +2675,8 @@ module App =
             let isConnected =
                 model.Settings.Relays.Relays
                 |> List.exists (fun r -> r.Status = RelayConnected)
-            Search.view model.Search isConnected goBack (SearchMsg >> dispatch)
+            let followed (author: AuthorId) = model.Home.FollowedAuthors.Contains (AuthorId.toBytes author)
+            Search.view model.Store model.Home.Feed followed model.Search isConnected goBack (FromSearch >> dispatch) (SearchMsg >> dispatch)
 
         | SettingsPage ->
             Settings.view model.Settings (Navigation.currentAccount model.Navigation) model.AccountsFile model.Store model.Home.Feed model.Home.FollowedAuthors (fun relay -> NdkClient.statusIn model.RelayStatuses relay |> Option.defaultValue RelayDisconnected) goBack (SettingsMsg >> dispatch)
@@ -2628,9 +2735,29 @@ module App =
             // Where someone receives private messages: the account's, or a member's of a room
             if event.Kind = Kind.DirectMessageRelays then
                 dispatch (MessageRelaysReceived event)
+            // The account's search relays: Settings > Relays shows them, and Search uses them
+            if event.Kind = Kind.SearchRelays then
+                dispatch (NostrListReceived event)
             match classifyEvent relayUrl event with
             // What Search looks for, whatever its kind: it opens as a thread, not in the feed
             | _ when isLookupSubscription subscriptionId -> dispatch (LookupEventReceived (subscriptionId, relayUrl, event))
+            // What a search of words found is for the Search page, not the feed. A profile goes to
+            // the store too, which draws it, unless Ndk holds a newer one.
+            | update when isSearchSubscription subscriptionId ->
+                match update with
+                | NoteEvent note -> dispatch (SearchNoteFound (subscriptionId, note))
+                | ProfileEvent (author, profile) ->
+                    if NdkClient.isNewestOf event ndk then
+                        profileReceived author profile event
+                        dispatch (SearchPersonFound (subscriptionId, author, profile, event.CreatedAt))
+                    else
+                        // An outdated version: the page shows the newest, which Ndk holds
+                        match NdkClient.tryUser author ndk with
+                        | Some { Profile = Some newest; ProfileFrom = Some (Nostra.Ndk.State.Stamp (publishedAt, _)) } ->
+                            dispatch (SearchPersonFound (subscriptionId, author, newest, publishedAt))
+                        | _ ->
+                            dispatch (SearchPersonFound (subscriptionId, author, profile, event.CreatedAt))
+                | _ -> ()
             // An older profile, follow list or relay list than Ndk holds for its author: a relay
             // sent an outdated version, which must not replace the newer one
             | ProfileEvent _ | ContactsEvent _ | RelayListEvent _ when not (NdkClient.isNewestOf event ndk) -> ()
@@ -2696,6 +2823,8 @@ module App =
                     dispatch (AuthorSearchEnded subscriptionId)
                 if isLookupSubscription subscriptionId then
                     dispatch (LookupEnded subscriptionId)
+                if isSearchSubscription subscriptionId then
+                    dispatch (WordsSearchEnded subscriptionId)
                 if isMessageRelaysSubscription subscriptionId then
                     dispatch (MessageRelaysSearched subscriptionId)
                 if isNoteListSubscription subscriptionId then

@@ -2457,3 +2457,51 @@ type ``Logging in on relays that want a login (NIP-42)``() =
         List.ofSeq answers |> should equal [ true, "" ]
         logins.Count |> should equal 1
         authenticationsOn testUri1 (library.GetState ()) |> List.map snd |> should equal [ Authenticated ]
+
+
+type ``What a search finds is its own (NIP-50)``() =
+
+    let searching = Request.Filter.all |> Request.Filter.kinds [ Kind.Text ] |> Request.Filter.search "nostr"
+
+    let passedOn (subId: SubscriptionId) effects =
+        effects |> List.exists (function NotifyEventListeners (_, id, _, _) -> id = subId | _ -> false)
+
+    [<Fact>]
+    let ``A subscription that searches hears an event another subscription brought first`` () =
+        let state =
+            { createConnectedState [ testUri1 ] with
+                Subscriptions = Map.ofList [ "feed", appSubscription [ Request.Filter.all ]; "search-1", appSubscription [ searching ] ] }
+        let note = createTestEvent DateTime.UtcNow "a nostr client"
+        let received, _ = update (EventReceived (testUri1, "feed", note)) state
+
+        wantsEventsAgain "search-1" received |> should equal true
+        let again, effects = update (EventReceivedAgain (testUri1, "search-1", note)) received
+        passedOn "search-1" effects |> should equal true
+        // Neither stored nor recorded again
+        effects |> List.exists (function PersistEvent _ -> true | _ -> false) |> should equal false
+        again.Events |> List.length |> should equal 1
+
+    [<Fact>]
+    let ``Other subscriptions hear an event once`` () =
+        let state =
+            { createConnectedState [ testUri1 ] with
+                Subscriptions = Map.ofList [ "feed", appSubscription [ Request.Filter.all ] ] }
+        let note = createTestEvent DateTime.UtcNow "a nostr client"
+
+        wantsEventsAgain "feed" state |> should equal false
+        // Nor does a search once it is closed
+        wantsEventsAgain "search-1" state |> should equal false
+        let _, effects = update (EventReceivedAgain (testUri1, "search-1", note)) state
+        passedOn "search-1" effects |> should equal false
+
+    [<Fact>]
+    let ``What the spam filter refuses now is not passed on again`` () =
+        let state =
+            { createConnectedState [ testUri1 ] with
+                Subscriptions = Map.ofList [ "search-1", appSubscription [ searching ] ] }
+            |> fun state -> update (SetSpamFilter (fun _ _ -> SpamFilter.Hide "spam")) state |> fst
+        let note = createTestEvent DateTime.UtcNow "a nostr client"
+
+        let after, effects = update (EventReceivedAgain (testUri1, "search-1", note)) state
+        passedOn "search-1" effects |> should equal false
+        after.Hidden |> should be Empty

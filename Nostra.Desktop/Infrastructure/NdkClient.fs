@@ -63,6 +63,13 @@ module NdkClient =
     /// handshake on disconnect. The core connector (3 s timeout, aborts on close) is injected.
     let coreConnector: RelayPool.ConnectToRelay = fun uri _ -> Client.connectToRelay uri
 
+    /// What the ids of Search's subscriptions start with (NIP-50 searches)
+    let searchPrefix = "search"
+
+    /// One of Search's subscriptions, which look for what notes and profiles say
+    let isSearchSubscription (subscriptionId: SubscriptionId) =
+        subscriptionId.StartsWith(searchPrefix + "-")
+
     /// The app's spam filter. Ndk does not judge the account's events or what a subscription asks
     /// for by id or author (the feed, an author's page). The account and the authors it follows
     /// are trusted. Other notes, and comments (NIP-22, which threads show as replies), are hidden
@@ -74,6 +81,7 @@ module NdkClient =
     /// - by an author none of the authors the account follows follows (web of trust): the app
     ///   asks for their follow lists (`NostrService.fetchFollowLists`). A note hidden before
     ///   they arrive shows up when they do.
+    ///   Not what Search finds (`isSearchSubscription`): a search is for what anyone said.
     let spamFilter : SpamFilter.SpamFilter =
         let forNotes = SpamFilter.Rule.forKinds [ Kind.Text; Kind.Comment ]
         SpamFilter.ofRules [
@@ -82,6 +90,9 @@ module NdkClient =
             |> forNotes
             SpamFilter.Rule.maxMentions 30 |> forNotes
             SpamFilter.Rule.maxHashtags 20 |> forNotes
+            // What a search finds is from anyone: the web of trust would leave only the authors
+            // the account's follows follow. The rules above still apply.
+            fun context _ -> if isSearchSubscription context.SubscriptionId then Some SpamFilter.Accept else None
             SpamFilter.Rule.webOfTrust 1 |> forNotes
         ]
 

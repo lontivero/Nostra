@@ -112,6 +112,35 @@ module Feed =
             Process.Start(psi) |> ignore
         with _ -> ()
 
+    /// "Open with", and under it Settings > Content's applications: each opens in the browser
+    /// what `code` (NIP-19) names, its URI followed by the code. Without applications, it says
+    /// where to add them.
+    let openWithItem (apps: ExternalApp list) (code: string) : Types.IView =
+        MenuItem.create [
+            MenuItem.header "Open with"
+            MenuItem.viewItems [
+                match apps with
+                | [] ->
+                    yield MenuItem.create [
+                        MenuItem.header "No applications yet: add them in Settings > Content"
+                        MenuItem.isEnabled false
+                    ]
+                | apps ->
+                    for app in apps do
+                        let url = ExternalApp.urlFor code app
+                        yield MenuItem.create [
+                            MenuItem.header app.Name
+                            ToolTip.tip url
+                            // An item keeps its first handler, and may show another application or event later
+                            MenuItem.onClick ((fun _ -> openUrlInBrowser url), SubPatchOptions.OnChangeOf url)
+                        ]
+            ]
+        ]
+
+    /// A menu with "Open with" alone, for what has no other menu: an author's page, a list's...
+    let openWithMenu (apps: ExternalApp list) (code: string) : Types.IView<ContextMenu> =
+        ContextMenu.create [ ContextMenu.viewItems [ openWithItem apps code ] ]
+
     /// What clicks in a note's content do: a picture opens in the image viewer, with the note's
     /// other pictures, a video in the video player, a hashtag opens the notes tagged with it, and
     /// a mention its author's page, looked for on the relays the mention names too. `Key` names
@@ -124,7 +153,9 @@ module Feed =
         OpenHashtag: string -> unit
         OpenAuthor: AuthorId -> string list -> unit
         Pictures: PictureSettings
-        Media: Map<string, Map<string, string>> }
+        Media: Map<string, Map<string, string>>
+        /// The pictures of the custom emoji (NIP-30) the content writes, by shortcode
+        Emoji: Map<string, string> }
 
     let private opensPicture (clicks: ContentClicks) (url: string) =
         Common.opensOnClick $"{clicks.Key} {url}" (fun () -> clicks.OpenPicture url)
@@ -419,6 +450,31 @@ module Feed =
                 ])
         ]
 
+    // A custom emoji in a note's text is a little taller than its letters, as other clients draw them
+    let private inlineEmojiHeight = 20.0
+
+    /// A custom emoji (NIP-30), drawn as its picture in the line of the text around it
+    let private inlineEmoji (clicks: ContentClicks) (shortcode: string) (url: string) =
+        InlineUIContainer.create [
+            InlineUIContainer.baselineAlignment BaselineAlignment.TextBottom
+            InlineUIContainer.child (
+                Border.create [
+                    Border.margin inLine
+                    ToolTip.tip $":{shortcode}:"
+                    // On the line its bottom is the text's, under the letters: lifted, it sits on their middle
+                    Border.child (Common.customEmoji clicks.Pictures.NotePictures inlineEmojiHeight 3.0 shortcode url)
+                ])
+        ]
+
+    /// A text of a note as runs, with the custom emoji it writes as their pictures. Without note
+    /// pictures, a custom emoji stays its :shortcode:, a run as the rest.
+    let private textRuns (clicks: ContentClicks) (text: string) (emphasis: Markdown.Emphasis) : Types.IView list =
+        let emoji = if clicks.Pictures.NotePictures = DoNotDisplay then Map.empty else clicks.Emoji
+        CustomEmoji.split emoji text
+        |> List.map (function
+            | CustomEmoji.Text text -> Run.create (Run.text text :: emphasized emphasis) :> Types.IView
+            | CustomEmoji.Emoji (shortcode, url) -> inlineEmoji clicks shortcode url)
+
     /// Text, hashtags, mentions, code and links that follow each other, drawn as one paragraph so
     /// they stay in the line of the text around them. `style` sets the paragraph apart, for a
     /// heading or a quote. The paragraph's blank start and end are left out: the parts above and
@@ -436,18 +492,17 @@ module Feed =
                 | Markdown.Part (Content.TextPart text, emphasis) ->
                     let text = if index = 0 then text.TrimStart() else text
                     let text = if index = lastIndex then text.TrimEnd() else text
-                    if text.Length = 0 then None
-                    else Some (Run.create (Run.text text :: emphasized emphasis) :> Types.IView)
+                    textRuns clicks text emphasis
                 | Markdown.Part (Content.HashtagPart tag, emphasis) ->
-                    Some (inlineHashtag clicks tag emphasis)
+                    [ inlineHashtag clicks tag emphasis ]
                 | Markdown.Part (Content.MentionPart (authorId, relays), emphasis) ->
-                    Some (inlineMention clicks (mentionText profileCache authorId) authorId relays emphasis)
+                    [ inlineMention clicks (mentionText profileCache authorId) authorId relays emphasis ]
                 | Markdown.Code code ->
-                    Some (inlineCode code)
+                    [ inlineCode code ]
                 | Markdown.Link (label, url, emphasis) ->
-                    Some (inlineLink label url emphasis)
-                | Markdown.Part _ -> None)
-            |> List.choose id
+                    [ inlineLink label url emphasis ]
+                | Markdown.Part _ -> [])
+            |> List.concat
         if runs.IsEmpty then None
         else Some (TextBlock.create (Attrs.wrappedText @ noteText @ style @ [ TextBlock.inlines runs ]))
 
@@ -925,6 +980,8 @@ module Feed =
         Interactions: Map<byte[], NoteInteractions>
         // Which pictures are shown, and kept on disk: Settings > Content's, which App sets
         Pictures: PictureSettings
+        // What every event's menu opens it with ("Open with"): Settings > Content's, which App sets
+        Applications: ExternalApp list
         // The reactions held, by id bytes: the note each is for, to take it out of Interactions
         // when its author deletes it
         ReactionsById: Map<byte[], Reaction>
@@ -987,13 +1044,16 @@ module Feed =
         | PreviewsWanted of string list
         // Settings > Content changed
         | PicturesChanged of PictureSettings
+        // Settings > Content's applications changed
+        | ApplicationsChanged of ExternalApp list
         // The profiles of these authors are wanted, as for a note's author: once each
         | ProfilesWanted of AuthorId list
         // Their author asked to delete these events (NIP-09): the reactions among them stop counting
         | ReactionsDeleted of AuthorId * EventId list
-        // The react button: a reaction to a note, "+", "-" or an emoji. The account's own emoji
-        // again takes its reaction back; another replaces it.
-        | ReactRequested of FeedEvent * content: string
+        // The react button: a reaction to a note, "+", "-" or an emoji, or a custom emoji's
+        // :shortcode: with its picture (NIP-30). The account's own emoji again takes its reaction
+        // back; another replaces it.
+        | ReactRequested of FeedEvent * content: string * emojiPicture: string option
         // "Remove" in the react button's picker: the account's reaction is taken back
         | UnreactRequested of FeedEvent
 
@@ -1033,7 +1093,7 @@ module Feed =
         | OpenRelay of string
         // A reaction to a note is to be published, once the account's earlier ones to it, which
         // it replaces, are deleted
-        | React of FeedEvent * content: string * replacing: Reaction list
+        | React of FeedEvent * content: string * emojiPicture: string option * replacing: Reaction list
         // The account's reactions to a note are to be deleted (NIP-09)
         | Unreact of Reaction list
         | Batch of ExternalMsg list
@@ -1051,6 +1111,7 @@ module Feed =
         EventInfo = None
         Interactions = Map.empty
         Pictures = PictureSettings.defaults
+        Applications = []
         ReactionsById = Map.empty
         DeletedReactions = Map.empty
         Account = None
@@ -1069,6 +1130,7 @@ module Feed =
             ReactionsById = model.ReactionsById
             DeletedReactions = model.DeletedReactions
             Pictures = model.Pictures
+            Applications = model.Applications
             // The new feed starts at the top
             ScrollToTopRequests = model.ScrollToTopRequests + 1 }
 
@@ -1355,6 +1417,9 @@ module Feed =
         | PicturesChanged pictures ->
             { model with Pictures = pictures }, NoOp
 
+        | ApplicationsChanged apps ->
+            { model with Applications = apps }, NoOp
+
         | ProfilesWanted authors ->
             let model, requests = askProfiles authors model
             model, batch requests
@@ -1365,13 +1430,14 @@ module Feed =
         | RepostRequested event ->
             model, RequestRepost event
 
-        | ReactRequested (note, content) ->
+        | ReactRequested (note, content, picture) ->
             match model.Account with
             | Some account when model.CanPublish ->
                 let yours = NoteInteractions.ofNote note.Id model.Interactions |> NoteInteractions.reactionsBy account
                 match yours with
-                | newest :: _ when NoteInteractions.emoji newest = NoteInteractions.emojiOf content -> model, Unreact yours
-                | _ -> model, React (note, content, yours)
+                | newest :: _ when NoteInteractions.emoji newest = NoteInteractions.emojiOf content && newest.EmojiPicture = picture ->
+                    model, Unreact yours
+                | _ -> model, React (note, content, picture, yours)
             | _ -> model, NoOp
 
         | UnreactRequested note ->
@@ -1400,8 +1466,9 @@ module Feed =
         let note = model.EventCache |> Map.tryFind (EventId.toBytes note.Id) |> Option.defaultValue note
         "nostr:" + Shareable.encodeNevent (note.Id, List.truncate 2 note.Relays, Some note.Author, Some note.Kind)
 
-    // Context menu for each event
-    let private eventContextMenu (event: FeedEvent) dispatch =
+    // Context menu for each event. "Open with" opens it in Settings > Content's applications, by
+    // the code they know it by (`NostrService.codeOf`).
+    let private eventContextMenu (apps: ExternalApp list) (event: FeedEvent) dispatch =
         ContextMenu.create [
             ContextMenu.viewItems [
                 if acceptsActions event then
@@ -1429,6 +1496,7 @@ module Feed =
                     MenuItem.header "Info"
                     MenuItem.onClick (fun _ -> dispatch (ViewEventInfo event))
                 ]
+                openWithItem apps (NostrService.codeOf event)
             ]
         ]
 
@@ -1443,6 +1511,8 @@ module Feed =
         Events: Map<byte[], FeedEvent>
         Previews: Map<string, UrlPreview>
         Pictures: PictureSettings
+        // What its menu opens it with ("Open with")
+        Applications: ExternalApp list
         // The newest reaction of the account shown to the note, which its react button shows
         YourReaction: Reaction option
         // Whether the account shown can react: it has its secret key here
@@ -1518,6 +1588,7 @@ module Feed =
             |> List.choose (function Content.UrlPart url -> Some url | _ -> None)
             |> entries model.UrlPreviewCache
           Pictures = model.Pictures
+          Applications = model.Applications
           YourReaction =
             model.Account
             |> Option.bind (fun account -> NoteInteractions.ofNote event.Id model.Interactions |> NoteInteractions.reactionBy account)
@@ -1552,6 +1623,7 @@ module Feed =
         && sameEntries sameEvent a.Events b.Events
         && sameEntries (=) a.Previews b.Previews
         && a.Pictures = b.Pictures
+        && a.Applications = b.Applications
         && a.YourReaction = b.YourReaction
         && a.CanReact = b.CanReact
 
@@ -1608,16 +1680,19 @@ module Feed =
 
     /// The react button of a note: a face, or the account's emoji once it reacted. A click opens
     /// a picker under it: 👍, 👎, common emoji, a box for any emoji and, once it reacted, Remove.
-    /// The account's emoji again takes its reaction back. Disabled without the secret key.
-    let reactButton (note: FeedEvent) (yours: Reaction option) (canReact: bool) dispatch : Types.IView =
+    /// The account's emoji again takes its reaction back. Disabled without the secret key. A
+    /// custom emoji (NIP-30) of the account's, made in another client, is drawn as note pictures
+    /// are (`pictures`).
+    let reactButton (note: FeedEvent) (yours: Reaction option) (canReact: bool) (pictures: PictureChoice) dispatch : Types.IView =
         let yourEmoji = yours |> Option.map NoteInteractions.emoji
+        let yourPicture = yours |> Option.bind _.EmojiPicture
         // A component keeps what it was created with: another reaction makes another one
-        Component.create ($"react:{EventId.toHex note.Id}:{yourEmoji}:{canReact}", fun context ->
+        Component.create ($"react:{EventId.toHex note.Id}:{yourEmoji}:{yourPicture}:{pictures}:{canReact}", fun context ->
             let isOpen = context.useState false
             let typed = context.useState ""
             let react (content: string) =
                 isOpen.Set false
-                dispatch (ReactRequested (note, content))
+                dispatch (ReactRequested (note, content, None))
             let picked = typedReaction typed.Current
             Panel.create [
                 Panel.children [
@@ -1626,7 +1701,7 @@ module Feed =
                         Button.background Brushes.Transparent
                         Button.content (
                             match yourEmoji with
-                            | Some emoji -> emojiText 14.0 emoji :> Types.IView
+                            | Some emoji -> Common.reactionGlyph pictures 14.0 emoji yourPicture
                             | None -> icon reactIcon Colors.muted 16.0 false :> Types.IView)
                         if canReact then
                             ToolTip.tip (
@@ -1738,7 +1813,7 @@ module Feed =
                 action replyIcon false "Reply" (ReplyRequested event)
                 action repostIcon false "Repost" (RepostRequested event)
                 action quoteIcon true "Quote" (QuoteRequested event)
-                reactButton event row.YourReaction row.CanReact dispatch
+                reactButton event row.YourReaction row.CanReact row.Pictures.NotePictures dispatch
             ]
         ]
 
@@ -1816,11 +1891,12 @@ module Feed =
               OpenHashtag = fun tag -> dispatch (ViewHashtag tag)
               OpenAuthor = fun author relays -> dispatch (ViewMention (author, relays))
               Pictures = row.Pictures
-              Media = event.Media }
+              Media = event.Media
+              Emoji = event.Emoji }
 
         Border.create ((if isQuote then Attrs.quotedEvent else Attrs.feedEvent) @ opensThreadOnClick event dispatch @ [
             Border.margin (Thickness(0.0, 5.0))
-            Border.contextMenu (eventContextMenu event dispatch)
+            Border.contextMenu (eventContextMenu row.Applications event dispatch)
             Border.child (
                 DockPanel.create [
                     DockPanel.children [
@@ -1932,9 +2008,9 @@ module Feed =
     /// Content written as a note's is, drawn as a note card draws its content, without the card:
     /// its Markdown, mentions by name, hashtags, links and the cards of the first ones, pictures,
     /// videos, and the notes it quotes as cards. For a private message (kind 14), whose content
-    /// NIP-17 writes as a note's: `id` and `author` are the message's. Clicks send what a note
-    /// card's send.
-    let contentView (store: DomainStore) (model: Model) (id: EventId) (author: AuthorId) (content: string) dispatch : Types.IView =
+    /// NIP-17 writes as a note's: `id` and `author` are the message's, `emoji` the pictures of the
+    /// custom emoji it writes (NIP-30). Clicks send what a note card's send.
+    let contentView (store: DomainStore) (model: Model) (id: EventId) (author: AuthorId) (content: string) (emoji: Map<string, string>) dispatch : Types.IView =
         let written : FeedEvent = {
             Id = id
             Author = author
@@ -1946,7 +2022,8 @@ module Feed =
             Relays = []
             RawJson = ""
             ProofOfWork = None
-            Media = Map.empty }
+            Media = Map.empty
+            Emoji = emoji }
         let row = feedRow store model written
         // The authors it mentions by name: the row has only those of the feed's cache
         let profiles =
@@ -1970,7 +2047,8 @@ module Feed =
               OpenHashtag = fun tag -> dispatch (ViewHashtag tag)
               OpenAuthor = fun author relays -> dispatch (ViewMention (author, relays))
               Pictures = model.Pictures
-              Media = Map.empty }
+              Media = Map.empty
+              Emoji = emoji }
         renderContent profiles row.Events row.Previews (Some quoteView) clicks content
 
     /// Content written as a note's, as one line of plain text, for a list that shows how it
@@ -2063,6 +2141,7 @@ module Feed =
         | 10001 -> "Pinned notes"
         | 10002 -> "Relay list"
         | 10003 -> "Bookmarks"
+        | 10007 -> "Search relays"
         | 10050 -> "Message relays"
         | 10063 -> "Media servers"
         | 30023 -> "Article"

@@ -217,6 +217,10 @@ module ListPage =
         DockPanel.create [
             // As the other pages leave room for their scroll bar
             DockPanel.margin (Thickness(0.0, 0.0, EventLists.rowRoom, 0.0))
+            // "Open with" opens the list (its naddr) with Settings > Content's applications, from
+            // anywhere on the page that has no menu of its own
+            DockPanel.background Avalonia.Media.Brushes.Transparent
+            DockPanel.contextMenu (Feed.openWithMenu feed.Applications (NostrService.codeOf event))
             DockPanel.children [
                 header event feedDispatch dispatch
                 authorLine store feed event feedDispatch
