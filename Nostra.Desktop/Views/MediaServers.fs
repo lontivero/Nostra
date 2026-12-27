@@ -133,7 +133,9 @@ module MediaServers =
     // A line of text, hidden when there is none. Every child is always there: FuncUI matches
     // children by position, and a shift would make a new text box, which loses the focus.
     let private note (color: IBrush) (text: string option) : IView =
-        TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [
+        // Not Attrs.caption, which has a foreground: of two, a patch keeps the first
+        TextBlock.create (Attrs.wrappedText @ [
+            TextBlock.fontSize FontSizes.small
             TextBlock.foreground color
             TextBlock.text (text |> Option.defaultValue "")
             TextBlock.isVisible text.IsSome

@@ -1372,7 +1372,7 @@ module Feed =
 
     /// A profile with the picture it is shown with: none when profile pictures are not shown, and
     /// not the copy Ndk saved on disk when they are not cached (the picture loads from its URL)
-    let private withPictureShown (choice: PictureChoice) (profile: UserProfile) =
+    let withPictureShown (choice: PictureChoice) (profile: UserProfile) =
         match choice with
         | DisplayAndCache -> profile
         | Display when profile.PictureData.IsNone -> profile

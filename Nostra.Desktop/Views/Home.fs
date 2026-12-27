@@ -875,7 +875,9 @@ module Home =
                         ToolTip.tip "Dismiss"
                         Button.onClick (fun _ -> dispatch (DismissUpload upload.Id))
                     ]
-                    TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [
+                    // Not Attrs.caption, which has a foreground: of two, a patch keeps the first
+                    TextBlock.create (Attrs.wrappedText @ [
+                        TextBlock.fontSize FontSizes.small
                         TextBlock.foreground Colors.error
                         TextBlock.text $"Not uploaded: {upload.Label}. {capitalized (reason.TrimEnd '.')}."
                     ])

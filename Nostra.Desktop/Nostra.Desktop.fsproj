@@ -48,6 +48,7 @@
         <Compile Include="Views\AccountRelays.fs" />
         <Compile Include="Views\MediaServers.fs" />
         <Compile Include="Views\Follows.fs" />
+        <Compile Include="Views\ProfileEditor.fs" />
         <Compile Include="Views\Settings.fs" />
         <Compile Include="Views\Notifications.fs" />
         <Compile Include="Views\Bookmarks.fs" />

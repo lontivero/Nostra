@@ -162,20 +162,28 @@ module ClipboardMedia =
             upload media
     }
 
-    /// The files a file dialog offers: the pictures and videos the app uploads. The patterns are
-    /// given in both cases, as a file chooser may tell them apart ("IMG_0001.JPG").
-    let fileType =
+    // The files a dialog offers of each type, by extension. The patterns are given in both cases,
+    // as a file chooser may tell them apart ("IMG_0001.JPG").
+    let private filesOfType (name: string) (extensions: string seq) =
         FilePickerFileType(
-            "Pictures and videos",
-            Patterns = [| for extension in typesByExtension.Keys do
+            name,
+            Patterns = [| for extension in extensions do
                             "*" + extension
                             "*" + extension.ToUpperInvariant() |],
-            MimeTypes = (typesByExtension.Values |> Seq.distinct |> Array.ofSeq))
+            MimeTypes = (extensions |> Seq.map (fun extension -> typesByExtension[extension]) |> Seq.distinct |> Array.ofSeq))
 
-    /// Opens a file dialog for pictures and videos, several at a time, and gives `upload` what
-    /// is chosen, as `attach` does. Nothing chosen: nothing is uploaded.
-    let pick (storage: IStorageProvider) (upload: string * Result<Media, string> -> unit) = task {
-        let options = FilePickerOpenOptions(Title = "Attach pictures or videos", AllowMultiple = true, FileTypeFilter = [| fileType |])
+    /// The files a file dialog offers: the pictures and videos the app uploads
+    let fileType = filesOfType "Pictures and videos" typesByExtension.Keys
+
+    /// The pictures alone, for a profile's picture or banner
+    let pictureType =
+        typesByExtension
+        |> Seq.filter (fun entry -> entry.Value.StartsWith "image/")
+        |> Seq.map _.Key
+        |> filesOfType "Pictures"
+
+    // Opens a file dialog and gives `upload` what is chosen, as `attach` does
+    let private pickWith (options: FilePickerOpenOptions) (storage: IStorageProvider) (upload: string * Result<Media, string> -> unit) = task {
         let! chosen =
             task {
                 try
@@ -188,6 +196,17 @@ module ClipboardMedia =
         | Ok files -> do! attach (Seq.cast files) upload
         | Error ex -> upload ("The file dialog", Error $"it could not be opened: {ex.GetBaseException().Message}")
     }
+
+    /// Opens a file dialog for pictures and videos, several at a time, and gives `upload` what
+    /// is chosen, as `attach` does. Nothing chosen: nothing is uploaded.
+    let pick (storage: IStorageProvider) (upload: string * Result<Media, string> -> unit) =
+        let options = FilePickerOpenOptions(Title = "Attach pictures or videos", AllowMultiple = true, FileTypeFilter = [| fileType |])
+        pickWith options storage upload
+
+    /// Opens a file dialog, titled `title`, for one picture, and gives `upload` the one chosen
+    let pickPicture (title: string) (storage: IStorageProvider) (upload: string * Result<Media, string> -> unit) =
+        let options = FilePickerOpenOptions(Title = title, AllowMultiple = false, FileTypeFilter = [| pictureType |])
+        pickWith options storage upload
 
     /// Pastes what the clipboard holds in a text box: a picture or video goes to `upload` (named
     /// `pasted`), text is typed in as the box pastes it. For the box's PastingFromClipboard event,
