@@ -11,11 +11,12 @@ open Styles
 
 module Settings =
 
+    /// The tabs, in the order they are shown
     type SettingsTab =
-        | RelaysTab
-        | MediaTab
-        | FollowsTab
         | AccountTab
+        | RelaysTab
+        | FollowsTab
+        | MediaTab
         | ContentTab
         | AppearanceTab
 
@@ -26,7 +27,9 @@ module Settings =
         // The account's relays, published as its kind 10002 event
         AccountRelays: AccountRelays.Model
         // The relays the account receives private messages on, published as its kind 10050 event
-        MessageRelays: MessageRelays.Model
+        MessageRelays: RelayTagList.Model
+        // The relays the account searches on (NIP-50), published as its kind 10007 event
+        SearchRelays: RelayTagList.Model
         // The account's Blossom servers, published as its kind 10063 event
         MediaServers: MediaServers.Model
         // The accounts the account follows, published as its kind 3 event
@@ -42,6 +45,8 @@ module Settings =
         ShowSecretKey: bool
         // Which pictures are shown, and kept on disk. App saves them in the settings file.
         Pictures: PictureSettings
+        // What events open with (Settings > Content), which App saves in config.json
+        Applications: Applications.Model
         // The bits of proof of work (NIP-13) the account shown gives the events it publishes. App
         // sets it for each account, and saves it in the settings file.
         ProofOfWork: int
@@ -54,7 +59,8 @@ module Settings =
         | SwitchTab of SettingsTab
         | RelaysMsg of Relays.Msg
         | AccountRelaysMsg of AccountRelays.Msg
-        | MessageRelaysMsg of MessageRelays.Msg
+        | MessageRelaysMsg of RelayTagList.Msg
+        | SearchRelaysMsg of RelayTagList.Msg
         | MediaServersMsg of MediaServers.Msg
         | FollowsMsg of Follows.Msg
         | ProfileEditorMsg of ProfileEditor.Msg
@@ -67,6 +73,7 @@ module Settings =
         | SecretKeyRefused of reason: string
         | ChoosePicture of PictureKind * PictureChoice
         | SetProofOfWork of bits: int
+        | ApplicationsMsg of Applications.Msg
         | ProfileMsg of Author.Msg
         // What the account's page opens: a relay's page, an event's info, its notes...
         | ProfileFeedMsg of Feed.Msg
@@ -80,6 +87,8 @@ module Settings =
         | SecretKeyEntered of SecretKey
         | SecretKeyForgotten
         | PicturesChanged of PictureSettings
+        // The applications events open with changed: App saves them in config.json
+        | ApplicationsChanged of ExternalApp list
         // The account shown wants this many bits of proof of work in its events
         | ProofOfWorkChanged of bits: int
         // The account's media servers changed: App publishes the list
@@ -94,6 +103,8 @@ module Settings =
         | BroadcastRelayList
         // The relays the account receives private messages on changed: App publishes the list
         | MessageRelaysChanged of Tag list * content: string * publishedAt: System.DateTime
+        // The relays the account searches on changed: App publishes the list
+        | SearchRelaysChanged of Tag list * content: string * publishedAt: System.DateTime
         // The account's profile changed: App publishes it
         | ProfileChanged of content: string * Tag list * publishedAt: System.DateTime
         // App sends the account's profile again, as published
@@ -111,11 +122,12 @@ module Settings =
         // The newest of the account's events of a kind (one of its lists) is to be shown in Event Info
         | InspectList of Kind
 
-    let init (pictures: PictureSettings) = {
-        CurrentTab = RelaysTab
-        Relays = Relays.init ()
+    let init (pictures: PictureSettings) (sharedRelays: string list) (apps: ExternalApp list) = {
+        CurrentTab = AccountTab
+        Relays = Relays.init sharedRelays
         AccountRelays = AccountRelays.init ()
-        MessageRelays = MessageRelays.init ()
+        MessageRelays = RelayTagList.init ()
+        SearchRelays = RelayTagList.init ()
         MediaServers = MediaServers.init ()
         Follows = Follows.init ()
         ProfileEditor = ProfileEditor.init ()
@@ -123,12 +135,13 @@ module Settings =
         KeyRefusal = None
         ShowSecretKey = false
         Pictures = pictures
+        Applications = Applications.init apps
         ProofOfWork = 0
         Profile = None
     }
 
     /// The tab for another account: what was typed or refused for the previous one is dropped, and
-    /// so are its lists of relays, media servers and follows, its profile, its proof of work and its page, which App sets when it shows the account
+    /// so are its lists of relays (its own, for messages and for search), media servers and follows, its profile, its proof of work and its page, which App sets when it shows the account
     let forAnotherAccount (model: Model) =
         { model with
             SecretKeyInput = ""
@@ -138,7 +151,8 @@ module Settings =
             Follows = Follows.init ()
             ProfileEditor = ProfileEditor.init ()
             AccountRelays = AccountRelays.init ()
-            MessageRelays = MessageRelays.init ()
+            MessageRelays = RelayTagList.init ()
+            SearchRelays = RelayTagList.init ()
             ProofOfWork = 0
             Profile = None }
 
@@ -178,6 +192,14 @@ module Settings =
             if bits = model.ProofOfWork then model, NoOp
             else { model with ProofOfWork = bits }, ProofOfWorkChanged bits
 
+        | ApplicationsMsg subMsg ->
+            let apps, extMsg = Applications.update subMsg model.Applications
+            let externalMsg =
+                match extMsg with
+                | Applications.NoOp -> NoOp
+                | Applications.Save list -> ApplicationsChanged list
+            { model with Applications = apps }, externalMsg
+
         | SecretKeyRefused reason ->
             { model with KeyRefusal = Some reason }, NoOp
 
@@ -212,14 +234,24 @@ module Settings =
             { model with AccountRelays = relays }, externalMsg
 
         | MessageRelaysMsg subMsg ->
-            let relays, extMsg = MessageRelays.update subMsg model.MessageRelays
+            let relays, extMsg = RelayTagList.update subMsg model.MessageRelays
             let externalMsg =
                 match extMsg with
-                | MessageRelays.NoOp -> NoOp
-                | MessageRelays.ListChanged (tags, content, publishedAt) -> MessageRelaysChanged (tags, content, publishedAt)
-                | MessageRelays.OpenRelay url -> OpenRelay url
-                | MessageRelays.InspectList -> InspectList Kind.DirectMessageRelays
+                | RelayTagList.NoOp -> NoOp
+                | RelayTagList.ListChanged (tags, content, publishedAt) -> MessageRelaysChanged (tags, content, publishedAt)
+                | RelayTagList.OpenRelay url -> OpenRelay url
+                | RelayTagList.InspectList -> InspectList Kind.DirectMessageRelays
             { model with MessageRelays = relays }, externalMsg
+
+        | SearchRelaysMsg subMsg ->
+            let relays, extMsg = RelayTagList.update subMsg model.SearchRelays
+            let externalMsg =
+                match extMsg with
+                | RelayTagList.NoOp -> NoOp
+                | RelayTagList.ListChanged (tags, content, publishedAt) -> SearchRelaysChanged (tags, content, publishedAt)
+                | RelayTagList.OpenRelay url -> OpenRelay url
+                | RelayTagList.InspectList -> InspectList Kind.SearchRelays
+            { model with SearchRelays = relays }, externalMsg
 
         | FollowsMsg subMsg ->
             let follows, extMsg = Follows.update subMsg model.Follows
@@ -396,7 +428,7 @@ module Settings =
             "Authors' pictures, and the banners of their pages. Not displayed, an author shows as the first letter of their name."
         | NotePictures ->
             "Note pictures",
-            "The pictures in notes, and those of their videos: the picture the note gives, or a frame of the video, for which its start is downloaded. Not displayed, a picture shows as its link and a video as a dark card."
+            "The pictures in notes, those of their videos (the picture the note gives, or a frame of the video, for which its start is downloaded) and the custom emoji of notes and reactions. Not displayed, a picture shows as its link, a video as a dark card and a custom emoji as its :name:."
         | LinkPreviewPictures ->
             "Link preview pictures",
             "The pictures of the cards under links, and of the posts on X that notes link to. Not displayed, a card shows its text only."
@@ -413,7 +445,8 @@ module Settings =
             $"Kept in {Nostra.Ndk.Library.defaultCacheDir} until the author changes their picture, which "
             + $"replaces it. Banners are {keptFor PictureCache.banners}."
         | NotePictures ->
-            $"Cached pictures are {keptFor PictureCache.notes}. Frames of videos are kept as long, in {PictureCache.folderOf PictureCache.videoFrames}."
+            $"Cached pictures are {keptFor PictureCache.notes}. Frames of videos and custom emoji are kept as long, in "
+            + $"{PictureCache.folderOf PictureCache.videoFrames} and {PictureCache.folderOf PictureCache.emoji}."
         | LinkPreviewPictures -> $"Cached pictures are {keptFor PictureCache.previews}."
         | FullSizePictures -> $"Cached pictures are {keptFor PictureCache.fullSize}."
 
@@ -467,6 +500,8 @@ module Settings =
                     StackPanel.children [
                         TextBlock.create (Attrs.subheading @ [ TextBlock.text "Publishing" ])
                         proofOfWorkCard model account dispatch
+                        TextBlock.create (Attrs.subheading @ [ TextBlock.text "Opening events" ])
+                        Applications.view model.Applications (ApplicationsMsg >> dispatch)
                         TextBlock.create (Attrs.subheading @ [ TextBlock.text "Pictures" ])
                         TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [
                             TextBlock.text (
@@ -516,10 +551,10 @@ module Settings =
                     StackPanel.orientation Orientation.Horizontal
                     StackPanel.margin (Spacing.bottom 15.0)
                     StackPanel.children [
-                        tabButton model.CurrentTab RelaysTab "Relays" dispatch
-                        tabButton model.CurrentTab MediaTab "Media" dispatch
-                        tabButton model.CurrentTab FollowsTab "Follows" dispatch
                         tabButton model.CurrentTab AccountTab "Account" dispatch
+                        tabButton model.CurrentTab RelaysTab "Relays" dispatch
+                        tabButton model.CurrentTab FollowsTab "Follows" dispatch
+                        tabButton model.CurrentTab MediaTab "Media" dispatch
                         tabButton model.CurrentTab ContentTab "Content" dispatch
                         tabButton model.CurrentTab AppearanceTab "Appearance" dispatch
                     ]
@@ -529,6 +564,9 @@ module Settings =
                 Border.create [
                     Border.child (
                         match model.CurrentTab with
+                        | AccountTab ->
+                            accountTabView model store feed followed account accountsFile dispatch
+
                         | RelaysTab ->
                             // The account's own relays first, then the shared ones, in one scroll
                             ScrollViewer.create [
@@ -543,7 +581,8 @@ module Settings =
                                             match account with
                                             | Some account ->
                                                 AccountRelays.view model.AccountRelays account.SecretKey.IsSome relayDocumentOf relayStatusOf (AccountRelaysMsg >> dispatch)
-                                                MessageRelays.view model.MessageRelays account.SecretKey.IsSome relayDocumentOf relayStatusOf (MessageRelaysMsg >> dispatch)
+                                                RelayTagList.view RelayTagList.messageRelays model.MessageRelays account.SecretKey.IsSome relayDocumentOf relayStatusOf (MessageRelaysMsg >> dispatch)
+                                                RelayTagList.view RelayTagList.searchRelays model.SearchRelays account.SecretKey.IsSome relayDocumentOf relayStatusOf (SearchRelaysMsg >> dispatch)
                                             | None ->
                                                 noAccount "Your relays" "Add an account to see its relays here: its relay list (NIP-65)."
                                             Relays.view model.Relays relayDocumentOf (RelaysMsg >> dispatch)
@@ -551,17 +590,14 @@ module Settings =
                                     ])
                             ] :> IView
 
-                        | MediaTab ->
-                            let canPublish = account |> Option.exists _.SecretKey.IsSome
-                            MediaServers.view model.MediaServers canPublish (MediaServersMsg >> dispatch)
-
                         | FollowsTab ->
                             match account with
                             | Some account -> Follows.view model.Follows account.SecretKey.IsSome profileOf (FollowsMsg >> dispatch)
                             | None -> noAccount "Following" "Add an account to see whom it follows here: its follow list (NIP-02)."
 
-                        | AccountTab ->
-                            accountTabView model store feed followed account accountsFile dispatch
+                        | MediaTab ->
+                            let canPublish = account |> Option.exists _.SecretKey.IsSome
+                            MediaServers.view model.MediaServers canPublish (MediaServersMsg >> dispatch)
 
                         | ContentTab ->
                             contentTabView model account dispatch

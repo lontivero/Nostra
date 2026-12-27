@@ -77,6 +77,9 @@ module EventInfo =
     /// What an event that is not a note nor a list says, in words: the fields of a profile, what a
     /// reaction or a zap is for, what a deletion deletes... An event of another kind says what it
     /// is only.
+    let private relaysCount (relays: string list) =
+        if relays.Length = 1 then "1 relay" else $"{relays.Length} relays"
+
     let private contentsCard (event: FeedEvent) : IView =
         let name = Feed.kindName event.Kind
         let signed = signedEvent event
@@ -127,7 +130,12 @@ module EventInfo =
         | Kind.DirectMessageRelays ->
             let relays = tagValues "relay"
             Common.infoCard name []
-                $"The relays its author receives private messages on (NIP-17): others send them messages there and nowhere else. {relays.Length} relays."
+                $"The relays its author receives private messages on (NIP-17): others send them messages there and nowhere else. {relaysCount relays}."
+                [ for relay in relays -> Common.copyableBox relay false ]
+        | Kind.SearchRelays ->
+            let relays = tagValues "relay"
+            Common.infoCard name []
+                $"The relays its author searches on (NIP-50): where their clients look for what notes and profiles say. {relaysCount relays}."
                 [ for relay in relays -> Common.copyableBox relay false ]
         | Kind.GiftWrap ->
             Common.infoCard name []
@@ -255,6 +263,10 @@ module EventInfo =
                             StackPanel.spacing 12.0
                             // Room for the scroll bar
                             StackPanel.margin (Thickness(0.0, 0.0, 16.0, 12.0))
+                            // "Open with" opens the event with Settings > Content's applications,
+                            // from anywhere on the page that has no menu of its own
+                            StackPanel.background Brushes.Transparent
+                            StackPanel.contextMenu (Feed.openWithMenu model.Applications (NostrService.codeOf event))
                             StackPanel.children [
                                 if isNote then
                                     Feed.noteCard dispatch row.Value 0 row.Value.Author (Some summary) event

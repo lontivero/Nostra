@@ -80,3 +80,44 @@ module RelayList =
         | true, uri when (uri.Scheme = "wss" || uri.Scheme = "ws") && (uri.Host.Contains '.' || uri.Host = "localhost") ->
             Some (keyOf text)
         | _ -> None
+
+/// A list of relays as "relay" tags (NIP-51), as the relays a user receives private messages on
+/// (kind 10050) or searches on (kind 10007) are published. It is replaceable: a change adds or
+/// removes "relay" tags and keeps the other tags as they were.
+[<RequireQualifiedAccess>]
+module RelayTags =
+
+    // Relays are compared by their address without its trailing slash, its scheme and host lowercase
+    let private keyOf (url: string) = RelayInformation.normalizeUrl url
+
+    let private isRelayUrl (url: string) =
+        match Uri.TryCreate(url.Trim(), UriKind.Absolute) with
+        | true, uri -> (uri.Scheme = "wss" || uri.Scheme = "ws") && uri.Host <> ""
+        | _ -> false
+
+    let private names (url: string) (tag: Tag) =
+        match tag with
+        | Tag ("relay", listed :: _) -> keyOf listed = keyOf url
+        | _ -> false
+
+    /// The relays the tags name, in their order, each once, as they write them
+    let relays (tags: Tag list) =
+        tags
+        |> List.choose (function
+            | Tag ("relay", url :: _) when isRelayUrl url -> Some (url.Trim())
+            | _ -> None)
+        |> List.distinctBy keyOf
+
+    let contains (url: string) (tags: Tag list) = tags |> List.exists (names url)
+
+    /// The tags with the relay last, when they do not list it already
+    let withRelay (url: string) (tags: Tag list) =
+        if contains url tags then tags else tags @ [ Tag ("relay", [ url ]) ]
+
+    /// The tags without the relay
+    let without (url: string) (tags: Tag list) =
+        tags |> List.filter (names url >> not)
+
+    /// A list of these relays, of `kind`, to sign
+    let createEvent (kind: Kind) (relays: string list) =
+        Event.create kind (relays |> List.map (fun url -> Tag ("relay", [ url ]))) ""

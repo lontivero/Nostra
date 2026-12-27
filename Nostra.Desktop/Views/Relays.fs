@@ -8,8 +8,8 @@ open Avalonia.FuncUI.Types
 open Avalonia.Layout
 open Styles
 
-/// The shared relays, in Settings > Relays: the app's own relays, a fixed list, the same for every
-/// account. The app reads from them and publishes to them, besides each account's own relays
+/// The shared relays, in Settings > Relays: the app's own relays, the configuration's (`AppConfig`),
+/// the same for every account. The app reads from them and publishes to them, besides each account's own relays
 /// (`AccountRelays`). A click on one opens its page in Home, with its information (NIP-11) and the
 /// errors the app had with it.
 module Relays =
@@ -31,16 +31,10 @@ module Relays =
         | DisconnectFromRelay of string
         | OpenRelay of string
 
-    /// The shared relays, which the app connects to at start for every account
-    let sharedRelays = [
-        { Url = "wss://relay.damus.io"; Status = RelayDisconnected; Enabled = true }
-        { Url = "wss://relay.primal.net"; Status = RelayDisconnected; Enabled = true }
-        { Url = "wss://nos.lol"; Status = RelayDisconnected; Enabled = true }
-        { Url = "wss://relay.wasabiwallet.io"; Status = RelayDisconnected; Enabled = true }
-    ]
-
-    let init () = {
-        Relays = sharedRelays
+    /// The shared relays (the configuration's `SharedRelays`), which the app connects to at start
+    /// for every account
+    let init (shared: string list) = {
+        Relays = shared |> List.map (fun url -> { Url = url; Status = RelayDisconnected; Enabled = true })
     }
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =

@@ -162,3 +162,71 @@ module Content =
       |> Seq.choose id
       |> Seq.toList
 
+
+/// Custom emoji (NIP-30): an "emoji" tag gives the picture of a shortcode, which the event's text
+/// writes between colons (":soapbox:"). Notes, comments, reactions and profiles have them.
+[<RequireQualifiedAccess>]
+module CustomEmoji =
+  // Letters, digits, hyphens and underscores, as NIP-30 says
+  let private shortcodeRegex = Regex(@"^[A-Za-z0-9_-]+$", RegexOptions.Compiled)
+  let private inTextRegex = Regex(@":([A-Za-z0-9_-]+):", RegexOptions.Compiled)
+
+  /// Whether a text can be a shortcode
+  let isShortcode (text: string) = shortcodeRegex.IsMatch text
+
+  /// The pictures an event's "emoji" tags give, by shortcode. A tag whose shortcode is not one,
+  /// or whose picture is not an http or https address, is left out; of two tags for the same
+  /// shortcode the first is kept.
+  let ofTags (tags: Tag list) : Map<string, string> =
+      tags
+      |> List.choose (function
+          | Tag ("emoji", shortcode :: url :: _)
+              when isShortcode shortcode && (url.StartsWith "https://" || url.StartsWith "http://") ->
+              Some (shortcode, url)
+          | _ -> None)
+      |> List.distinctBy fst
+      |> Map.ofList
+
+  /// The "emoji" tag that gives a shortcode its picture
+  let tag (shortcode: string) (url: string) = Tag ("emoji", [ shortcode; url ])
+
+  /// A piece of a text: text, or a custom emoji it writes
+  type Piece =
+      | Text of string
+      | Emoji of shortcode: string * url: string
+
+  /// The text cut where it writes a shortcode that `emoji` gives a picture (`ofTags`), in order.
+  /// Other text between colons stays text: "at 10:30:45" writes no emoji, and in "a:b:cat:" the
+  /// colon that closes ":b:" opens ":cat:".
+  let split (emoji: Map<string, string>) (text: string) : Piece list =
+      if System.String.IsNullOrEmpty text then []
+      elif emoji.IsEmpty || not (text.Contains ':') then [ Text text ]
+      else
+          let pieces = ResizeArray<Piece>()
+          let mutable textStart = 0
+          let mutable m = inTextRegex.Match text
+          while m.Success do
+              let shortcode = m.Groups[1].Value
+              match Map.tryFind shortcode emoji with
+              | Some url ->
+                  if m.Index > textStart then
+                      pieces.Add (Text (text.Substring(textStart, m.Index - textStart)))
+                  pieces.Add (Emoji (shortcode, url))
+                  textStart <- m.Index + m.Length
+                  m <- inTextRegex.Match(text, textStart)
+              | None ->
+                  m <- inTextRegex.Match(text, m.Index + m.Length - 1)
+          if textStart < text.Length then
+              pieces.Add (Text (text.Substring textStart))
+          List.ofSeq pieces
+
+  /// The custom emoji a reaction (NIP-25) reacts with: its content is a shortcode alone, which
+  /// its tags give a picture (NIP-30)
+  let ofReaction (content: string) (tags: Tag list) : (string * string) option =
+      let content = content.Trim()
+      if content.Length > 2 && content.StartsWith ':' && content.EndsWith ':' then
+          let shortcode = content.Substring(1, content.Length - 2)
+          if isShortcode shortcode then
+              ofTags tags |> Map.tryFind shortcode |> Option.map (fun url -> shortcode, url)
+          else None
+      else None

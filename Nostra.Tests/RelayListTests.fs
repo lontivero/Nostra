@@ -66,3 +66,29 @@ type ``Relay lists (NIP-65)``() =
         RelayList.parseUrl "https://relay.example.com" |> should equal None
         RelayList.parseUrl "hello" |> should equal None
         RelayList.parseUrl "" |> should equal None
+
+type ``Search relays (NIP-51, NIP-50)``() =
+
+    [<Fact>]
+    let ``A list of search relays is kind 10007 with a relay tag for each`` () =
+        let list = RelayTags.createEvent Kind.SearchRelays [ "wss://search.example.com"; "wss://nostr.example.org" ]
+        list.Kind |> should equal Kind.SearchRelays
+        int list.Kind |> should equal 10007
+        list.Tags |> should equal [ Tag ("relay", [ "wss://search.example.com" ]); Tag ("relay", [ "wss://nostr.example.org" ]) ]
+
+    [<Fact>]
+    let ``Changing the list keeps its other tags`` () =
+        let tags = [ Tag ("relay", [ "wss://search.example.com" ]); Tag ("alt", [ "Search relays" ]) ]
+        let added = RelayTags.withRelay "wss://nostr.example.org" tags
+        RelayTags.relays added |> should equal [ "wss://search.example.com"; "wss://nostr.example.org" ]
+        RelayTags.withRelay "wss://SEARCH.example.com/" added |> should equal added
+        RelayTags.without "wss://search.example.com/" added
+        |> should equal [ Tag ("alt", [ "Search relays" ]); Tag ("relay", [ "wss://nostr.example.org" ]) ]
+
+    [<Fact>]
+    let ``A filter sends what it searches for in its search field`` () =
+        let filter = Client.Request.Filter.all |> Client.Request.Filter.kinds [ Kind.Text ] |> Client.Request.Filter.search "best client" |> Client.Request.Filter.limit 20
+        Client.Request.Filter.Encode.filter filter
+        |> Thoth.Json.Net.Encode.toString 0
+        |> should equal """{"search":"best client","limit":20,"kinds":[1]}"""
+        Client.Request.Filter.Encode.filter Client.Request.Filter.all |> Thoth.Json.Net.Encode.toString 0 |> should equal "{}"

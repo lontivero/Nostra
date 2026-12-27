@@ -65,37 +65,16 @@ module PrivateMessage =
     /// replaceable: a change adds or removes "relay" tags and keeps the other tags as they were.
     module Relays =
 
-        // Relays are compared by their address without its trailing slash, its scheme and host lowercase
-        let private keyOf (url: string) = RelayInformation.normalizeUrl url
-
-        let private isRelayUrl (url: string) =
-            match Uri.TryCreate(url.Trim(), UriKind.Absolute) with
-            | true, uri -> (uri.Scheme = "wss" || uri.Scheme = "ws") && uri.Host <> ""
-            | _ -> false
-
-        let private names (url: string) (tag: Tag) =
-            match tag with
-            | Tag ("relay", listed :: _) -> keyOf listed = keyOf url
-            | _ -> false
-
         /// The relays the tags name, in their order, each once, as they write them
-        let relays (tags: Tag list) =
-            tags
-            |> List.choose (function
-                | Tag ("relay", url :: _) when isRelayUrl url -> Some (url.Trim())
-                | _ -> None)
-            |> List.distinctBy keyOf
+        let relays (tags: Tag list) = RelayTags.relays tags
 
-        let contains (url: string) (tags: Tag list) = tags |> List.exists (names url)
+        let contains (url: string) (tags: Tag list) = RelayTags.contains url tags
 
         /// The tags with the relay last, when they do not list it already
-        let withRelay (url: string) (tags: Tag list) =
-            if contains url tags then tags else tags @ [ Tag ("relay", [ url ]) ]
+        let withRelay (url: string) (tags: Tag list) = RelayTags.withRelay url tags
 
         /// The tags without the relay
-        let without (url: string) (tags: Tag list) =
-            tags |> List.filter (names url >> not)
+        let without (url: string) (tags: Tag list) = RelayTags.without url tags
 
         /// The list of these relays, to sign
-        let createEvent (relays: string list) =
-            Event.create Kind.DirectMessageRelays (relays |> List.map (fun url -> Tag ("relay", [ url ]))) ""
+        let createEvent (relays: string list) = RelayTags.createEvent Kind.DirectMessageRelays relays

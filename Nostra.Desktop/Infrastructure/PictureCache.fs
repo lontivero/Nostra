@@ -20,6 +20,8 @@ module PictureCache =
     let previews = "previews"
     /// The pictures made of the videos in notes, cached with note pictures
     let videoFrames = "video-frames"
+    /// The pictures of custom emoji (NIP-30), cached with note pictures
+    let emoji = "emoji"
     /// The banners of authors' pages, cached with profile pictures
     let banners = "banners"
     let fullSize = "full-size"
@@ -27,11 +29,12 @@ module PictureCache =
     /// The folder of a kind of pictures, in the default picture cache
     let folderOf (kind: string) = Path.Combine(defaultFolder, kind)
 
-    /// How long each kind's pictures are kept after they were downloaded: note pictures and the
-    /// pictures of their videos 15 days, the others a week. Reading a picture does not keep it longer.
+    /// How long each kind's pictures are kept after they were downloaded: note pictures, the
+    /// pictures of their videos and custom emoji 15 days, the others a week. Reading a picture does not keep it longer.
     let keptFor = [
         notes, TimeSpan.FromDays 15.0
         videoFrames, TimeSpan.FromDays 15.0
+        emoji, TimeSpan.FromDays 15.0
         previews, TimeSpan.FromDays 7.0
         banners, TimeSpan.FromDays 7.0
         fullSize, TimeSpan.FromDays 7.0

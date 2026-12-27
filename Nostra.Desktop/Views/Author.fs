@@ -381,7 +381,8 @@ module Author =
     // Their profile and lists, each with its Info: a page of the list as it reads for their
     // follows, relays and media servers (ListPage.fs), whose own Info shows the event; Event Info
     // for the others
-    let private publishedEvents (model: Model) feedDispatch : IView =
+    // Each event's menu opens it with Settings > Content's applications (`apps`)
+    let private publishedEvents (apps: ExternalApp list) (model: Model) feedDispatch : IView =
         let events = model.Details |> Option.map _.Events |> Option.defaultValue []
         let description =
             match events with
@@ -392,6 +393,10 @@ module Author =
             for event in events do
                 let isList = EventLists.isList event.Kind
                 DockPanel.create [
+                    // Its menu is opened anywhere on the row, not on its texts alone
+                    DockPanel.background Brushes.Transparent
+                    // Their profile and lists only: replaceable events, which no "d" tag names
+                    DockPanel.contextMenu (Feed.openWithMenu apps (NostrService.codeFor event.Id event.Kind (Some model.Author) (fun () -> "") []))
                     DockPanel.children [
                         Button.create [
                             Button.dock Dock.Right
@@ -511,6 +516,10 @@ module Author =
         let isFollowed = followed.Contains (NostrService.authorIdToBytes model.Author)
         StackPanel.create [
             StackPanel.orientation Orientation.Vertical
+            // "Open with" opens the profile (its npub) with Settings > Content's applications, from
+            // anywhere on the page that has no menu of its own
+            StackPanel.background Brushes.Transparent
+            StackPanel.contextMenu (Feed.openWithMenu feed.Applications (Shareable.encodeNpub model.Author))
             StackPanel.children [
                 banner model.Author feed.Pictures.ProfilePictures bannerUrl
                 head model profile isFollowed followBlocked own dispatch
@@ -541,7 +550,7 @@ module Author =
                         profilePointer model
                         yield! keyCards
                         relays store model feedDispatch
-                        publishedEvents model feedDispatch
+                        publishedEvents feed.Applications model feedDispatch
                     ]
                 ]
             ]

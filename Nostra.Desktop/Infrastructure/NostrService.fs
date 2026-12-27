@@ -143,12 +143,18 @@ module NostrService =
         repostedNote repost
         |> Option.map (fun note -> { Id = repost.Id; Note = note; Author = repost.PubKey; CreatedAt = repost.CreatedAt })
 
-    /// A reaction (NIP-25) names the note it reacts to in its last "e" tag
+    /// A reaction (NIP-25) names the note it reacts to in its last "e" tag. A custom emoji
+    /// (NIP-30) has its picture in an "emoji" tag.
     let reactionOf (reaction: Event) : Reaction option =
         Tag.findEvents reaction.Tags
         |> List.tryLast
         |> Option.map (fun note ->
-            { Id = reaction.Id; Note = note; Author = reaction.PubKey; Content = reaction.Content; CreatedAt = reaction.CreatedAt })
+            { Id = reaction.Id
+              Note = note
+              Author = reaction.PubKey
+              Content = reaction.Content
+              EmojiPicture = CustomEmoji.ofReaction reaction.Content reaction.Tags |> Option.map snd
+              CreatedAt = reaction.CreatedAt })
 
     /// The amount of a BOLT11 invoice, in sats. The invoice's human-readable part, before its
     /// last "1", is "ln", the network, then the amount in bitcoin with a multiplier: m (milli),
@@ -230,7 +236,36 @@ module NostrService =
         RawJson = Event.Encode.event event |> Encode.toString 2
         ProofOfWork = Event.proofOfWork event
         Media = Content.mediaOf event.Tags
+        Emoji = CustomEmoji.ofTags event.Tags
     }
+
+    /// The NIP-19 code other apps know an event by, which "Open with" puts after an application's
+    /// URI: a profile's npub; a replaceable or addressable event's naddr, whose newest version
+    /// they show; else its nevent, with its author (when known), its kind and two of `relays`.
+    /// `identifier` gives an addressable event's "d" tag, asked for only for one.
+    let codeFor (id: EventId) (kind: Kind) (author: AuthorId option) (identifier: unit -> string) (relays: string list) =
+        let relays = List.truncate 2 relays
+        let nevent () = Shareable.encodeNevent (id, relays, author, Some kind)
+        match author with
+        | None -> nevent ()
+        | Some author ->
+            let naddr identifier = Shareable.encodeNaddr (kind, author, identifier, relays)
+            match kind with
+            | Kind.Metadata -> Shareable.encodeNpub author
+            | Kind.Contacts -> naddr ""
+            | kind when kind >= Kind.ReplaceableStart && kind < Kind.ReplaceableEnd -> naddr ""
+            | kind when kind >= Kind.ParameterizableReplaceableStart && kind < Kind.ParameterizableReplaceableEnd -> naddr (identifier ())
+            | _ -> nevent ()
+
+    /// The code other apps know an event of the feed by (see `codeFor`)
+    let codeOf (event: FeedEvent) =
+        // An addressable event is named by its "d" tag, which a FeedEvent keeps in its JSON only
+        let identifier () =
+            Decode.fromString Event.Decode.event event.RawJson
+            |> Result.toOption
+            |> Option.bind (fun signed -> signed.Tags |> List.tryPick (function Tag ("d", identifier :: _) -> Some identifier | _ -> None))
+            |> Option.defaultValue ""
+        codeFor event.Id event.Kind (Some event.Author) identifier event.Relays
 
     let classifyEvent (relayUrl: string) (event: Event) : NostrUpdate =
         match event.Kind with
@@ -320,7 +355,7 @@ module NostrService =
                 notification (Some event.PubKey) note.ReplyTo (Commented note)
             | Kind.Reaction when byOthers && List.tryLast tagged = Some accountHex ->
                 reactionOf event
-                |> Option.bind (fun reaction -> notification (Some event.PubKey) (Some reaction.Note) (Reacted (NoteInteractions.emoji reaction)))
+                |> Option.bind (fun reaction -> notification (Some event.PubKey) (Some reaction.Note) (Reacted (NoteInteractions.emoji reaction, reaction.EmojiPicture)))
             | Kind.ZapReceipt ->
                 let zap = zapReceipt event
                 match zap.Sats with
@@ -344,7 +379,7 @@ module NostrService =
     // What each kind of subscription is for, by the prefix of its id (see newSubscriptionId). The
     // longer prefix first: "account-metadata-" before "metadata-".
     let private purposes = [
-        "account-metadata-", "The account's profile, follow list, relay list, media servers and message relays"
+        "account-metadata-", "The account's profile, follow list, relay list, media servers, message relays and search relays"
         "metadata-", "The profiles and relay lists of the accounts followed"
         "events-", "The home feed: notes and reposts of the accounts followed"
         "follows-", "The follow lists of the accounts followed, for the web of trust"
@@ -355,6 +390,7 @@ module NostrService =
         "author-", "The author whose page is shown"
         "notes-", "A list of notes: an author's, a hashtag's or a relay's"
         "lookup-", "What Search looks for"
+        "search-", "What Search looks for in what notes and profiles say (NIP-50), on the search relays"
         "notifications-", "The account's notifications: replies, comments, quotes, mentions, reactions and zaps"
         "messages-", "The account's private messages (NIP-17) and direct messages (NIP-04): a relay may want a login for them"
         "message-relays-", "The relays the members of a room receive private messages on, to send them a message"
@@ -520,6 +556,24 @@ module NostrService =
         NdkClient.subscribeOn account subscriptionId relays [ filter ] ndk
         subscriptionId
 
+    /// How many notes, and how many profiles, a search asks each relay for
+    let searchLimits = 50, 20
+
+    /// One of Search's searches: its events are for the Search page only
+    let isSearchSubscription (subscriptionId: SubscriptionId) = NdkClient.isSearchSubscription subscriptionId
+
+    /// Searches notes and profiles for a text (NIP-50), on these relays alone, once: they find
+    /// what the events say as they see fit. Closed once every relay has answered.
+    let subscribeSearch (ndk: NdkClient.NdkClient) (account: AuthorId option) (relays: string list) (text: string) =
+        let subscriptionId = newSubscriptionId NdkClient.searchPrefix
+        let notes, profiles = searchLimits
+        let filters = [
+            Filter.all |> Filter.kinds [ Kind.Text ] |> Filter.search text |> Filter.limit notes
+            Filter.all |> Filter.metadata |> Filter.search text |> Filter.limit profiles
+        ]
+        NdkClient.subscribeOnly account subscriptionId relays filters ndk
+        subscriptionId
+
     /// Subscribe to metadata only (profiles + relay lists) for authors.
     /// Returns the subscription ID for EOSE tracking.
     let subscribeMetadataOnly (ndk: NdkClient.NdkClient) (account: AuthorId option) (authors: AuthorId list) : SubscriptionId option =
@@ -611,10 +665,17 @@ module NostrService =
             |> Filter.authors [author]
             |> Filter.limit 1
 
+        // The relays it searches on (NIP-50)
+        let searchRelaysFilter =
+            Filter.all
+            |> Filter.kinds [ Kind.SearchRelays ]
+            |> Filter.authors [author]
+            |> Filter.limit 1
+
         NdkClient.subscribe
             (Some author)
             (newSubscriptionId "account-metadata")
-            [metadataFilter; contactsFilter; relayListFilter; mediaServersFilter; messageRelaysFilter]
+            [metadataFilter; contactsFilter; relayListFilter; mediaServersFilter; messageRelaysFilter; searchRelaysFilter]
             ndk
 
     /// Fetch the relay lists of authors, which say where events reach them (NIP-65)
@@ -725,8 +786,9 @@ module NostrService =
         /// One of the account's lists Settings changes (its follow list, kind 3; its relay list, kind
         /// 10002): all its tags and its content, dated after the list it replaces
         | ReplaceableList of kind: Kind * tags: Tag list * content: string * createdAt: DateTime
-        /// A reaction to a note (NIP-25): "+", "-" or an emoji
-        | Reaction of note: Event * relayHint: string * content: string
+        /// A reaction to a note (NIP-25): "+", "-", an emoji, or a custom emoji (NIP-30): its
+        /// shortcode between colons, with its picture
+        | Reaction of note: Event * relayHint: string * content: string * emojiPicture: string option
         /// A deletion request (NIP-09) for events of the account's, with their kinds
         | Deletion of events: (EventId * Kind) list
 
@@ -759,8 +821,14 @@ module NostrService =
             { Blossom.createServerListEvent servers with CreatedAt = createdAt }
         | ReplaceableList (kind, tags, content, createdAt) ->
             { Event.create kind tags content with CreatedAt = createdAt }
-        | Reaction (note, relayHint, content) ->
-            Event.createReaction note relayHint content
+        | Reaction (note, relayHint, content, emojiPicture) ->
+            let reaction = Event.createReaction note relayHint content
+            // A custom emoji has its picture in an "emoji" tag, which is the reaction's only one
+            let shortcode = content.Trim().Trim ':'
+            match emojiPicture with
+            | Some picture when content.Trim() = $":{shortcode}:" && CustomEmoji.isShortcode shortcode ->
+                { reaction with Tags = reaction.Tags @ [ CustomEmoji.tag shortcode picture ] }
+            | _ -> reaction
         | Deletion events ->
             Event.createDeletionRequest events ""
         |> withProofOfWork

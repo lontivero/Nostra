@@ -1,5 +1,7 @@
 namespace Nostra.Desktop
 
+open System.Collections.Concurrent
+open System.Collections.Generic
 open System.IO
 open System.Threading.Tasks
 open Avalonia
@@ -16,6 +18,10 @@ open AsyncImageLoader.Loaders
 ///
 /// A frame of a video (`PictureSource.videoFrame`) is made by libvlc (`VideoFrame.grab`) where a
 /// picture would be downloaded: it is kept in memory or on disk as a picture is.
+///
+/// A picture asked for again while it loads waits for that load. The library's memory cache did
+/// not: the controls ask from the thread pool, all at once, and a custom emoji written six times
+/// in a note was downloaded six times.
 type ScaledImageLoader(maxSize: int, cacheFolder: string) =
     inherit RamCachedWebImageLoader()
 
@@ -25,8 +31,33 @@ type ScaledImageLoader(maxSize: int, cacheFolder: string) =
             Some (new Bitmap(stream))
         with _ -> None
 
+    // The loads under way, by source
+    let loading = ConcurrentDictionary<string, Lazy<Task<Bitmap | null>>>()
+
     // Protected members can't be used inside a task, but a member that uses them can
     member private this.Download(url: string) = this.LoadDataFromExternalAsync url
+
+    member private this.Provide(source: string) = base.ProvideImageAsync source
+
+    member private this.Provide(source: string, storage: Avalonia.Platform.Storage.IStorageProvider | null) =
+        base.ProvideImageAsync(source, storage)
+
+    // The load of `source` under way, or a new one made by `load`, forgotten once done: the
+    // memory cache keeps the picture, and a load that failed is tried again the next time
+    member private this.Shared(source: string, load: unit -> Task<Bitmap | null>) : Task<Bitmap | null> =
+        let shared = loading.GetOrAdd(source, fun _ -> Lazy<Task<Bitmap | null>>(load))
+        task {
+            try
+                return! shared.Value
+            finally
+                loading.TryRemove(KeyValuePair(source, shared)) |> ignore
+        }
+
+    override this.ProvideImageAsync(source: string) =
+        this.Shared(source, fun () -> this.Provide source)
+
+    override this.ProvideImageAsync(source: string, storage: Avalonia.Platform.Storage.IStorageProvider | null) =
+        this.Shared(source, fun () -> this.Provide(source, storage))
 
     override this.LoadDataFromExternalAsync(url: string) : Task<byte[] | null> =
         match PictureSource.videoOf url with

@@ -150,7 +150,7 @@ module Home =
         | Repost of FeedEvent
         // A reaction to a note is to be published (NIP-25), once the account's earlier ones to it
         // are deleted (NIP-09)
-        | React of FeedEvent * content: string * replacing: Reaction list
+        | React of FeedEvent * content: string * emojiPicture: string option * replacing: Reaction list
         // The account's reactions to a note are to be deleted (NIP-09)
         | Unreact of Reaction list
         // A reply was started: what it takes to deliver it can be fetched while it is written
@@ -202,7 +202,7 @@ module Home =
         | Feed.StartReply parent -> PrepareReply parent
         | Feed.StartQuote _ -> NoOp
         | Feed.RequestRepost note -> Repost note
-        | Feed.React (note, content, replacing) -> React (note, content, replacing)
+        | Feed.React (note, content, picture, replacing) -> React (note, content, picture, replacing)
         | Feed.Unreact reactions -> Unreact reactions
         | Feed.OpenThread note -> WatchThread note
         | Feed.OpenAuthor (author, _) -> WatchAuthor author
@@ -936,7 +936,9 @@ module Home =
                     RawJson = ""
                     ProofOfWork = None
                     // What the note will say of the files uploaded for it
-                    Media = model.Uploaded |> List.map Blossom.imetaTag |> Content.mediaOf }
+                    Media = model.Uploaded |> List.map Blossom.imetaTag |> Content.mediaOf
+                    // The app writes no custom emoji yet
+                    Emoji = Map.empty }
                 let row = Feed.feedRow store model.Feed draft
                 // The authors it mentions by name: the row has only those of the feed's cache,
                 // and a mention can be chosen among the store's

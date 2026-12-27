@@ -1,0 +1,23 @@
+{
+  "sharedRelays": [
+    "wss://relay.damus.io",
+    "wss://relay.primal.net",
+    "wss://nos.lol",
+    "wss://relay.wasabiwallet.io"
+  ],
+  "searchRelays": [
+    "wss://search.nos.today",
+    "wss://relay.ditto.pub",
+    "wss://nostr.wine"
+  ],
+  "applications": [
+    {
+      "name": "njump.me",
+      "uri": "https://njump.me/"
+    },
+    {
+      "name": "jumble.social",
+      "uri": "https://jumble.social/"
+    }
+  ]
+}

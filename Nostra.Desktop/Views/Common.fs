@@ -60,6 +60,48 @@ module Common =
     let emojiShown (emoji: string) =
         if emoji.Length = 2 && emoji[1] = '️' then emoji.Substring(0, 1) else emoji
 
+    /// A custom emoji (NIP-30): its picture, `height` high. It is its :shortcode: as text when
+    /// note pictures are not displayed (`choice`, which also says whether it is cached), or when
+    /// its picture cannot be read (an SVG, a dead link). The picture is drawn `lift` higher than it
+    /// is placed, its text where it is.
+    let customEmoji (choice: PictureChoice) (height: float) (lift: float) (shortcode: string) (url: string) : IView =
+        let text = $":{shortcode}:"
+        if choice = DoNotDisplay then
+            TextBlock.create [ TextBlock.verticalAlignment VerticalAlignment.Center; TextBlock.text text ]
+        else
+            let source = PictureSource.ofChoice choice PictureCache.emoji url
+            // FuncUI runs init once, when it creates the control: another emoji makes another one
+            Border.create [
+                Border.verticalAlignment VerticalAlignment.Center
+                Border.init (fun border ->
+                    let image = Image(Height = height, MaxWidth = 4.0 * height, Stretch = Stretch.Uniform, RenderTransform = TranslateTransform(0.0, -lift))
+                    // The loader sets the picture before it says it is done
+                    image.PropertyChanged.Add(fun e ->
+                        if e.Property = AsyncImageLoader.ImageLoader.IsLoadingProperty
+                           && not (AsyncImageLoader.ImageLoader.GetIsLoading image)
+                           && isNull image.Source then
+                            border.Child <- TextBlock(Text = text, VerticalAlignment = VerticalAlignment.Center))
+                    border.Child <- image
+                    AsyncImageLoader.ImageLoader.SetSource(image, source))
+            ]
+            |> View.withKey source
+            :> IView
+
+    /// A reaction's emoji as it shows (`NoteInteractions.emoji`), in `emojiFont` at `size`; or
+    /// the picture of its custom emoji (NIP-30), drawn as note pictures are (`choice`), a little
+    /// taller than an emoji of that size
+    let reactionGlyph (choice: PictureChoice) (size: float) (emoji: string) (picture: string option) : IView =
+        match picture with
+        | Some url -> customEmoji choice (round (size * 1.4)) 0.0 (emoji.Trim ':') url
+        | None ->
+            TextBlock.create [
+                TextBlock.fontFamily emojiFont
+                TextBlock.fontSize size
+                TextBlock.horizontalAlignment HorizontalAlignment.Center
+                TextBlock.verticalAlignment VerticalAlignment.Center
+                TextBlock.text (emojiShown emoji)
+            ]
+
     /// How long before `now` something was posted at `createdAt`, in its largest unit:
     /// now, 1m, 17h, 2d, 3w, 9mo, 1y. Both are UTC.
     let age (now: DateTime) (createdAt: DateTime) =

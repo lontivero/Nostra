@@ -103,7 +103,40 @@ type FeedEvent = {
     ProofOfWork: int option
     /// What the note says of the files it links to (NIP-92 "imeta"), by URL (`Content.mediaOf`)
     Media: Map<string, Map<string, string>>
+    /// The pictures of the custom emoji (NIP-30) its content writes, by shortcode (`CustomEmoji.ofTags`)
+    Emoji: Map<string, string>
 }
+
+/// An application that shows what a NIP-19 code names, by its address: the code goes after its
+/// URI, so ("njump.me", "https://njump.me/") opens https://njump.me/nevent1... in the browser.
+/// Settings > Content lists them, saved in config.json, and every event's menu opens the event
+/// with one ("Open with").
+type ExternalApp = {
+    Name: string
+    Uri: string
+}
+
+module ExternalApp =
+
+    /// The address that shows what the code names in the application
+    let urlFor (code: string) (app: ExternalApp) = app.Uri + code
+
+    /// The application a user types, among those there are: a name of its own, and a web address
+    /// for the code to go after. A site's address alone gets its "/": https://njump.me opens
+    /// https://njump.me/nevent1..., not https://njump.menevent1...
+    let parse (name: string) (uri: string) (apps: ExternalApp list) : Result<ExternalApp, string> =
+        let name = name.Trim()
+        let uri = uri.Trim()
+        if name = "" then
+            Error "Give the application a name."
+        elif apps |> List.exists (fun app -> String.Equals(app.Name, name, StringComparison.OrdinalIgnoreCase)) then
+            Error $"There is an application named {name} already."
+        else
+            match Uri.TryCreate(uri, UriKind.Absolute) with
+            | true, address when address.Scheme = Uri.UriSchemeHttps || address.Scheme = Uri.UriSchemeHttp ->
+                let isSiteAlone = address.AbsolutePath = "/" && address.Query = "" && address.Fragment = "" && not (uri.EndsWith "/")
+                Ok { Name = name; Uri = if isSiteAlone then uri + "/" else uri }
+            | _ -> Error "Its URI must be a web address (https://...), which the event's code goes after."
 
 /// Which notes a list of notes shows: those an author posted, those tagged with a hashtag, or
 /// those a relay has
@@ -123,12 +156,15 @@ module NoteSource =
         | OnRelay x, OnRelay y -> RelayInformation.normalizeUrl x = RelayInformation.normalizeUrl y
         | _ -> false
 
-/// A reaction (NIP-25) to a note: an emoji, or "+" and "-" for a like and a dislike
+/// A reaction (NIP-25) to a note: an emoji, or "+" and "-" for a like and a dislike, or a custom
+/// emoji (NIP-30): its shortcode between colons, with its picture
 type Reaction = {
     Id: EventId
     Note: EventId
     Author: AuthorId
     Content: string
+    /// The picture of the custom emoji its content is (`CustomEmoji.ofReaction`)
+    EmojiPicture: string option
     CreatedAt: DateTime
 }
 
@@ -228,8 +264,9 @@ type NotificationAction =
     | Quoted of FeedEvent
     /// A note naming the account that neither replies nor quotes
     | Mentioned of FeedEvent
-    /// A reaction (NIP-25) to the account's note, as `NoteInteractions.emoji` shows it
-    | Reacted of emoji: string
+    /// A reaction (NIP-25) to the account's note, as `NoteInteractions.emoji` shows it, with the
+    /// picture of its custom emoji (NIP-30)
+    | Reacted of emoji: string * picture: string option
     /// A zap (NIP-57) of the account's note, or of the account
     | Zapped of sats: int64 * comment: string
     /// A direct message (NIP-04, kind 4). The app cannot read it yet.
@@ -283,6 +320,8 @@ type ChatMessage = {
     /// A file (kind 15), which the app does not show: its content is the address of the file,
     /// encrypted
     IsFile: bool
+    /// The pictures of the custom emoji (NIP-30) its content writes, by shortcode
+    Emoji: Map<string, string>
 }
 
 module ChatMessage =
@@ -300,7 +339,8 @@ module ChatMessage =
                 Content = rumor.Content
                 ReplyTo = PrivateMessage.replyTo rumor
                 Subject = PrivateMessage.subject rumor
-                IsFile = rumor.Kind = Kind.FileMessage }
+                IsFile = rumor.Kind = Kind.FileMessage
+                Emoji = CustomEmoji.ofTags rumor.Tags }
         | _ -> None
 
     /// The other members of its room, for `account`: none in a room of the account alone

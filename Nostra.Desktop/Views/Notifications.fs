@@ -133,6 +133,10 @@ module Notifications =
         AboutAuthor: UserProfile option
         /// Whether the note it is about is the account's
         AboutIsYours: bool
+        /// Whether note pictures are displayed, and cached: a reaction's custom emoji is drawn as one
+        Pictures: PictureChoice
+        /// What its menu opens its event with ("Open with")
+        Applications: ExternalApp list
     }
 
     let private sameCard (a: Card) (b: Card) =
@@ -144,6 +148,8 @@ module Notifications =
         && Feed.sameOption Feed.sameEvent a.About b.About
         && Feed.sameOption Feed.sameProfile a.AboutAuthor b.AboutAuthor
         && a.AboutIsYours = b.AboutIsYours
+        && a.Pictures = b.Pictures
+        && a.Applications = b.Applications
 
     let private cards (store: DomainStore) (feed: Feed.Model) (account: AuthorId option) (model: Model) =
         let profileOf = Feed.profileOf store feed
@@ -162,7 +168,9 @@ module Notifications =
               AboutIsYours =
                 match about, account with
                 | Some note, Some account -> AuthorId.equals note.Author account
-                | _ -> false })
+                | _ -> false
+              Pictures = feed.Pictures.NotePictures
+              Applications = feed.Applications })
 
     let private nameOf (author: AuthorId option) (profile: UserProfile option) =
         match author with
@@ -223,8 +231,9 @@ module Notifications =
     let private mentionColor = SolidColorBrush(Color.FromRgb(124uy, 135uy, 245uy)) :> IBrush
     let private messageColor = SolidColorBrush(Color.FromRgb(180uy, 142uy, 250uy)) :> IBrush
 
-    /// What a notification is, at its left: an icon, or a reaction's emoji
-    let private actionIcon (action: NotificationAction) : IView =
+    /// What a notification is, at its left: an icon, or a reaction's emoji, or the picture of its
+    /// custom emoji (NIP-30), drawn as note pictures are (`pictures`)
+    let private actionIcon (pictures: PictureChoice) (action: NotificationAction) : IView =
         let glyph (text: string) (brush: IBrush) (tip: string) =
             TextBlock.create [
                 TextBlock.text text
@@ -240,7 +249,13 @@ module Notifications =
         | Replied _ | Commented _ -> Feed.icon Feed.replyIcon replyColor 18.0 false :> IView
         | Quoted _ -> Feed.icon Feed.quoteIcon quoteColor 18.0 true
         | Mentioned _ -> glyph "@" mentionColor "A mention"
-        | Reacted emoji -> glyph emoji Colors.normalText $"A reaction: {emoji}"
+        | Reacted (emoji, Some picture) when pictures <> DoNotDisplay ->
+            Border.create [
+                Border.horizontalAlignment HorizontalAlignment.Center
+                ToolTip.tip $"A reaction: {emoji}"
+                Border.child (Common.customEmoji pictures 22.0 0.0 (emoji.Trim ':') picture)
+            ]
+        | Reacted (emoji, _) -> glyph emoji Colors.normalText $"A reaction: {emoji}"
         | Zapped _ -> Feed.icon zapIcon Colors.proofOfWork 18.0 true
         | DirectMessage -> Feed.icon messageIcon messageColor 18.0 false
 
@@ -295,7 +310,7 @@ module Notifications =
                         Border.create [
                             Border.dock Dock.Left
                             Border.width 24.0
-                            Border.child (actionIcon card.Notification.Action)
+                            Border.child (actionIcon card.Pictures card.Notification.Action)
                         ]
                         TextBlock.create [
                             TextBlock.margin (Thickness(8.0, 0.0, 0.0, 0.0))
@@ -348,7 +363,7 @@ module Notifications =
                             Border.width 24.0
                             Border.margin (Thickness(2.0, 4.0, 8.0, 0.0))
                             Border.verticalAlignment VerticalAlignment.Top
-                            Border.child (actionIcon notification.Action)
+                            Border.child (actionIcon card.Pictures notification.Action)
                         ]
                         StackPanel.create [
                             StackPanel.spacing 6.0
@@ -407,6 +422,17 @@ module Notifications =
                 ])
         ])
 
+    /// The code the notification's event is known by, for "Open with" (`NostrService.codeFor`)
+    let private codeOf (card: Card) =
+        let notification = card.Notification
+        match card.Note, notification.Action with
+        | Some row, _ -> NostrService.codeOf row.Event
+        | None, Reacted _ -> NostrService.codeFor notification.Id Kind.Reaction notification.From (fun () -> "") []
+        // A zap receipt is signed by the recipient's wallet service, not by who paid
+        | None, Zapped _ -> NostrService.codeFor notification.Id Kind.ZapReceipt None (fun () -> "") []
+        | None, DirectMessage -> NostrService.codeFor notification.Id Kind.Encrypted notification.From (fun () -> "") []
+        | None, _ -> NostrService.codeFor notification.Id Kind.Text notification.From (fun () -> "") []
+
     // The list keeps the view of its first render, and draws its rows as one kind of control
     let private rowView feedDispatch dispatch (card: Card) =
         Border.create [
@@ -414,6 +440,8 @@ module Notifications =
             Border.padding (Thickness(8.0, 8.0))
             Border.cornerRadius Radius.large
             Border.background (if card.IsNew then Colors.newNotificationBackground else Colors.feedEventBackground)
+            // The note card inside has its own menu, with "Open with" too
+            Border.contextMenu (Feed.openWithMenu card.Applications (codeOf card))
             Border.child (
                 match card.Note with
                 | Some row -> noteNotification feedDispatch card row

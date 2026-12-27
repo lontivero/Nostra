@@ -49,6 +49,8 @@ type Kind =
     | Highlight = 9_802
     | ReplaceableStart = 10_000
     | RelayList = 10_002
+    /// The relays a user searches on (NIP-51, with NIP-50 search): "relay" tags
+    | SearchRelays = 10_007
     /// The relays a user receives private messages on (NIP-17): "relay" tags. Gift wraps for
     /// them go to those relays only.
     | DirectMessageRelays = 10_050
