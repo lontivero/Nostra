@@ -148,6 +148,11 @@ module Home =
         // A file pasted in the compose box is to be uploaded to the account's media servers
         | UploadMedia of id: int * ClipboardMedia.Media
         | Repost of FeedEvent
+        // A reaction to a note is to be published (NIP-25), once the account's earlier ones to it
+        // are deleted (NIP-09)
+        | React of FeedEvent * content: string * replacing: Reaction list
+        // The account's reactions to a note are to be deleted (NIP-09)
+        | Unreact of Reaction list
         // A reply was started: what it takes to deliver it can be fetched while it is written
         | PrepareReply of FeedEvent
         | RequestUrlPreview of string
@@ -195,6 +200,8 @@ module Home =
         | Feed.StartReply parent -> PrepareReply parent
         | Feed.StartQuote _ -> NoOp
         | Feed.RequestRepost note -> Repost note
+        | Feed.React (note, content, replacing) -> React (note, content, replacing)
+        | Feed.Unreact reactions -> Unreact reactions
         | Feed.OpenThread note -> WatchThread note
         | Feed.OpenAuthor (author, _) -> WatchAuthor author
         | Feed.EventInfoShown note -> WatchEventInfo note

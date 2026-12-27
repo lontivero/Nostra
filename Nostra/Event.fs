@@ -175,6 +175,26 @@ module Event =
     let createDeleteEvent (ids: EventId list) content =
         create Kind.Delete (ids |> List.map  Tag.eventRefTag) content
 
+    /// A reaction to an event (NIP-25): "+" likes it, "-" dislikes it, an emoji reacts with it.
+    /// `relayHint` is a relay where the event can be found, or "". The last "e" tag names the
+    /// event (with its author), the last "p" tag its author, and "k" its kind.
+    [<CompiledName("CreateReaction")>]
+    let createReaction (event: Event) (relayHint: string) (content: string) =
+        create
+            Kind.Reaction
+            [ Tag ("e", [ EventId.toHex event.Id; relayHint; AuthorId.toHex event.PubKey ])
+              Tag.authorTag event.PubKey
+              Tag ("k", [ string (int event.Kind) ]) ]
+            content
+
+    /// A deletion request (NIP-09) for events of the author's, each with its kind: an "e" tag for
+    /// each, then a "k" tag for each of their kinds. `reason` may be "".
+    [<CompiledName("CreateDeletionRequest")>]
+    let createDeletionRequest (events: (EventId * Kind) list) (reason: string) =
+        let ids = events |> List.map (fst >> Tag.eventRefTag)
+        let kinds = events |> List.map (fun (_, kind) -> string (int kind)) |> List.distinct |> List.map (fun kind -> Tag ("k", [ kind ]))
+        create Kind.Delete (ids @ kinds) reason
+
     [<CompiledName("CreateProfile")>]
     let createProfileEvent (profile : Profile) =
         create Kind.Metadata [] (profile |> Profile.Encode.profile |> Encode.toCanonicalForm)

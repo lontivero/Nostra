@@ -175,6 +175,9 @@ module NoteInteractions =
     let addReaction (reaction: Reaction) =
         change reaction.Note (fun note -> { note with Reactions = note.Reactions |> Map.add (EventId.toBytes reaction.Id) reaction })
 
+    let removeReaction (reaction: Reaction) =
+        change reaction.Note (fun note -> { note with Reactions = note.Reactions |> Map.remove (EventId.toBytes reaction.Id) })
+
     let addZap (zap: Zap) =
         change zap.Note (fun note -> { note with Zaps = note.Zaps |> Map.add (EventId.toBytes zap.Id) zap })
 
@@ -184,12 +187,34 @@ module NoteInteractions =
     let totalSats (note: NoteInteractions) =
         note.Zaps |> Map.values |> Seq.sumBy _.Sats
 
-    /// How a reaction is shown: a like as 👍, a dislike as 👎, anything else as it is
-    let emoji (reaction: Reaction) =
-        match reaction.Content.Trim() with
+    /// How a reaction's content is shown: a like as 👍, a dislike as 👎, anything else as it is
+    let emojiOf (content: string) =
+        match content.Trim() with
         | "" | "+" -> "👍"
         | "-" -> "👎"
         | content -> content
+
+    /// How a reaction is shown (`emojiOf`)
+    let emoji (reaction: Reaction) = emojiOf reaction.Content
+
+    /// What a reaction with an emoji is published as (NIP-25): 👍 as "+", 👎 as "-"
+    let contentOf (emoji: string) =
+        match emoji with
+        | "👍" -> "+"
+        | "👎" -> "-"
+        | other -> other
+
+    /// An author's reactions to a note, the newest first. NIP-25 allows several; the app keeps one.
+    let reactionsBy (author: AuthorId) (note: NoteInteractions) =
+        note.Reactions
+        |> Map.values
+        |> Seq.filter (fun reaction -> AuthorId.equals reaction.Author author)
+        |> Seq.sortByDescending _.CreatedAt
+        |> List.ofSeq
+
+    /// The newest of an author's reactions to a note, if they reacted
+    let reactionBy (author: AuthorId) (note: NoteInteractions) =
+        reactionsBy author note |> List.tryHead
 
 /// What someone did that the account is told of (see `NostrService.notificationOf`)
 type NotificationAction =

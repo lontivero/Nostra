@@ -111,6 +111,8 @@ module NostrService =
         | RelayListEvent of AuthorId * string list
         /// An author's Blossom servers (BUD-03), the one they trust most first, and when they listed them
         | MediaServersEvent of AuthorId * DateTime * Uri list
+        /// An author asks for events of theirs to be deleted (NIP-09)
+        | DeletionEvent of AuthorId * EventId list
         | OtherEvent
 
     let isNote (event: Event) =
@@ -262,6 +264,8 @@ module NostrService =
             reactionOf event |> Option.map ReactionEvent |> Option.defaultValue OtherEvent
         | Kind.ZapReceipt ->
             zapOf event |> Option.map ZapEvent |> Option.defaultValue OtherEvent
+        | Kind.Delete ->
+            DeletionEvent (event.PubKey, Tag.findEvents event.Tags)
         | _ -> OtherEvent
 
     /// The kinds of events that tell someone something (see `notificationOf`): replies, quotes
@@ -356,6 +360,7 @@ module NostrService =
         "notifications-", "The account's notifications: replies, comments, quotes, mentions, reactions and zaps"
         "messages-", "The account's direct messages, apart from its other notifications: a relay may want a login for them"
         "notified-", "The notes notifications are about"
+        "reactions-", "The account's own reactions, and its deletions of them"
     ]
 
     /// What one of the app's subscriptions is for, in words, from its id
@@ -372,6 +377,18 @@ module NostrService =
         if not authors.IsEmpty then
             let filter = Filter.all |> Filter.contacts |> Filter.authors authors
             NdkClient.subscribe account (newSubscriptionId "follows") [ filter ] ndk
+
+    /// How many of its latest reactions, and of its deletion requests, the account's are asked for
+    let ownReactionsWanted = 500
+
+    /// The account's own reactions (NIP-25) and deletion requests (NIP-09): the note cards mark
+    /// the notes it reacted to, and a reaction it deleted must not count. Kept open until Ndk
+    /// removes the account, as the account's other subscriptions: those made in another client
+    /// arrive too. Those Ndk stored already are read from Ndk: relays send them again, and Ndk
+    /// ignores them.
+    let subscribeOwnReactions (ndk: NdkClient.NdkClient) (account: AuthorId) =
+        let own kind = Filter.all |> Filter.kinds [ kind ] |> Filter.authors [ account ] |> Filter.limit ownReactionsWanted
+        NdkClient.subscribe (Some account) (newSubscriptionId "reactions") [ own Kind.Reaction; own Kind.Delete ] ndk
 
     let isMetadataSubscription (subscriptionId: SubscriptionId) =
         subscriptionId.StartsWith "metadata-"
@@ -652,6 +669,10 @@ module NostrService =
         /// One of the account's lists Settings changes (its follow list, kind 3; its relay list, kind
         /// 10002): all its tags and its content, dated after the list it replaces
         | ReplaceableList of kind: Kind * tags: Tag list * content: string * createdAt: DateTime
+        /// A reaction to a note (NIP-25): "+", "-" or an emoji
+        | Reaction of note: Event * relayHint: string * content: string
+        /// A deletion request (NIP-09) for events of the account's, with their kinds
+        | Deletion of events: (EventId * Kind) list
 
     /// The files of `media` the text links to, each described by an "imeta" tag (NIP-92): clients
     /// learn its type, size and, when the server said, its dimensions before they download it
@@ -682,6 +703,10 @@ module NostrService =
             { Blossom.createServerListEvent servers with CreatedAt = createdAt }
         | ReplaceableList (kind, tags, content, createdAt) ->
             { Event.create kind tags content with CreatedAt = createdAt }
+        | Reaction (note, relayHint, content) ->
+            Event.createReaction note relayHint content
+        | Deletion events ->
+            Event.createDeletionRequest events ""
         |> withProofOfWork
         |> Event.sign secret
 

@@ -310,7 +310,7 @@ module Settings =
                   yield! refusal ]
         | None ->
             infoCard "Secret key" []
-                "This account is read only. Publishing notes, replies, reposts and its lists needs its secret key (nsec)."
+                "This account is read only. Publishing notes, replies, reposts, reactions, its profile and its lists needs its secret key (nsec)."
                 [ DockPanel.create [
                       DockPanel.children [
                           Button.create (Attrs.primaryButton @ [
@@ -427,7 +427,7 @@ module Settings =
     let private proofOfWorkCard (model: Model) (account: Account option) dispatch : IView =
         let canPublish = account |> Option.exists _.SecretKey.IsSome
         let description =
-            "Each event the account publishes (notes, replies, reposts, its profile and its lists) gets an id that "
+            "Each event the account publishes (notes, replies, reposts, reactions, its profile and its lists) gets an id that "
             + "starts with this many zero bits (NIP-13). Some relays only take events with some, and some clients "
             + "rank them higher. Each bit doubles the time it takes to compute: 20 bits take a moment, 30 take "
             + "minutes. 0 gives none. The compose box can give a note another number."

@@ -48,9 +48,15 @@ module Tag =
                 with _ -> None
             | _ -> None)
 
+    /// The events "e" tags name: the first value of each. The others are a relay, a marker or an
+    /// author's key, which reads as an event id too: a reaction (NIP-25) names its note's author
+    /// there, and was taken for a reaction to that key.
     let findEvents (tags : Tag list) =
         tags
-        |> findByKey "e"
+        |> List.choose (function
+            | Tag ("e", eventId :: _) -> Some eventId
+            | _ -> None)
+        |> List.distinct
         |> List.choose (EventId.parse >> Result.toOption)
 
     let findAuthors (tags : Tag list) =
