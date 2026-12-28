@@ -262,11 +262,9 @@ module Messages =
             match AuthorId.parse word with
             | Ok author -> Ok (Key author)
             | Error _ ->
-                let address = word.TrimStart('@').ToLowerInvariant()
-                match NostrService.parseNip05 address with
-                | Some (name, domain) when name <> "" && domain.Contains '.' && not (domain.StartsWith '.') && not (domain.EndsWith '.') ->
-                    Ok (Address address)
-                | _ -> Error notSomeone
+                match NostrService.tryNip05Address word with
+                | Some address -> Ok (Address address)
+                | None -> Error notSomeone
 
     /// The people typed for a new room, apart by spaces or commas
     let parseMembers (text: string) : Result<Member list, string> =

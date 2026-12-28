@@ -1196,7 +1196,11 @@ to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App 
 
 **Account startup ("metadata first").**
 0. `App.init` loads the saved accounts into Navigation (`withSavedAccounts`). Without any, Home
-   shows a welcome screen instead of the feed, and the switcher starts open.
+   shows a welcome screen instead of the feed, with the form to add one
+   (`Navigation.addAccountForm`, which the account switcher has too, both bound to the same
+   text): an nsec, an npub, a hex public key or a NIP-05 address. An address is looked up first
+   (`LookUpAccount`, App's `lookupNip05`, answered with `AccountAddressResolved`, ignored once
+   the text changed) and adds a read-only account.
 1. `StartSession` (sent once Ndk is attached) connects the relays, names the other accounts after
    their stored profiles, and calls `showAccount` on the account shown last, which runs
    `NdkClient.addAccount` and `fetchAccountMetadata`, then sends the stored profile, contacts, relay list,

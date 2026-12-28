@@ -33,9 +33,12 @@ module Navigation =
         Visit: Visit option
         ShowAccountSwitcher: bool
         // The key typed to add an account. It is cleared as soon as it is submitted, since it
-        // may be an nsec.
+        // may be an nsec. A NIP-05 address stays while it is looked up, and after a failure.
         NewAccountInput: string
         NewAccountError: string option
+        // The NIP-05 address typed to add an account, while App looks up the key it names: the
+        // account is added when the answer comes, unless something else was typed meanwhile
+        LookingUp: string option
     }
 
     type Msg =
@@ -48,11 +51,12 @@ module Navigation =
         // Goes back to a page shown before, as when a page Home opened over it closes
         | GoBackTo of AppPage
         | ToggleAccountSwitcher
-        | OpenAccountSwitcher
         | SwitchAccount of AuthorId
         | CloseAccountSwitcher
         | UpdateNewAccountInput of string
         | AddAccount
+        // What a NIP-05 address typed to add an account names (App's answer to `LookUpAccount`)
+        | AccountAddressResolved of address: string * Result<AuthorId, string>
         // Shows an author's feed without adding their account
         | VisitAccount of AuthorId
         // Goes back to the account shown before the visit
@@ -65,6 +69,8 @@ module Navigation =
         | PageChosen of AppPage
         // The app shows another account, or none
         | AccountSwitched of previous: AuthorId option * current: AuthorId option
+        // The key a NIP-05 address names is wanted, to add its account: App answers `AccountAddressResolved`
+        | LookUpAccount of address: string
 
     let init () = {
         CurrentPage = HomePage
@@ -75,14 +81,15 @@ module Navigation =
         ShowAccountSwitcher = false
         NewAccountInput = ""
         NewAccountError = None
+        LookingUp = None
     }
 
-    /// The saved accounts, showing the one shown last. Without accounts, the switcher is open to add one.
+    /// The saved accounts, showing the one shown last. Without accounts, Home's welcome screen
+    /// has the form to add one.
     let withSavedAccounts (saved: AccountStore.Saved) (model: Model) =
         { model with
             Accounts = saved.Accounts
-            CurrentAccount = saved.Current
-            ShowAccountSwitcher = saved.Accounts.IsEmpty }
+            CurrentAccount = saved.Current }
 
     /// What is saved of the accounts. During a visit, the account shown last is the one visited from.
     let savedAccounts (model: Model) : AccountStore.Saved =
@@ -199,23 +206,38 @@ module Navigation =
             { model with
                 ShowAccountSwitcher = not model.ShowAccountSwitcher
                 NewAccountInput = ""
-                NewAccountError = None }, NoOp
-        | OpenAccountSwitcher ->
-            { model with ShowAccountSwitcher = true }, NoOp
+                NewAccountError = None
+                LookingUp = None }, NoOp
         | SwitchAccount key ->
             showAccount key { model with ShowAccountSwitcher = false }
         | CloseAccountSwitcher ->
             { model with ShowAccountSwitcher = false }, NoOp
+        // Typing again forgets the address looked up. A box drawn again hears the text it is
+        // given, which changes nothing.
+        | UpdateNewAccountInput text when text = model.NewAccountInput -> model, NoOp
         | UpdateNewAccountInput text ->
-            { model with NewAccountInput = text }, NoOp
+            { model with NewAccountInput = text; LookingUp = None }, NoOp
+        | AddAccount when model.LookingUp.IsSome -> model, NoOp
         | AddAccount ->
-            match Account.parseKey model.NewAccountInput with
-            | Ok (publicKey, secretKey) ->
-                { model with ShowAccountSwitcher = false; NewAccountInput = ""; NewAccountError = None }
-                |> addAccount (Account.create publicKey secretKey)
-                |> showAccount publicKey
-            | Error reason ->
-                { model with NewAccountInput = ""; NewAccountError = Some reason }, NoOp
+            match NostrService.tryNip05Address model.NewAccountInput with
+            | Some address ->
+                { model with NewAccountError = None; LookingUp = Some address }, LookUpAccount address
+            | None ->
+                match Account.parseKey model.NewAccountInput with
+                | Ok (publicKey, secretKey) ->
+                    { model with ShowAccountSwitcher = false; NewAccountInput = ""; NewAccountError = None }
+                    |> addAccount (Account.create publicKey secretKey)
+                    |> showAccount publicKey
+                | Error reason ->
+                    { model with NewAccountInput = ""; NewAccountError = Some reason }, NoOp
+        // An address names a public key only: its account is read only
+        | AccountAddressResolved (address, Ok publicKey) when model.LookingUp = Some address ->
+            { model with ShowAccountSwitcher = false; NewAccountInput = ""; NewAccountError = None; LookingUp = None }
+            |> addAccount (Account.create publicKey None)
+            |> showAccount publicKey
+        | AccountAddressResolved (address, Error reason) when model.LookingUp = Some address ->
+            { model with LookingUp = None; NewAccountError = Some $"{reason.TrimEnd '.'}." }, NoOp
+        | AccountAddressResolved _ -> model, NoOp
         | VisitAccount key ->
             visitAccount key { model with ShowAccountSwitcher = false }
         | EndVisit ->
@@ -432,16 +454,16 @@ module Navigation =
             )
         ]
 
-    /// Adds an account from the key typed: an nsec, which can publish, or an npub or hex public
-    /// key, which can only read
-    let private newAccountForm (model: Model) dispatch =
+    /// Adds an account from what is typed: an nsec, which can publish, or an npub, hex public
+    /// key or NIP-05 address, which can only read. In the account switcher, and on Home's
+    /// welcome screen while there is no account (`placeholder`: what the box says while empty).
+    let addAccountForm (placeholder: string) (model: Model) dispatch =
         StackPanel.create [
             StackPanel.orientation Orientation.Vertical
             StackPanel.spacing 6.0
-            StackPanel.margin (Thickness(5.0, 8.0, 5.0, 5.0))
             StackPanel.children [
                 TextBox.create [
-                    TextBox.placeHolderText "nsec, npub or hex key"
+                    TextBox.placeHolderText placeholder
                     // An nsec is a secret: it is hidden as it is typed
                     TextBox.passwordChar (if model.NewAccountInput.TrimStart().StartsWith "nsec" then '•' else '\000')
                     TextBox.text model.NewAccountInput
@@ -454,8 +476,8 @@ module Navigation =
                 Button.create (Attrs.primaryButton @ [
                     Button.horizontalAlignment HorizontalAlignment.Stretch
                     Button.horizontalContentAlignment HorizontalAlignment.Center
-                    Button.content "Add account"
-                    Button.isEnabled (model.NewAccountInput.Trim().Length > 0)
+                    Button.content (if model.LookingUp.IsSome then "Looking up the address…" else "Add account")
+                    Button.isEnabled (model.NewAccountInput.Trim().Length > 0 && model.LookingUp.IsNone)
                     Button.onClick (fun _ -> dispatch AddAccount)
                 ])
                 match model.NewAccountError with
@@ -491,7 +513,10 @@ module Navigation =
                             let isCurrent = isCurrentAccount account.PublicKey model
                             let followed = not isCurrent && follows.Contains (AuthorId.toBytes account.PublicKey)
                             accountItem account isCurrent followed showsPictures dispatch
-                        newAccountForm model dispatch
+                        Border.create [
+                            Border.margin (Thickness(5.0, 8.0, 5.0, 5.0))
+                            Border.child (addAccountForm "nsec, npub, hex or NIP-05" model dispatch)
+                        ]
                     ]
                 ]
             )
