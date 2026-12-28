@@ -141,7 +141,7 @@ module Home =
         /// The account mutes an author or a thread (true) or no longer: its mute list changes
         | ChangeMute of MuteList.Item * mute: bool
         /// The account bookmarks a note (true) or no longer: its bookmarks change
-        | ChangeBookmark of EventId * bookmarked: bool
+        | ChangeBookmark of BookmarkList.Item * bookmarked: bool
         | RequestProfile of AuthorId
         | RequestEvents of EventId list
         // With the proof of work the compose box gave it, if it changed it
@@ -497,7 +497,7 @@ module Home =
                 | Author.MuteChanged (author, mute) -> withPages pages [ ChangeMute (MuteList.author author, mute) ] model
                 | Author.ShowFeedOf author -> withPages pages [ ViewFeedOf author ] model
                 | Author.MessageTo author -> withPages pages [ MessageTo author ] model
-                | Author.ShowNotesOf author -> withPages (NotesPage (NoteList.init (ByAuthor author)) :: pages) [] model
+                | Author.ShowNotes source -> withPages (NotesPage (NoteList.init source) :: pages) [] model
             | None ->
                 model, NoOp
 
@@ -701,14 +701,24 @@ module Home =
         | DismissUpload id ->
             { model with Uploads = model.Uploads |> List.filter (fun upload -> upload.Id <> id) }, NoOp
 
-    /// Above the compose box while it writes a reply: the note it answers
+    /// What the compose box writes in answer to an event: a reply to a note or a comment (NIP-10,
+    /// NIP-22), a comment on an article (NIP-22)
+    let private answerName (parent: FeedEvent option) =
+        parent |> Option.map (Feed.replyName >> _.ToLowerInvariant()) |> Option.defaultValue "note"
+
+    /// Above the compose box while it writes a reply: the note it answers, or the article's title
     let private replyBanner (parent: FeedEvent) dispatch =
         let name =
             parent.AuthorName
             |> Option.defaultValue ((NostrService.formatAuthorId parent.Author)[..15] + "...")
         let excerpt =
-            let oneLine = parent.Content.ReplaceLineEndings " "
+            let oneLine =
+                parent.Article
+                |> Option.bind _.Title
+                |> Option.defaultValue parent.Content
+                |> _.ReplaceLineEndings(" ")
             if oneLine.Length > 100 then oneLine.Substring(0, 97) + "..." else oneLine
+        let answering = if parent.Kind = Kind.Article then $"Commenting on {name}'s article" else $"Replying to {name}"
         DockPanel.create [
             DockPanel.dock Dock.Top
             DockPanel.margin (Spacing.bottom 8.0)
@@ -721,7 +731,7 @@ module Home =
                 ]
                 TextBlock.create (Attrs.caption @ Attrs.ellipsisText @ [
                     TextBlock.verticalAlignment VerticalAlignment.Center
-                    TextBlock.text $"↩ Replying to {name}: {excerpt}"
+                    TextBlock.text $"↩ {answering}: {excerpt}"
                 ])
             ]
         ]
@@ -952,7 +962,10 @@ module Home =
                     // The app writes no custom emoji yet
                     Emoji = Map.empty
                     Hashtags = []
-                    Root = None }
+                    Root = None
+                    Article = None
+                    ReplyToAddress = None
+                    RootAddress = None }
                 let row = Feed.feedRow store model.Feed draft
                 // The authors it mentions by name: the row has only those of the feed's cache,
                 // and a mention can be chosen among the store's
@@ -966,7 +979,7 @@ module Home =
                 // In place of the note's buttons
                 let bar =
                     TextBlock.create (Attrs.tinyText @ [
-                        TextBlock.text (if model.ReplyingTo.IsSome then "Preview of your reply" else "Preview of your note")
+                        TextBlock.text $"Preview of your {answerName model.ReplyingTo}"
                     ])
                 Some (Feed.noteCard (FeedMsg >> dispatch) { row with Profiles = profiles } 0 row.Author (Some bar) draft)
             | _ -> None
@@ -1117,7 +1130,7 @@ module Home =
         ]
 
     let private composeAreaView (store: DomainStore) (model: Model) (canPublish: bool) (defaultProofOfWork: int) (account: AuthorId option) (writeRelaysOf: AuthorId -> string list) dispatch =
-        let isReply = model.ReplyingTo.IsSome
+        let answer = answerName model.ReplyingTo
         let mentioned, picked = mentionChoices store model writeRelaysOf
         Border.create [
             Grid.row 0
@@ -1157,7 +1170,7 @@ module Home =
                                                     Button.onClick (fun _ -> dispatch CancelCompose)
                                                 ]
                                                 Button.create (Attrs.primaryButton @ [
-                                                    Button.content (if isReply then "Send reply" else "Send note")
+                                                    Button.content $"Send {answer}"
                                                     // A file still uploading would be missing from the note
                                                     yield! Common.blockedUntil (Common.needsSecretKey canPublish "publish notes")
                                                         (model.ComposeText.Trim().Length > 0 && not (isUploading model))
@@ -1205,7 +1218,7 @@ module Home =
                                                     TextBox.acceptsReturn true
                                                     TextBox.textWrapping TextWrapping.Wrap
                                                     TextBox.verticalContentAlignment VerticalAlignment.Top
-                                                    TextBox.placeHolderText (if isReply then "Write your reply..." else "Type your message here...")
+                                                    TextBox.placeHolderText (if model.ReplyingTo.IsSome then $"Write your {answer}..." else "Type your message here...")
                                                     TextBox.text model.ComposeText
                                                     TextBox.onTextChanged (UpdateComposeText >> dispatch)
                                                     // What the keys act on while the list is shown

@@ -87,19 +87,45 @@ module MuteList =
 /// order they saved them. Each is a tag, public or private (`PrivateItems`).
 module BookmarkList =
 
-    /// The tag that saves a note
-    let noteTag (note: EventId) = Tag ("e", [ EventId.toHex note ])
+    [<RequireQualifiedAccess>]
+    type Item =
+        /// "e": a note, by its hex id, lowercase
+        | Note of string
+        /// "a": an article (NIP-23), by its address (`Event.address`), its author's key lowercase:
+        /// every version of it
+        | Article of string
 
-    /// Whether a tag saves the note
-    let names (note: EventId) (tag: Tag) =
+    let private isHex (text: string) = text.Length = 64 && text |> Seq.forall Uri.IsHexDigit
+
+    /// The item a tag names, if it saves a note or an article
+    let itemOf (tag: Tag) =
         match tag with
-        | Tag ("e", id :: _) -> String.Equals(id, EventId.toHex note, StringComparison.OrdinalIgnoreCase)
-        | _ -> false
+        | Tag ("e", id :: _) when isHex id -> Some (Item.Note (id.ToLowerInvariant()))
+        | Tag ("a", address :: _) ->
+            match address.Split(':', 3) with
+            | [| kind; key; identifier |] when kind = string (int Kind.Article) && isHex key ->
+                Some (Item.Article $"{kind}:{key.ToLowerInvariant()}:{identifier}")
+            | _ -> None
+        | _ -> None
+
+    /// The tag of an item
+    let tagOf (item: Item) =
+        match item with
+        | Item.Note id -> Tag ("e", [ id ])
+        | Item.Article address -> Tag ("a", [ address ])
+
+    /// The items the tags save, in their order, each once
+    let itemsOf (tags: Tag list) = tags |> List.choose itemOf |> List.distinct
+
+    /// Whether a tag saves the item, whatever case it writes a key in
+    let names (item: Item) (tag: Tag) = itemOf tag = Some item
+
+    /// A note to save
+    let note (note: EventId) = Item.Note (EventId.toHex note)
+
+    /// An article to save, in all its versions
+    let article (author: AuthorId) (identifier: string) = Item.Article (Event.address Kind.Article author identifier)
 
     /// The notes the tags save, in their order, each once
     let notesOf (tags: Tag list) =
-        tags
-        |> List.choose (function
-            | Tag ("e", id :: _) -> EventId.parse id |> Result.toOption
-            | _ -> None)
-        |> List.distinctBy EventId.toHex
+        itemsOf tags |> List.choose (function Item.Note id -> EventId.parse id |> Result.toOption | Item.Article _ -> None)

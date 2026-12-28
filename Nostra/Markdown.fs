@@ -10,8 +10,10 @@ open System.Text.RegularExpressions
 /// - blocks: "#" headings, ">" quotes, ``` code blocks, "---" rules, and "-", "*", "+" and "1."
 ///   list items, nested by their indentation;
 /// - inline: **bold**, *italic* (also with "_"), `code`, [links](https://...),
-///   ![images](https://...), <https://...>, backslash escapes and HTML entities ("&amp;").
+///   ![images](https://...) (with a title or not, and inside a link), <https://...>, backslash
+///   escapes and HTML entities ("&amp;").
 /// The text between them is read by Content, for mentions, hashtags, links and quoted notes.
+/// HTML is not read: `withoutHtml` takes it out of a text that should have none (an article's).
 module Markdown =
 
     type Emphasis = { Bold: bool; Italic: bool }
@@ -37,16 +39,45 @@ module Markdown =
 
     // ---- Inline ----
 
+    // Where a link or an image goes: "(https://...)", the address in angle brackets or not, and
+    // maybe a title after it ("(https://... "A title")"), which is not shown
+    let private destination (name: string) =
+        $@"\([ \t]*(?:<(?<{name}>https?://[^>\s]+)>|(?<{name}>https?://[^)\s]+))"
+        + @"(?:[ \t]+(?:""[^""\n]*""|'[^'\n]*'|\([^)\n]*\)))?[ \t]*\)"
+
     // What emphasis can neither cut nor style the inside of. Code, links and escapes are read
-    // first, so the "_" in a link or the "*" in code is never emphasis.
+    // first, so the "_" in a link or the "*" in code is never emphasis. A picture that is a
+    // link ("[![alt](picture)](link)") is a picture.
     let private atomRegex =
         Regex(
             @"`(?<code>[^`\n]+)`"
-            + @"|!\[(?<alt>[^\]\n]*)\]\((?<image>https?://[^)\s]+)\)"
-            + @"|\[(?<label>[^\]\n]+)\]\((?<link>https?://[^)\s]+)\)"
+            + @"|\[!\[[^\]\n]*\]" + destination "linkedImage" + @"\]" + destination "imageLink"
+            + @"|!\[(?<alt>[^\]\n]*)\]" + destination "image"
+            + @"|\[(?<label>[^\]\n]+)\]" + destination "link"
             + @"|<(?<autolink>https?://[^>\s]+)>"
             + @"|\\(?<escaped>[!-/:-@\[-`{-~])",
             RegexOptions.Compiled)
+
+    // A link's whole text made bold or italic: "[*site*](https://...)"
+    let private emphasizedLabelRegex = Regex(@"^(\*{1,3}|_{1,3})(?![\s*_])(.+?)(?<![\s*_])\1$", RegexOptions.Compiled)
+
+    /// A link's text without the marks that make all of it bold or italic, and the emphasis
+    /// they give it besides `emphasis`, the text's around it
+    let private labelEmphasis (emphasis: Emphasis) (label: string) =
+        let m = emphasizedLabelRegex.Match label
+        if not m.Success then label, emphasis
+        else
+            let marks = m.Groups[1].Value.Length
+            m.Groups[2].Value, { Bold = emphasis.Bold || marks >= 2; Italic = emphasis.Italic || marks <> 2 }
+
+    // A space written as an entity ("&#x20;", "&nbsp;") stands in the text as another space
+    // until emphasis is read: written so, it is no space to emphasis, as CommonMark reads it, and
+    // "*More:&#x20;*" is italic. Content still ends a link at it.
+    let private entitySpace = ' '
+    let private entityNoBreakSpace = ' '
+
+    let private withSpaces (text: string) =
+        text.Replace(entitySpace, ' ').Replace(entityNoBreakSpace, ' ')
 
     // Emphasis is strict, so plain text keeps its asterisks and underscores: it opens before a
     // character that is not a space, closes after one, is never inside a word ("snake_case",
@@ -54,7 +85,8 @@ module Markdown =
     let private emphasisRegex =
         let around (mark: string) (name: string) =
             let c = Regex.Escape(string mark[0])
-            $@"(?<![\p{{L}}\p{{N}}{c}]){Regex.Escape mark}(?![\s{c}])(?<{name}>.+?)(?<![\s{c}]){Regex.Escape mark}(?![\p{{L}}\p{{N}}{c}])"
+            let space = $@"[\s{c}-[{entitySpace}{entityNoBreakSpace}]]"
+            $@"(?<![\p{{L}}\p{{N}}{c}]){Regex.Escape mark}(?!{space})(?<{name}>.+?)(?<!{space}){Regex.Escape mark}(?![\p{{L}}\p{{N}}{c}])"
         Regex(
             String.Join("|", [
                 around "***" "both"; around "**" "bold"; around "*" "italic"
@@ -67,9 +99,20 @@ module Markdown =
 
     let private withoutPlaceholders (text: string) = text.Replace(string placeholder, "")
 
-    // HTML entities ("&amp;", "&#x72;") are read before hashtags, or "&#x72;" has the hashtag "#x72"
+    let private entityRegex =
+        Regex(@"&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});", RegexOptions.Compiled)
+
+    // HTML entities ("&amp;", "&#x72;") are read before hashtags, or "&#x72;" has the hashtag
+    // "#x72". A space stays a stand-in until emphasis is read (`withSpaces`).
     let private decodeEntities (text: string) =
-        if text.Contains '&' then withoutPlaceholders (WebUtility.HtmlDecode text) else text
+        if text.Contains '&' then
+            entityRegex.Replace(text, fun m ->
+                match WebUtility.HtmlDecode m.Value with
+                | " " -> string entitySpace
+                | " " -> string entityNoBreakSpace
+                | decoded -> decoded)
+            |> withoutPlaceholders
+        else text
 
     /// The text with each atom replaced by the placeholder, and the atoms, in order
     let private mask (text: string) =
@@ -90,14 +133,16 @@ module Markdown =
             if m.Groups["code"].Success then
                 let code = m.Groups["code"].Value
                 addAtom (fun _ -> Code code)
-            elif m.Groups["image"].Success then
-                let url = m.Groups["image"].Value
+            elif m.Groups["image"].Success || m.Groups["linkedImage"].Success then
+                let url = if m.Groups["image"].Success then m.Groups["image"].Value else m.Groups["linkedImage"].Value
                 // A video in an image's syntax is still a video
                 let part = if Content.isVideoUrl url then Content.VideoPart url else Content.ImagePart url
                 addAtom (fun emphasis -> Part (part, emphasis))
             elif m.Groups["link"].Success then
-                let label, url = decodeEntities m.Groups["label"].Value, m.Groups["link"].Value
-                addAtom (fun emphasis -> Link (label, url, emphasis))
+                let label, url = withSpaces (decodeEntities m.Groups["label"].Value), m.Groups["link"].Value
+                addAtom (fun emphasis ->
+                    let label, emphasis = labelEmphasis emphasis label
+                    Link (label, url, emphasis))
             elif m.Groups["autolink"].Success then
                 for part in Content.parseContent m.Groups["autolink"].Value do
                     addAtom (fun emphasis -> Part (part, emphasis))
@@ -139,7 +184,7 @@ module Markdown =
                 for c in segment do
                     if c = placeholder then
                         if current.Length > 0 then
-                            Part (Content.TextPart (current.ToString()), emphasis)
+                            Part (Content.TextPart (withSpaces (current.ToString())), emphasis)
                             current.Clear() |> ignore
                         match next.Value with
                         | atom :: rest ->
@@ -149,7 +194,7 @@ module Markdown =
                     else
                         current.Append c |> ignore
                 if current.Length > 0 then
-                    Part (Content.TextPart (current.ToString()), emphasis) ]
+                    Part (Content.TextPart (withSpaces (current.ToString())), emphasis) ]
         // Text that the atoms and marks cut, and that reads the same, is joined again
         List.foldBack
             (fun piece joined ->
@@ -264,3 +309,83 @@ module Markdown =
                     | Code _ | Link _ -> ()
             | CodeBlock _
             | Rule -> () ]
+
+    // ---- HTML ----
+
+    // The tags that set their text apart as a block: they leave a line break
+    let private blockTags =
+        set [ "address"; "article"; "aside"; "blockquote"; "center"; "dd"; "details"; "div"; "dl"; "dt"
+              "figcaption"; "figure"; "footer"; "h1"; "h2"; "h3"; "h4"; "h5"; "h6"; "header"; "hr"
+              "li"; "main"; "nav"; "ol"; "p"; "pre"; "section"; "summary"; "table"; "tr"; "ul" ]
+
+    // Code is kept as it is. A comment, a script or a style goes whole. A tag goes and its text
+    // stays. "<https://...>" is a link, not a tag, and so is text in angle brackets that does not
+    // start with a tag's name. A quoted value holds no "<" or ">", so a stray quote does not take
+    // the text after it into the tag.
+    let private htmlRegex =
+        Regex(
+            @"(?<code>`[^`\n]+`)"
+            + @"|<!--.*?-->"
+            + @"|<(?<raw>script|style)\b[^>]*>.*?</\k<raw>\s*>"
+            + @"|<(?<closing>/)?(?<name>[A-Za-z][A-Za-z0-9-]*)(?<attributes>(?:\s(?:[^<>""']|""[^""<>]*""|'[^'<>]*')*)?)/?>",
+            RegexOptions.Singleline ||| RegexOptions.IgnoreCase ||| RegexOptions.Compiled)
+
+    let private attributeRegex =
+        Regex(@"(?<name>[A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:""(?<value>[^""]*)""|'(?<value>[^']*)'|(?<value>[^\s""'=<>`]+))", RegexOptions.Compiled)
+
+    /// A picture's tag ("<img src=...>") as Markdown's, when its address is a web address
+    let private pictureOf (attributes: string) =
+        let values =
+            attributeRegex.Matches attributes
+            |> Seq.map (fun m -> m.Groups["name"].Value.ToLowerInvariant(), WebUtility.HtmlDecode m.Groups["value"].Value)
+            |> Seq.distinctBy fst
+            |> Map.ofSeq
+        match Map.tryFind "src" values with
+        | Some src when Regex.IsMatch(src, @"^https?://[^\s()<>]+$") ->
+            let alt = values |> Map.tryFind "alt" |> Option.defaultValue ""
+            let alt = Regex.Replace(alt, @"[\[\]\n]", " ")
+            $"![{alt}]({src})"
+        | _ -> ""
+
+    let private withoutTags (text: string) =
+        htmlRegex.Replace(text, fun m ->
+            if m.Groups["code"].Success then m.Value
+            elif m.Groups["name"].Success then
+                let name = m.Groups["name"].Value.ToLowerInvariant()
+                if name = "br" || blockTags.Contains name then "\n"
+                elif name = "img" && not m.Groups["closing"].Success then pictureOf m.Groups["attributes"].Value
+                else ""
+            else "")
+
+    /// A text without its HTML, outside code: for what should have none, such as an article
+    /// (NIP-23). A tag is left out and its text kept, a line break or a block's tag ("<br>",
+    /// "<p>", "</div>"...) leaves a line break, a picture ("<img>") is written as Markdown's,
+    /// and comments, scripts and styles are left out whole. Entities stay, read as in any note.
+    let withoutHtml (content: string) =
+        if String.IsNullOrEmpty content || not (content.Contains '<') then content
+        else
+            let lines = content.Replace("\r\n", "\n").Split('\n')
+            let pieces = ResizeArray<string>()
+            let text = ResizeArray<string>()
+            let flush () =
+                if text.Count > 0 then
+                    pieces.Add(withoutTags (String.Join("\n", text)))
+                    text.Clear()
+            let mutable index = 0
+            while index < lines.Length do
+                let fence = fenceRegex.Match lines[index]
+                if fence.Success then
+                    // A code block, as `parse` reads it, runs to its closing fence or to the end
+                    flush ()
+                    pieces.Add lines[index]
+                    let closing = fence.Groups[1].Value
+                    index <- index + 1
+                    while index < lines.Length && not (lines[index].TrimStart().StartsWith closing) do
+                        pieces.Add lines[index]
+                        index <- index + 1
+                    if index < lines.Length then pieces.Add lines[index]
+                else
+                    text.Add lines[index]
+                index <- index + 1
+            flush ()
+            String.Join("\n", pieces)

@@ -48,6 +48,9 @@ module Styles =
         let codeBackground = SolidColorBrush(Color.FromArgb(90uy, 0uy, 0uy, 0uy)) :> IBrush
         let inlineCodeBackground = SolidColorBrush(Color.FromArgb(28uy, 255uy, 255uy, 255uy)) :> IBrush
         let quoteBar = SolidColorBrush(Color.FromRgb(90uy, 94uy, 102uy)) :> IBrush
+        // Headings, apart from the text, as njump.me draws them: its pink (#e32a6d), lighter on
+        // the app's grey to read as well as there (3.6 to 1 against the content background)
+        let heading = SolidColorBrush(Color.FromRgb(240uy, 88uy, 143uy)) :> IBrush
 
         // Gold: zaps in the notifications
         let proofOfWork = SolidColorBrush(Color.FromRgb(214uy, 168uy, 74uy)) :> IBrush

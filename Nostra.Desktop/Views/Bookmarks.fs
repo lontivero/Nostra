@@ -10,9 +10,9 @@ open Nostra
 open Nostra.Desktop.Store
 open Styles
 
-/// The account's bookmarks (NIP-51, kind 10003): the notes it saved, on a page of their own,
-/// newest first, drawn with the feed's cards. A note's menu bookmarks it, privately, or takes
-/// its bookmark away. App fetches the list with the account's profile, reads its private items
+/// The account's bookmarks (NIP-51, kind 10003): the notes and articles it saved, on a page of
+/// their own, newest first, drawn with the feed's cards. A note's or an article's menu bookmarks
+/// it, privately, or takes its bookmark away. An article is saved by its address: every version. App fetches the list with the account's profile, reads its private items
 /// with the account's key and publishes it again after each change (`PrivateList`).
 module Bookmarks =
 
@@ -26,8 +26,8 @@ module Bookmarks =
         /// The page was shown: its notes are wanted
         | Opened
         | Left
-        /// From a note's menu: bookmark it (true) or take its bookmark away
-        | Change of EventId * bookmarked: bool
+        /// From a note's or an article's menu: bookmark it (true) or take its bookmark away
+        | Change of BookmarkList.Item * bookmarked: bool
         /// Info: the list as the event it is, in Event Info
         | ShowInfo
         /// From the app: a version of the account's list, with its private items as App read them
@@ -41,9 +41,9 @@ module Bookmarks =
         | NoOp
         /// The list changed: App encrypts its private items and publishes it
         | ListChanged of PrivateList.Change
-        /// The notes the page lists are wanted, for the feed's cache: App takes those Ndk holds
-        /// and asks the relays for the others
-        | NotesWanted of EventId list
+        /// The notes and articles the page lists are wanted, for the feed's cache: App takes
+        /// those Ndk holds and asks the relays for the others
+        | NotesWanted of BookmarkList.Item list
         /// The event of the list is to be shown in Event Info: the newest Ndk holds
         | InspectList
 
@@ -55,20 +55,20 @@ module Bookmarks =
     /// The account for another: its list is dropped, and the page stays shown or not
     let forAnotherAccount (model: Model) = { init () with IsShown = model.IsShown }
 
-    /// The notes bookmarked, in the order they were: the newest last
-    let notes (model: Model) = BookmarkList.notesOf (PrivateList.tags model.List)
+    /// The notes and articles bookmarked, in the order they were: the newest last
+    let items (model: Model) = BookmarkList.itemsOf (PrivateList.tags model.List)
 
-    /// The notes bookmarked, by id bytes, which the notes' menus say
-    let bookmarked (model: Model) = notes model |> List.map EventId.toBytes |> Set.ofList
+    /// What is bookmarked, which the menus and bookmark buttons say
+    let bookmarked (model: Model) = items model |> Set.ofList
 
     /// Why the list cannot change now, if it cannot: the notes' menus say it
     let whyNotEditable (canPublish: bool) (model: Model) =
         PrivateList.whyNotEditable canPublish "bookmarks" model.List
 
     let private wanted (model: Model) =
-        match notes model with
+        match items model with
         | [] -> NoOp
-        | notes when model.IsShown -> NotesWanted notes
+        | items when model.IsShown -> NotesWanted items
         | _ -> NoOp
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
@@ -79,10 +79,10 @@ module Bookmarks =
 
         | Left -> { model with IsShown = false }, NoOp
 
-        | Change (note, bookmarked) ->
-            let names = BookmarkList.names note
+        | Change (item, bookmarked) ->
+            let names = BookmarkList.names item
             let list, change =
-                if bookmarked then PrivateList.add (BookmarkList.noteTag note) names model.List
+                if bookmarked then PrivateList.add (BookmarkList.tagOf item) names model.List
                 else PrivateList.remove names model.List
             match change with
             | Some change -> { model with List = list }, ListChanged change
@@ -133,31 +133,41 @@ module Bookmarks =
                 | Footer text -> notice text)
         ]
 
-    // The notes loaded, newest bookmark first: a list adds them at its end. Those not loaded are
-    // counted under them. A bookmarked note shows, though the mute list would hide it.
+    // The notes and articles loaded, newest bookmark first: a list adds them at its end. An
+    // article is shown in the newest version the feed's cache holds. Those not loaded are counted
+    // under them. A bookmarked note shows, though the mute list would hide it.
     let private rows (store: DomainStore) (feed: Feed.Model) (model: Model) =
-        let notes = notes model |> List.rev
-        let loaded = notes |> List.choose (fun note -> feed.EventCache |> Map.tryFind (EventId.toBytes note))
-        let missing = notes.Length - loaded.Length
+        let items = items model |> List.rev
         let articles =
-            PrivateList.tags model.List
-            |> List.filter (function Tag ("a", _) -> true | _ -> false)
-            |> List.length
-        [ for note in loaded -> NoteRow (Feed.feedRow store feed note)
-          match missing, articles with
+            if items |> List.exists (function BookmarkList.Item.Article _ -> true | BookmarkList.Item.Note _ -> false) then
+                feed.EventCache
+                |> Map.values
+                |> Seq.choose (fun event -> FeedEvent.address event |> Option.map (fun address -> address, event))
+                |> Seq.groupBy fst
+                |> Seq.map (fun (address, versions) -> address, versions |> Seq.map snd |> Seq.maxBy _.CreatedAt)
+                |> Map.ofSeq
+            else Map.empty
+        let loaded (item: BookmarkList.Item) =
+            match item with
+            | BookmarkList.Item.Note id ->
+                EventId.parse id |> Result.toOption |> Option.bind (fun id -> feed.EventCache |> Map.tryFind (EventId.toBytes id))
+            | BookmarkList.Item.Article address -> articles |> Map.tryFind address
+        let missing = items |> List.filter (loaded >> Option.isNone)
+        let missingNotes = missing |> List.filter (function BookmarkList.Item.Note _ -> true | BookmarkList.Item.Article _ -> false) |> List.length
+        let missingArticles = missing.Length - missingNotes
+        [ for item in items do
+              match loaded item with
+              | Some note -> yield NoteRow (Feed.feedRow store feed note)
+              | None -> ()
+          match missingNotes, missingArticles with
           | 0, 0 -> ()
-          | missing, articles ->
-              let notes =
-                  match missing with
+          | notes, articles ->
+              let count (n: int) (what: string) =
+                  match n with
                   | 0 -> ""
-                  | 1 -> "1 bookmarked note has not arrived: the relays asked may not have it. "
-                  | n -> $"{n} bookmarked notes have not arrived: the relays asked may not have them. "
-              let articles =
-                  match articles with
-                  | 0 -> ""
-                  | 1 -> "1 bookmarked article (another kind of event) is kept, not shown."
-                  | n -> $"{n} bookmarked articles (another kind of event) are kept, not shown."
-              yield Footer (notes + articles) ]
+                  | 1 -> $"1 bookmarked {what} has not arrived: the relays asked may not have it. "
+                  | n -> $"{n} bookmarked {what}s have not arrived: the relays asked may not have them. "
+              yield Footer ((count notes "note" + count articles "article").TrimEnd()) ]
 
     // A line of text, hidden when there is none
     let private line (color: IBrush) (text: string option) : IView =
@@ -174,7 +184,7 @@ module Bookmarks =
     /// here. The note cards send the feed's messages to `feedDispatch`.
     let view (store: DomainStore) (feed: Feed.Model) (account: AuthorId option) (canPublish: bool) (model: Model) (onBack: unit -> unit) feedDispatch dispatch : IView =
         let list = model.List
-        let count = (notes model).Length
+        let count = (items model).Length
         DockPanel.create [
             DockPanel.margin Spacing.medium
             DockPanel.children [
@@ -197,7 +207,7 @@ module Bookmarks =
                                 ])
                                 TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [
                                     TextBlock.text
-                                        "The notes you saved (NIP-51), newest first, published on your relays. A note's menu bookmarks it, privately: only you can read which notes you saved."
+                                        "The notes and articles you saved (NIP-51), newest first, published on your relays. Their menus and bookmark buttons bookmark them, privately: only you can read what you saved."
                                 ])
                             ]
                         ]
@@ -208,7 +218,7 @@ module Bookmarks =
                     | Some _, Some reason when not canPublish || list.Status = AccountList.Searched -> Some reason
                     | _ -> None)
                 line Colors.muted (
-                    let publicly = BookmarkList.notesOf list.Public |> List.length
+                    let publicly = BookmarkList.itemsOf list.Public |> List.length
                     let held =
                         match publicly with
                         | 0 -> ""
@@ -219,14 +229,14 @@ module Bookmarks =
                     | None, _, _ -> None
                     | Some _, AccountList.Searching, None -> Some "Looking for your bookmarks on your relays…"
                     | Some _, AccountList.Searching, Some _ -> Some "Looking for a newer version of your bookmarks on your relays: they can change once they answer."
-                    | Some _, AccountList.Searched, None -> Some "Your relays have no bookmarks of yours. A note's menu bookmarks it."
-                    | Some _, AccountList.Searched, Some published when count = 0 -> Some $"Your bookmarks, published {Common.fullDate published}, hold no note."
+                    | Some _, AccountList.Searched, None -> Some "Your relays have no bookmarks of yours. A note's or an article's menu bookmarks it."
+                    | Some _, AccountList.Searched, Some published when count = 0 -> Some $"Your bookmarks, published {Common.fullDate published}, hold nothing."
                     | Some _, AccountList.Searched, Some published -> Some $"Published {Common.fullDate published}.{held}")
                 line Colors.muted list.Delivery
 
                 match account with
                 | None ->
-                    notice "Add an account to see the notes it saved."
+                    notice "Add an account to see the notes and articles it saved."
                 | Some account ->
                     ScrollViewer.create [
                         ScrollViewer.verticalScrollBarVisibility Primitives.ScrollBarVisibility.Auto

@@ -277,13 +277,19 @@ module Notifications =
             | Some _ when card.AboutIsYours -> yours
             | Some _ -> inThread
             | None -> unknown
+        // What it is about: a note, or an article or a comment (NIP-23, NIP-22)
+        let what =
+            match card.About with
+            | Some about when about.Kind = Kind.Article -> "article"
+            | Some about when about.Kind = Kind.Comment -> "comment"
+            | _ -> "note"
         match card.Notification.Action with
-        | Replied _ -> about "Replied to your note" "Replied in a thread you are in" "Replied to you"
-        | Commented _ -> about "Commented on your note" "Commented in a thread you are in" "Commented"
+        | Replied _ -> about $"Replied to your {what}" "Replied in a thread you are in" "Replied to you"
+        | Commented _ -> about $"Commented on your {what}" "Commented in a thread you are in" "Commented"
         | Quoted _ -> "Quoted your note"
         | Mentioned _ -> "Mentioned you"
-        | Reacted _ -> "reacted to your note"
-        | Zapped _ when card.Notification.About.IsSome -> "zapped your note"
+        | Reacted _ -> $"reacted to your {what}"
+        | Zapped _ when card.Notification.About.IsSome -> $"zapped your {what}"
         | Zapped _ -> "zapped you"
         | DirectMessage -> "sent you a direct message"
 

@@ -24,10 +24,14 @@ A desktop client for nostr, written in F# with [Avalonia](https://avaloniaui.net
   pictures, videos, link previews (posts on X too), custom emoji (NIP-30) and the notes they
   quote, two levels deep. Notes that arrive while you scroll wait at the top.
 * **Threads**: the replies as a tree, and tabs for the note's zaps, reposts, reactions and the
-  relays it came from. Comments (NIP-22) show as replies.
+  relays it came from. Comments (NIP-22) show as replies, and can be replied to and reacted to.
+* **Articles** (NIP-23), an author's or found with Search: their title, summary and picture,
+  then their Markdown with its pictures, without the HTML some put in it. Comment on them and
+  react to them; comments and reactions stay with an article when its author edits it.
 * **Author pages**: banner, bio, NIP-05 address, whether they follow you, the accounts you both
   follow, their npub and nprofile with QR codes, their relays and the lists they published. From
-  there: their notes, Follow, Mute, Message, and Feed, which shows their home feed as they see it.
+  there: their notes, their articles, Follow, Mute, Message, and Feed, which shows their home
+  feed as they see it.
 * **Notifications**: replies, mentions, quotes, reactions and zaps, with an unread count.
 * **Search** for words on your search relays (NIP-50), or paste an npub, nprofile, note, nevent,
   naddr or NIP-05 address to open it. Notes and profiles that repeat a text show once.
@@ -60,8 +64,8 @@ A desktop client for nostr, written in F# with [Avalonia](https://avaloniaui.net
 * **Private messages** (NIP-17, sealed with NIP-59 and NIP-44), one to one or in groups, sent only
   to each member's message relays. Messages from strangers wait under Requests. The app logs in
   on relays that ask for it (NIP-42).
-* **Bookmarks** and a **mute list** (NIP-51) whose items are encrypted for you alone. Mute an
-  author, a hashtag, a word or a thread.
+* **Bookmarks** and a **mute list** (NIP-51) whose items are encrypted for you alone. Bookmark
+  notes and articles; mute an author, a hashtag, a word or a thread.
 
 ![The compose box with its preview](docs/screenshots/compose.png)
 

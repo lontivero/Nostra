@@ -86,6 +86,8 @@ module Author =
         | WriteMessage
         /// The notes they posted are wanted
         | ViewNotes
+        /// The articles they published are wanted (NIP-23)
+        | ViewArticles
 
     // Home tells App which author is shown: the page does not
     type ExternalMsg =
@@ -99,8 +101,8 @@ module Author =
         | ShowFeedOf of AuthorId
         /// Open the account's private messages with them
         | MessageTo of AuthorId
-        /// Show the notes they posted
-        | ShowNotesOf of AuthorId
+        /// Show a list of their notes: those they posted (`ByAuthor`), or their articles (`ArticlesBy`)
+        | ShowNotes of NoteSource
 
     /// The account's profile being edited, on its own page: the page draws its picture, banner,
     /// name and NIP-05 as they will be, and the form in place of the about
@@ -147,7 +149,8 @@ module Author =
         | ChangeFollow follow -> model, FollowChanged (model.Author, follow)
         | ChangeMute mute -> model, MuteChanged (model.Author, mute)
         | ViewFeed -> model, ShowFeedOf model.Author
-        | ViewNotes -> model, ShowNotesOf model.Author
+        | ViewNotes -> model, ShowNotes (ByAuthor model.Author)
+        | ViewArticles -> model, ShowNotes (ArticlesBy model.Author)
         | WriteMessage -> model, MessageTo model.Author
 
     // ---- View ----
@@ -283,6 +286,14 @@ module Author =
                             Button.isVisible (not isEditing)
                             ToolTip.tip "The notes they posted, newest first."
                             Button.onClick (fun _ -> dispatch ViewNotes)
+                        ])
+                        // Their long-form posts (NIP-23)
+                        Button.create (Attrs.secondaryButton @ [
+                            Button.padding (Thickness(14.0, 6.0))
+                            Button.content "Articles"
+                            Button.isVisible (not isEditing)
+                            ToolTip.tip "The articles they published (long-form posts, NIP-23), newest first."
+                            Button.onClick (fun _ -> dispatch ViewArticles)
                         ])
                         yield! own |> Option.map _.Buttons |> Option.defaultValue []
                         if not isYou then

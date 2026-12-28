@@ -772,9 +772,10 @@ module App =
             let delivery = { What = what; Relays = Set.ofList sentTo; Accepted = Set.empty; Refused = Set.empty; LastRefusal = None }
             Cmd.batch [
                 Cmd.ofMsg (EventSent (event.Id, delivery))
-                // Notes are shown at once (replies only go to the feed's cache); reposts are not.
-                // A note whose proof of work took a while may be of an account no longer shown.
-                if event.Kind = Kind.Text && currentAccount model |> Option.exists (AuthorId.equals event.PubKey) then
+                // Notes are shown at once (replies and comments only go to the feed's cache);
+                // reposts are not. A note whose proof of work took a while may be of an account no
+                // longer shown.
+                if (event.Kind = Kind.Text || event.Kind = Kind.Comment) && currentAccount model |> Option.exists (AuthorId.equals event.PubKey) then
                     Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.EventReceived (toFeedEvent [] event))))
                 // A reaction and a deletion count at once too: Ndk does not pass on what is
                 // published from here
@@ -1117,11 +1118,14 @@ module App =
             let bits = proofOfWork |> Option.defaultValue (accountProofOfWork model)
             match NdkClient.tryEvent parent.Id model.Ndk with
             | Some parentEvent ->
-                // The reply also goes where the parent was seen, so it is found next to it
+                // The reply also goes where the parent was seen, so it is found next to it. To
+                // anything but a text note it is a comment (NIP-22).
                 let relayHint = parent.Relays |> List.tryHead |> Option.defaultValue ""
-                publish model "Reply" (Reply (parentEvent, relayHint, content, media)) bits parent.Relays restoreDraft
+                let what = if parentEvent.Kind = Kind.Text then "Reply" else "Comment"
+                publish model what (Reply (parentEvent, relayHint, content, media)) bits parent.Relays restoreDraft
             | None ->
-                Cmd.batch [ restoreDraft; Cmd.ofMsg (SetStatusMessage "Cannot reply: the note is not available anymore") ]
+                let what = (Feed.replyName parent).ToLowerInvariant()
+                Cmd.batch [ restoreDraft; Cmd.ofMsg (SetStatusMessage $"Cannot {what}: the note is not available anymore") ]
         | Home.UploadMedia (id, media) ->
             uploadToMediaServers model media (fun result -> HomeMsg (Home.MediaUploaded (id, result)))
         | Home.React (note, content, emojiPicture, replacing) ->
@@ -1302,7 +1306,7 @@ module App =
     let private storedNotesOf (source: NoteSource) (until: DateTime option) (model: Model) =
         let belongs (event: Event) =
             match source with
-            | ByAuthor author -> AuthorId.equals event.PubKey author
+            | ByAuthor author | ArticlesBy author -> AuthorId.equals event.PubKey author
             | WithHashtag hashtag -> hasHashtag hashtag event
             // Ndk records every relay that sent an event, even when it passed the event on once only
             | OnRelay relay ->
@@ -1318,7 +1322,7 @@ module App =
         // before its web of trust
         |> fun notes ->
             match source with
-            | ByAuthor _ | OnRelay _ -> notes
+            | ByAuthor _ | ArticlesBy _ | OnRelay _ -> notes
             | WithHashtag _ -> NdkClient.accepted notes model.Ndk
         |> List.truncate NoteList.pageSize
         |> List.map (fun event -> toFeedEvent (NdkClient.seenOn event.Id model.Ndk) event)
@@ -1786,13 +1790,45 @@ module App =
                 let notes = held |> List.map (fun event -> toFeedEvent (NdkClient.seenOn event.Id model.Ndk) event)
                 Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ThreadNotesReceived notes)))
 
+    /// Articles wanted for the feed's cache, by their addresses (NIP-23), as `cacheNotes` wants
+    /// notes: the newest version of each that Ndk holds goes there at once, and the relays are
+    /// asked for the others, those their authors write to too. Those the cache has a version of
+    /// are not wanted again.
+    let private cacheArticles (addresses: string list) (model: Model) =
+        let cached = model.Home.Feed.EventCache |> Map.values |> Seq.choose FeedEvent.address |> Set.ofSeq
+        let wanted = addresses |> List.distinct |> List.filter (cached.Contains >> not) |> Set.ofList
+        if wanted.IsEmpty then Cmd.none
+        else
+            let held =
+                NdkClient.events model.Ndk
+                |> List.filter (fun event -> event.Kind = Kind.Article && Event.addressOf event |> Option.exists wanted.Contains)
+                |> List.groupBy Event.addressOf
+                |> List.map (snd >> List.maxBy _.CreatedAt)
+            let heldAddresses = held |> List.choose Event.addressOf |> Set.ofList
+            let missing =
+                wanted
+                |> Set.toList
+                |> List.filter (heldAddresses.Contains >> not)
+                |> List.choose Event.parseAddress
+                |> List.map (fun (_, author, identifier) -> author, identifier)
+            if not missing.IsEmpty then
+                let relays = missing |> List.collect (fun (author, _) -> writeRelaysOf (Some author) model) |> List.distinct
+                fetchBookmarkedArticles model.Ndk (currentAccount model) relays missing
+            if held.IsEmpty then Cmd.none
+            else
+                let articles = held |> List.map (fun event -> toFeedEvent (NdkClient.seenOn event.Id model.Ndk) event)
+                Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ThreadNotesReceived articles)))
+
     /// What the Bookmarks page asks for
     let private handleBookmarksExternal (model: Model) (extMsg: Bookmarks.ExternalMsg) =
         match extMsg with
         | Bookmarks.NoOp -> Cmd.none
         | Bookmarks.ListChanged change ->
             publishPrivateList model Kind.Bookmarks bookmarksWhat (Bookmarks.DeliveryChanged >> BookmarksMsg) change
-        | Bookmarks.NotesWanted eventIds -> cacheNotes fetchBookmarkedNotes eventIds model
+        | Bookmarks.NotesWanted items ->
+            let notes = items |> List.choose (function BookmarkList.Item.Note id -> EventId.parse id |> Result.toOption | BookmarkList.Item.Article _ -> None)
+            let articles = items |> List.choose (function BookmarkList.Item.Article address -> Some address | BookmarkList.Item.Note _ -> None)
+            Cmd.batch [ cacheNotes fetchBookmarkedNotes notes model; cacheArticles articles model ]
         | Bookmarks.InspectList -> inspectAccountList model Kind.Bookmarks
 
     let private updateModel (msg: Msg) (model: Model) : Model * Cmd<Msg> =
@@ -2308,16 +2344,26 @@ module App =
             let root = NdkClient.tryEvent note.Id model.Ndk |> Option.bind (fun event -> extractRoot event.Tags)
             let threadIds = [ Some note.Id; root ] |> List.choose id |> List.map EventId.toBytes |> Set.ofList
             let isParent (eventId: EventId) = note.ReplyTo |> Option.exists (fun parent -> EventId.toBytes parent = EventId.toBytes eventId)
+            // An article is named by its address too, in all its versions (NIP-22, NIP-25): by
+            // what answers or reacts to it ("a"), and by every comment under it ("A")
+            let address = FeedEvent.address note
+            let rootAddress = FeedEvent.threadAddress note
+            let namesAddress (event: Event) =
+                event.Tags |> List.exists (function
+                    | Tag ("a", value :: _) -> Some value = address
+                    | Tag ("A", value :: _) -> Some value = rootAddress
+                    | _ -> false)
             // Ndk does not pass on the events it stored when relays send them again, so what it
             // holds of the thread is read from it: what names the note or the thread's root, and
-            // the note the shown one replies to. A comment (NIP-22) names the root in its "E" tag.
-            // What names them may have been stored before the spam filter, or before its web of
-            // trust, so it goes through the filter again.
+            // the note the shown one replies to. A comment (NIP-22) names the root in its "E" tag,
+            // or its "A" tag. What names them may have been stored before the spam filter, or
+            // before its web of trust, so it goes through the filter again.
             let parent, others = NdkClient.events model.Ndk |> List.partition (fun event -> isParent event.Id)
             let named =
                 others
                 |> List.filter (fun event ->
-                    threadReferences event.Tags |> List.exists (fun eventId -> threadIds.Contains (EventId.toBytes eventId)))
+                    namesAddress event
+                    || threadReferences event.Tags |> List.exists (fun eventId -> threadIds.Contains (EventId.toBytes eventId)))
             let stored =
                 parent @ NdkClient.accepted named model.Ndk
                 |> List.map (fun event ->
@@ -2332,7 +2378,8 @@ module App =
                 |> Option.filter (fun parent ->
                     not (model.Home.Feed.EventCache.ContainsKey (EventId.toBytes parent))
                     && not (storedNotes |> List.exists (fun stored -> isParent stored.Id)))
-            let subscription = subscribeThread model.Ndk (currentAccount model) (hintsFor (EventId.toHex note.Id) model) note.Id root parentToFetch
+            let subscription =
+                subscribeThread model.Ndk (currentAccount model) (hintsFor (EventId.toHex note.Id) model) note.Id root parentToFetch address rootAddress
             { model with ThreadSubscription = Some subscription },
             Cmd.batch [
                 if not storedNotes.IsEmpty then
@@ -2455,11 +2502,11 @@ module App =
 
         | NotesWanted (source, until) ->
             model.NotesLoad |> Option.iter (fun load -> NdkClient.unsubscribe load.Subscription model.Ndk)
-            // An author's notes are on the relays they write to, and on those a pasted code
-            // named. A hashtag's are wherever people wrote them: the relays the app reads.
+            // An author's notes and articles are on the relays they write to, and on those a
+            // pasted code named. A hashtag's are wherever people wrote them: the relays the app reads.
             let relays =
                 match source with
-                | ByAuthor author -> hintsFor (AuthorId.toHex author) model @ writeRelaysOf (Some author) model |> List.distinct
+                | ByAuthor author | ArticlesBy author -> hintsFor (AuthorId.toHex author) model @ writeRelaysOf (Some author) model |> List.distinct
                 | WithHashtag _ -> []
                 // Asked of that relay alone
                 | OnRelay relay -> [ relay ]
@@ -2682,10 +2729,10 @@ module App =
 
     // What each version of the lists hides and holds, computed once: `update` runs for every message
     let private mutesOfList = System.Runtime.CompilerServices.ConditionalWeakTable<PrivateList.Model, Mutes>()
-    let private bookmarkedOfList = System.Runtime.CompilerServices.ConditionalWeakTable<PrivateList.Model, Set<byte[]>>()
+    let private bookmarkedOfList = System.Runtime.CompilerServices.ConditionalWeakTable<PrivateList.Model, Set<BookmarkList.Item>>()
 
     /// Wraps `updateModel`: the feed hides what the account's mute list hides (NIP-51), and its
-    /// notes' menus say which notes it bookmarked, and why its lists cannot change, if they cannot.
+    /// notes' menus say which notes and articles it bookmarked, and why its lists cannot change, if they cannot.
     /// The profiles of the muted authors are asked for once for each version of the list:
     /// Settings > Muted draws their pictures and names.
     let private withLists (model: Model, cmd: Cmd<Msg>) =

@@ -21,7 +21,7 @@ module EventInfo =
 
     // The events a note card draws: Event Info shows the others' contents in words
     let private drawnAsNote (kind: Kind) =
-        kind = Kind.Text || kind = Kind.Repost || kind = Kind.Comment || kind = Kind.Highlight
+        kind = Kind.Text || kind = Kind.Repost || kind = Kind.Comment || kind = Kind.Highlight || kind = Kind.Article
 
     // A FeedEvent keeps its event as JSON only. Read once for each, as the view is drawn again and again.
     let private signedEvents = System.Runtime.CompilerServices.ConditionalWeakTable<string, Event option>()
@@ -166,6 +166,13 @@ module EventInfo =
             let createdAt = event.CreatedAt.ToString("yyyy-MM-dd HH:mm:ss 'UTC'")
             // With a few of the relays only, so it stays short enough to share and its QR code readable
             let nevent = Shareable.encodeNevent (event.Id, List.truncate 3 event.Relays, Some event.Author, Some event.Kind)
+            // A replaceable or addressable event (NIP-01) is also named by its address: its kind, its
+            // author and its "d" tag (empty for a replaceable one), whatever version is the newest
+            let naddr =
+                signedEvent event
+                |> Option.bind Event.addressOf
+                |> Option.bind Event.parseAddress
+                |> Option.map (fun (kind, author, identifier) -> Shareable.encodeNaddr (kind, author, identifier, List.truncate 3 event.Relays))
             let row = lazy (Feed.feedRow store model event)
 
             let header =
@@ -208,9 +215,18 @@ module EventInfo =
                     match event.ProofOfWork with
                     | Some _ -> " Its proof of work (NIP-13) is how many zero bits its id starts with."
                     | None -> ""
+                let pointers =
+                    match naddr with
+                    | Some _ ->
+                        $"Its id; its address (naddr), its kind, author and \"d\" tag, which name whichever version is the newest, as each replaces the one before; and a pointer to this version (nevent) that also names {names}."
+                    | None -> $"Its id, and a pointer to it (nevent) that also names {names}."
                 Common.infoCard (if isNote then "Note" else "Event") []
-                    $"Its id, and a pointer to it (nevent) that also names {names}.{workText}{clientText}"
-                    [ Common.withQrCode nevent [
+                    $"{pointers}{workText}{clientText}"
+                    // The QR code is of what other apps open it by: its address when it has one
+                    [ Common.withQrCode (naddr |> Option.defaultValue nevent) [
+                          match naddr with
+                          | Some naddr -> field "naddr (bech32)" naddr
+                          | None -> ()
                           field "nevent (bech32)" nevent
                           if isNote then field "note (bech32)" (Shareable.encodeNote event.Id)
                           field "Hex" (EventId.toHex event.Id)

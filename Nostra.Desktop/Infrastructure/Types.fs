@@ -111,7 +111,28 @@ type FeedEvent = {
     /// The note that starts its thread, for a reply or a comment (NIP-10, NIP-22): a mute list can
     /// hide the thread
     Root: EventId option
+    /// What an article's tags say of it (NIP-23): its title, summary and picture, which its card
+    /// shows above its text. None for the other kinds.
+    Article: Article option
+    /// For a comment (NIP-22) on an event with an address (an article), that address (its "a"
+    /// tag): it counts for every version of it, not only the one its "e" tag names
+    ReplyToAddress: string option
+    /// For a comment in the thread of an event with an address, that address (its "A" tag): the
+    /// thread asks for every comment in it
+    RootAddress: string option
 }
+
+module FeedEvent =
+
+    /// The address of an article (NIP-01), which names it in all its versions. None for the
+    /// other kinds.
+    let address (note: FeedEvent) =
+        note.Article |> Option.map (fun article -> Event.address Kind.Article note.Author article.Identifier)
+
+    /// The address of the event a thread starts with, when it has one: an article's own, or the
+    /// root of a comment under one
+    let threadAddress (note: FeedEvent) =
+        note.RootAddress |> Option.orElse (address note)
 
 /// An application that shows what a NIP-19 code names, by its address: the code goes after its
 /// URI, so ("njump.me", "https://njump.me/") opens https://njump.me/nevent1... in the browser.
@@ -144,10 +165,12 @@ module ExternalApp =
                 Ok { Name = name; Uri = if isSiteAlone then uri + "/" else uri }
             | _ -> Error "Its URI must be a web address (https://...), which the event's code goes after."
 
-/// Which notes a list of notes shows: those an author posted, those tagged with a hashtag, or
-/// those a relay has
+/// Which notes a list of notes shows: those an author posted, their articles, those tagged with
+/// a hashtag, or those a relay has
 type NoteSource =
     | ByAuthor of AuthorId
+    /// The articles an author published (NIP-23, kind 30023), each in its newest version
+    | ArticlesBy of AuthorId
     /// Notes with the hashtag in a "t" tag, as relays find them. Hashtags are told apart
     /// regardless of case.
     | WithHashtag of string
@@ -158,6 +181,7 @@ module NoteSource =
     let same (a: NoteSource) (b: NoteSource) =
         match a, b with
         | ByAuthor x, ByAuthor y -> AuthorId.equals x y
+        | ArticlesBy x, ArticlesBy y -> AuthorId.equals x y
         | WithHashtag x, WithHashtag y -> String.Equals(x, y, StringComparison.OrdinalIgnoreCase)
         | OnRelay x, OnRelay y -> RelayInformation.normalizeUrl x = RelayInformation.normalizeUrl y
         | _ -> false
@@ -172,6 +196,8 @@ type Reaction = {
     /// The picture of the custom emoji its content is (`CustomEmoji.ofReaction`)
     EmojiPicture: string option
     CreatedAt: DateTime
+    /// The address of the event, when it has one (its "a" tag): it counts for every version
+    Address: string option
 }
 
 /// A zap (NIP-57) of a note, read from its receipt
@@ -205,28 +231,61 @@ type NoteInteractions = {
 module NoteInteractions =
     let empty = { Replies = Set.empty; Reposts = Map.empty; Reactions = Map.empty; Zaps = Map.empty }
 
-    let private change (note: EventId) (change: NoteInteractions -> NoteInteractions) (interactions: Map<byte[], NoteInteractions>) =
-        let key = EventId.toBytes note
+    // What was done with an event with an address (an article) in any of its versions is kept
+    // under the address too. Its bytes are never 32 long, as an id's are.
+    let private addressKey (address: string) = Text.Encoding.UTF8.GetBytes address
+
+    let private changeAt (key: byte[]) (change: NoteInteractions -> NoteInteractions) (interactions: Map<byte[], NoteInteractions>) =
         let current = interactions |> Map.tryFind key |> Option.defaultValue empty
         interactions |> Map.add key (change current)
 
-    let addReply (parent: EventId) (reply: EventId) =
-        change parent (fun note -> { note with Replies = note.Replies |> Set.add (EventId.toBytes reply) })
+    let private change (note: EventId) = changeAt (EventId.toBytes note)
+
+    /// A reply to a note, or a comment on an event, by the id it names, and by the address it
+    /// names when it has one (`FeedEvent.ReplyToAddress`)
+    let addReply (reply: FeedEvent) (interactions: Map<byte[], NoteInteractions>) =
+        let add = fun note -> { note with Replies = note.Replies |> Set.add (EventId.toBytes reply.Id) }
+        let interactions =
+            match reply.ReplyTo with
+            | Some parent -> change parent add interactions
+            | None -> interactions
+        match reply.ReplyToAddress with
+        | Some address -> changeAt (addressKey address) add interactions
+        | None -> interactions
 
     let addRepost (repost: NoteRepost) =
         change repost.Note (fun note -> { note with Reposts = note.Reposts |> Map.add (EventId.toBytes repost.Id) repost })
 
+    // Under the event's id, and its address when the reaction names one
+    let private changeReaction (reaction: Reaction) (change: NoteInteractions -> NoteInteractions) (interactions: Map<byte[], NoteInteractions>) =
+        let interactions = changeAt (EventId.toBytes reaction.Note) change interactions
+        match reaction.Address with
+        | Some address -> changeAt (addressKey address) change interactions
+        | None -> interactions
+
     let addReaction (reaction: Reaction) =
-        change reaction.Note (fun note -> { note with Reactions = note.Reactions |> Map.add (EventId.toBytes reaction.Id) reaction })
+        changeReaction reaction (fun note -> { note with Reactions = note.Reactions |> Map.add (EventId.toBytes reaction.Id) reaction })
 
     let removeReaction (reaction: Reaction) =
-        change reaction.Note (fun note -> { note with Reactions = note.Reactions |> Map.remove (EventId.toBytes reaction.Id) })
+        changeReaction reaction (fun note -> { note with Reactions = note.Reactions |> Map.remove (EventId.toBytes reaction.Id) })
 
     let addZap (zap: Zap) =
         change zap.Note (fun note -> { note with Zaps = note.Zaps |> Map.add (EventId.toBytes zap.Id) zap })
 
     let ofNote (note: EventId) (interactions: Map<byte[], NoteInteractions>) =
         interactions |> Map.tryFind (EventId.toBytes note) |> Option.defaultValue empty
+
+    /// What was done with an event: with an article, in any of its versions
+    let ofEvent (event: FeedEvent) (interactions: Map<byte[], NoteInteractions>) =
+        let byId = ofNote event.Id interactions
+        match FeedEvent.address event |> Option.bind (fun address -> interactions |> Map.tryFind (addressKey address)) with
+        | Some byAddress ->
+            let merge (a: Map<byte[], 'T>) (b: Map<byte[], 'T>) = Map.fold (fun merged key value -> Map.add key value merged) a b
+            { Replies = Set.union byId.Replies byAddress.Replies
+              Reposts = merge byId.Reposts byAddress.Reposts
+              Reactions = merge byId.Reactions byAddress.Reactions
+              Zaps = merge byId.Zaps byAddress.Zaps }
+        | None -> byId
 
     let totalSats (note: NoteInteractions) =
         note.Zaps |> Map.values |> Seq.sumBy _.Sats

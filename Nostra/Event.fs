@@ -73,6 +73,9 @@ type Kind =
     | EphemeralEnd = 30_000
     | ParameterizableReplaceableStart = 30_000
     | ParameterizableReplaceableEnd = 40_000
+    /// Long-form content (NIP-23): an article written in Markdown, whose tags give its title,
+    /// summary and picture (`Article`). Addressable by its "d" tag.
+    | Article = 30_023
     | GitRepositoryAnnouncement = 30_617
     | GitRepositoryState = 30_618
 
@@ -147,6 +150,32 @@ module Event =
     let createContactsEvent contacts =
         create Kind.Contacts (contacts |> List.map Tag.authorTag) ""
 
+    /// The address that names a replaceable or addressable event in all its versions (NIP-01):
+    /// "kind:pubkey:d"
+    let address (kind: Kind) (author: AuthorId) (identifier: string) =
+        $"{int kind}:{AuthorId.toHex author}:{identifier}"
+
+    /// The kind, author and "d" tag an address names (`address`), if it is one
+    let parseAddress (text: string) : (Kind * AuthorId * string) option =
+        match text.Split(':', 3) with
+        | [| kind; key; identifier |] ->
+            match Int32.TryParse kind, AuthorId.parse key with
+            | (true, kind), Ok author -> Some (enum<Kind> kind, author, identifier)
+            | _ -> None
+        | _ -> None
+
+    /// The address of an event (`address`): an addressable one's (kinds 30000 to 39999) with its
+    /// "d" tag, a replaceable one's (kinds 0, 3, 10000 to 19999) with an empty "d". None for the
+    /// other kinds, which only their id names.
+    let addressOf (event: Event) : string option =
+        match event.Kind with
+        | Kind.Metadata | Kind.Contacts -> Some (address event.Kind event.PubKey "")
+        | kind when kind >= Kind.ReplaceableStart && kind < Kind.ReplaceableEnd -> Some (address event.Kind event.PubKey "")
+        | kind when kind >= Kind.ParameterizableReplaceableStart && kind < Kind.ParameterizableReplaceableEnd ->
+            let identifier = event.Tags |> List.tryPick (function Tag ("d", d :: _) -> Some d | _ -> None)
+            Some (address event.Kind event.PubKey (Option.defaultValue "" identifier))
+        | _ -> None
+
     /// A reply to a note (NIP-10). `relayHint` is a relay where the parent can be found, or "".
     /// Marked "e" tags name the thread's root and the parent; "p" tags name the parent's author
     /// and every author the parent tags.
@@ -181,6 +210,33 @@ module Event =
             |> List.map Tag.authorTag
         create Kind.Text (eventTags @ authorTags) content
 
+    /// A comment (NIP-22, kind 1111) on an event other than a text note, which a reply answers
+    /// (NIP-10): an article, another comment... Uppercase tags name the root of the thread and
+    /// lowercase ones the parent, each with its kind ("K", "k") and its author ("P", "p"). An event
+    /// with an address (`addressOf`) is named by it ("A", "a"), and the parent by its id too ("e"):
+    /// the version commented on. A comment on a comment keeps that comment's root. `relayHint` is
+    /// a relay where the parent can be found, or "".
+    [<CompiledName("CreateComment")>]
+    let createComment (parent: Event) (relayHint: string) content =
+        let author = AuthorId.toHex parent.PubKey
+        let parentAddress = addressOf parent
+        let parentTags = [
+            match parentAddress with
+            | Some address -> Tag ("a", [ address; relayHint ])
+            | None -> ()
+            Tag ("e", [ EventId.toHex parent.Id; relayHint; author ])
+            Tag ("k", [ string (int parent.Kind) ])
+            Tag ("p", [ author ]) ]
+        let rootTags =
+            if parent.Kind = Kind.Comment then
+                parent.Tags |> List.filter (function Tag (("A" | "E" | "I" | "K" | "P"), _) -> true | _ -> false)
+            else
+                // The parent is the root. One with an address is named by it alone.
+                parentTags
+                |> List.filter (function Tag ("e", _) -> parentAddress.IsNone | _ -> true)
+                |> List.map (fun (Tag (key, values)) -> Tag (key.ToUpperInvariant(), values))
+        create Kind.Comment (rootTags @ parentTags) content
+
     /// A repost of a text note (NIP-18). `relayHint` is a relay where the note can be found.
     [<CompiledName("CreateRepost")>]
     let createRepost (note: Event) (relayHint: string) =
@@ -199,12 +255,17 @@ module Event =
 
     /// A reaction to an event (NIP-25): "+" likes it, "-" dislikes it, an emoji reacts with it.
     /// `relayHint` is a relay where the event can be found, or "". The last "e" tag names the
-    /// event (with its author), the last "p" tag its author, and "k" its kind.
+    /// event (with its author), the last "p" tag its author, and "k" its kind. An event with an
+    /// address (`addressOf`: an article...) is also named by it, in an "a" tag, so the reaction
+    /// counts for all its versions.
     [<CompiledName("CreateReaction")>]
     let createReaction (event: Event) (relayHint: string) (content: string) =
         create
             Kind.Reaction
             [ Tag ("e", [ EventId.toHex event.Id; relayHint; AuthorId.toHex event.PubKey ])
+              match addressOf event with
+              | Some address -> Tag ("a", [ address; relayHint; AuthorId.toHex event.PubKey ])
+              | None -> ()
               Tag.authorTag event.PubKey
               Tag ("k", [ string (int event.Kind) ]) ]
             content
