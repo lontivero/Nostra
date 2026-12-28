@@ -18,7 +18,10 @@ buildDotnetModule rec {
     inherit dotnet-sdk dotnet-runtime;
 
     pname = "nostra";
-    version = "0.0.1-${gitRev}";
+    # The commit's hash after a letter, as `git describe` writes it ("g0512060"): a hash of
+    # digits alone that starts with 0 is no SemVer prerelease label, and NuGet's restore then
+    # failed without saying why
+    version = "0.0.1-g${gitRev}";
     nugetDeps = ./deps.json; # nix build .#packages.x86_64-linux.default.passthru.fetch-deps
 
     src = ./..;
