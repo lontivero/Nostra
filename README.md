@@ -68,7 +68,8 @@ A desktop client for nostr, written in F# with [Avalonia](https://avaloniaui.net
 ### Accounts and settings
 
 * Several accounts, saved between runs. An nsec can publish; an npub, a hex public key or a NIP-05
-  address adds a read-only account.
+  address adds a read-only account, where every action that needs the secret key is disabled and
+  says why.
 * Edit your profile, follow list, relay list (NIP-65), message relays, search relays and media
   servers. A change keeps what other clients wrote in the list. Your profile, follow list and
   relay list can be broadcast again to your relays, signed as they were.

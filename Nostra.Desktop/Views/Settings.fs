@@ -502,7 +502,7 @@ module Settings =
         let status =
             match account with
             | None -> "There is no account yet."
-            | Some account when not canPublish -> $"{account.Name} is read only here: it publishes nothing."
+            | Some _ when not canPublish -> Common.noSecretKey "publish events"
             | Some account when model.ProofOfWork = 0 -> $"{account.Name} publishes its events without proof of work."
             | Some account -> $"{account.Name} gives its events {model.ProofOfWork} bits of proof of work."
         infoCard "Proof of work" [ proofOfWorkInput model.ProofOfWork canPublish (SetProofOfWork >> dispatch) ] description [

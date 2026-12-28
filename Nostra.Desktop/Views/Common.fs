@@ -17,6 +17,44 @@ open QRCoder
 open Nostra.Desktop.Styles
 
 module Common =
+    /// Why an account without its secret key here cannot do something that needs it (sign an
+    /// event, seal a message, open what is sealed for it), in the same words wherever it shows:
+    /// `action` ends "it cannot ...".
+    let noSecretKey (action: string) = $"This account has no secret key here: it cannot {action}."
+
+    /// The reason, for an account that has no secret key here; none when it has it
+    let needsSecretKey (canPublish: bool) (action: string) =
+        if canPublish then None else Some (noSecretKey action)
+
+    /// What every action that cannot be done now (`blocked`, with the reason) looks like: shown,
+    /// disabled, with the reason on hover. Otherwise it is enabled once `ready` (a text typed,
+    /// an upload done...), with `tip` on hover. The control must not be given `isEnabled` or a
+    /// tip besides: a later render would keep the first of the two.
+    let blockedUntil<'t when 't :> Control> (blocked: string option) (ready: bool) (tip: string) : IAttr<'t> list =
+        match blocked with
+        | Some reason ->
+            [ Avalonia.Input.InputElement.isEnabled false
+              Builder.AttrBuilder<'t>.CreateProperty<bool>(ToolTip.ShowOnDisabledProperty, true, ValueNone)
+              ToolTip.tip reason ]
+        | None ->
+            [ Avalonia.Input.InputElement.isEnabled ready
+              ToolTip.tip tip ]
+
+    /// The same, for an action that is enabled whenever it is not blocked
+    let blockedBy<'t when 't :> Control> (blocked: string option) (tip: string) : IAttr<'t> list =
+        blockedUntil blocked true tip
+
+    /// An icon button (no background, an icon for its content), faded while blocked: Fluent
+    /// gives a disabled button a box, which on these looked pressed rather than disabled. With
+    /// `blockedBy` for its state and tip.
+    let iconButton (blocked: string option) : IAttr<Button> list = [
+        Button.background Brushes.Transparent
+        Button.init (fun button ->
+            button.Resources["ButtonBackgroundDisabled"] <- Brushes.Transparent
+            button.Resources["ButtonBorderBrushDisabled"] <- Brushes.Transparent)
+        Button.opacity (if blocked.IsSome then 0.4 else 1.0)
+    ]
+
     let header headerContent =
         TextBlock.create (Attrs.heading @ [
             TextBlock.dock Dock.Top

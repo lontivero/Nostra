@@ -1298,7 +1298,7 @@ module App =
 
     /// The newest notes of a list that Ndk holds, posted until a time if there is one. Ndk does
     /// not pass on again what it already received, for the feed or a thread, so the list reads
-    /// it from here.
+    /// it from here. Of the kinds the list shows (`noteListKinds`): an author's reposts too.
     let private storedNotesOf (source: NoteSource) (until: DateTime option) (model: Model) =
         let belongs (event: Event) =
             match source with
@@ -1310,7 +1310,9 @@ module App =
                 NdkClient.seenOn event.Id model.Ndk |> List.exists (fun seen -> RelayInformation.normalizeUrl seen = relay)
         NdkClient.events model.Ndk
         |> List.filter (fun event ->
-            event.Kind = Kind.Text && belongs event && until |> Option.forall (fun until -> event.CreatedAt <= until))
+            List.contains event.Kind (noteListKinds source)
+            && belongs event
+            && until |> Option.forall (fun until -> event.CreatedAt <= until))
         // What a list of an author asks for by author is not spam; the rest may have been stored
         // before the spam filter, or before its web of trust
         |> fun notes ->
@@ -2769,7 +2771,8 @@ module App =
     let private whyCannotMessage (model: Model) =
         match Navigation.currentAccount model.Navigation with
         | None -> Some "Add an account to send private messages."
-        | Some { SecretKey = None } -> Some "This account has no secret key here: messages are sealed and signed with it. Add it in Settings > Account."
+        // Messages are sealed and signed with it
+        | Some { SecretKey = None } -> Some (Common.noSecretKey "send private messages")
         | Some _ ->
             match RelayTagList.known model.Settings.MessageRelays with
             | None -> Some "Looking for your relays for private messages on your relays…"
@@ -2911,10 +2914,14 @@ module App =
                 | _ -> ()
             // A thread's notes are kept for it, not shown in the feed
             | update when isThreadSubscription subscriptionId -> threadFeedMsg update |> Option.iter toFeed
-            // A list's notes are for the page that shows them, not for the feed
+            // A list's notes are for the page that shows them, not for the feed. An author's
+            // reposts are too, and count for the note they share, as anywhere.
             | update when isNoteListSubscription subscriptionId ->
                 match update with
                 | NoteEvent note -> dispatch (ListedNoteReceived (subscriptionId, note))
+                | RepostEvent (item, repost) ->
+                    dispatch (ListedNoteReceived (subscriptionId, item))
+                    toFeed (Feed.RepostReceived repost)
                 | _ -> ()
             // Asked for again only to learn which relays have it
             | _ when isEventInfoSubscription subscriptionId -> ()

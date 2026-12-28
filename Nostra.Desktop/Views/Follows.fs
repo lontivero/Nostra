@@ -85,7 +85,7 @@ module Follows =
 
     /// Why the list cannot be changed now, if it cannot: an author's page says it on its Follow button
     let whyNotEditable (canPublish: bool) (model: Model) =
-        if not canPublish then Some "This account has no secret key here: its follow list cannot be changed."
+        if not canPublish then Some (Common.noSecretKey "change its follow list")
         elif not (isEditable model) then Some "Looking for your follow list on your relays: it can be changed once they answer."
         else None
 

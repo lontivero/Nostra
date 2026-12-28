@@ -967,7 +967,7 @@ module Feed =
         // Notes asked for because shown notes quote them. Each is asked for once, and is drawn
         // inside the notes that quote it, not in the feed. The number is how deep it is drawn:
         // 1 for a note quoted by a shown note, 2 for a note quoted by a quoted note, up to
-        // `maxQuoteDepth`.
+        // `maxQuoteDepth`; 0 for the note a shown repost shares, which its card draws as its own.
         QuotedNotes: Map<byte[], int>
         ProfileCache: Map<byte[], UserProfile>
         // Authors whose profiles were asked for because they wrote a note or a note mentions
@@ -1196,6 +1196,19 @@ module Feed =
     /// level deeper are drawn as a short card, with their author and first lines.
     let private maxQuoteDepth = 2
 
+    /// The note a repost (kind 6) shares, when `events` hold it. A repost's card draws it as its
+    /// own (`noteCard`): its content, its buttons and its menu are the note's.
+    let repostedNote (events: Map<byte[], FeedEvent>) (event: FeedEvent) =
+        if event.Kind <> Kind.Repost then None
+        else
+            match contentParts event.Content with
+            | [ Content.EventPart (reposted, _, _) ] -> events |> Map.tryFind (EventId.toBytes reposted)
+            | _ -> None
+
+    /// How much deeper than an event the notes it quotes are drawn: one level, except the note a
+    /// repost shares, which its card draws as its own, at the repost's depth
+    let private quotesBelow (event: FeedEvent) = if event.Kind = Kind.Repost then 0 else 1
+
     /// Asks for what a note shows, each the first time it is seen unless already loaded: the
     /// names of its author and of the people it mentions, previews of its links, and the notes
     /// it quotes, to draw at `quoteDepth`, down to the short cards below maxQuoteDepth. None asks
@@ -1265,8 +1278,11 @@ module Feed =
                 else model.Events, model.HeldEvents
 
             // The notes a feed note quotes are asked for the first time it is seen, and so are
-            // the notes a quoted note quotes, to be drawn one level deeper
-            let quoteDepth = if isFeedNote then Some 1 else quotedAt |> Option.map ((+) 1)
+            // the notes a quoted note quotes, to be drawn one level deeper (a repost's note, at
+            // the repost's level)
+            let quoteDepth =
+                (if isFeedNote then Some 0 else quotedAt)
+                |> Option.map (fun depth -> depth + quotesBelow event)
             let model, requests =
                 askForWhatItShows quoteDepth eventWithAuthor
                     { model with
@@ -1281,7 +1297,7 @@ module Feed =
             |> List.fold (fun (model, requests) note ->
                 let cached = toCache note model
                 let model, more =
-                    askForWhatItShows (Some 1) cached
+                    askForWhatItShows (Some (quotesBelow note)) cached
                         { model with
                             EventCache = model.EventCache |> Map.add (EventId.toBytes note.Id) cached
                             Interactions = countReply note model.Interactions }
@@ -1415,8 +1431,10 @@ module Feed =
             // Shown at once; the scroll to the top that comes with them keeps them in view
             showHeldNotes { model with IsAtTop = true; ScrollToTopRequests = model.ScrollToTopRequests + 1 }, NoOp
 
+        // Replies, reposts and quotes are signed with the account's secret key: their buttons
+        // are disabled without it
         | ReplyRequested event ->
-            model, StartReply event
+            if model.CanPublish then model, StartReply event else model, NoOp
 
         // Asked for once, as quoted notes, which keeps them out of the feed. Drawn as short cards,
         // so the notes they quote are not asked for.
@@ -1453,10 +1471,10 @@ module Feed =
             model, batch requests
 
         | QuoteRequested event ->
-            model, StartQuote event
+            if model.CanPublish then model, StartQuote event else model, NoOp
 
         | RepostRequested event ->
-            model, RequestRepost event
+            if model.CanPublish then model, RequestRepost event else model, NoOp
 
         | ReactRequested (note, content, picture) ->
             match model.Account with
@@ -1498,13 +1516,8 @@ module Feed =
         model.Mutes <> Mutes.none
         && not own
         && (Mutes.hides model.Mutes event
-            || (event.Kind = Kind.Repost
-                && match contentParts event.Content with
-                   | [ Content.EventPart (reposted, _, _) ] ->
-                       model.EventCache
-                       |> Map.tryFind (EventId.toBytes reposted)
-                       |> Option.exists (fun note -> not (model.Account |> Option.exists (AuthorId.equals note.Author)) && Mutes.hides model.Mutes note)
-                   | _ -> false))
+            || repostedNote model.EventCache event
+               |> Option.exists (fun note -> not (model.Account |> Option.exists (AuthorId.equals note.Author)) && Mutes.hides model.Mutes note))
 
     /// The feed for the account shown, and whether it can publish (it has its secret key here):
     /// the cards mark its reactions, and their react button needs the key. The same model when
@@ -1527,35 +1540,29 @@ module Feed =
     // Context menu for each event. "Open with" opens it in Settings > Content's applications, by
     // the code they know it by (`NostrService.codeOf`). `bookmarked`: the account bookmarked it;
     // `muteBlocked` and `bookmarksBlocked`: why its lists cannot change now, if they cannot; `own`:
-    // it is the account's. The items are always there, enabled or not: FuncUI matches them by
-    // position.
-    let private eventContextMenu (apps: ExternalApp list) (bookmarked: bool) (muteBlocked: string option) (bookmarksBlocked: string option) (own: bool) (event: FeedEvent) dispatch =
-        let listItem (header: string) (tip: string) (blocked: string option) (visible: bool) (msg: Msg) (changesWith: obj) =
+    // it is the account's; `canPublish`: the account has its secret key here, which a reply, a
+    // repost and a quote need. The items are always there, enabled or not: FuncUI matches them
+    // by position. Disabled, an item says why, as the note's buttons do.
+    let private eventContextMenu (apps: ExternalApp list) (bookmarked: bool) (muteBlocked: string option) (bookmarksBlocked: string option) (own: bool) (canPublish: bool) (event: FeedEvent) dispatch =
+        let actionItem (header: string) (tip: string) (blocked: string option) (visible: bool) (msg: Msg) (changesWith: obj) =
             MenuItem.create [
                 MenuItem.header header
                 MenuItem.isVisible visible
-                MenuItem.isEnabled blocked.IsNone
-                ToolTip.tip (blocked |> Option.defaultValue tip)
-                Builder.AttrBuilder<MenuItem>.CreateProperty<bool>(ToolTip.ShowOnDisabledProperty, true, ValueNone)
+                yield! Common.blockedBy blocked tip
                 MenuItem.onClick ((fun _ -> dispatch msg), SubPatchOptions.OnChangeOf changesWith)
             ]
         let isNote = event.Kind = Kind.Text
         let startsThread = event.Kind = Kind.Text || event.Kind = Kind.Comment
+        let id = box (EventId.toHex event.Id)
         ContextMenu.create [
             ContextMenu.viewItems [
                 if acceptsActions event then
-                    MenuItem.create [
-                        MenuItem.header "Reply"
-                        MenuItem.onClick (fun _ -> dispatch (ReplyRequested event))
-                    ]
-                    MenuItem.create [
-                        MenuItem.header "Repost"
-                        MenuItem.onClick (fun _ -> dispatch (RepostRequested event))
-                    ]
-                    MenuItem.create [
-                        MenuItem.header "Quote"
-                        MenuItem.onClick (fun _ -> dispatch (QuoteRequested event))
-                    ]
+                    actionItem "Reply" "Write a reply to it." (Common.needsSecretKey canPublish "reply") true
+                        (ReplyRequested event) id
+                    actionItem "Repost" "Share it with the accounts that follow you." (Common.needsSecretKey canPublish "repost") true
+                        (RepostRequested event) id
+                    actionItem "Quote" "Write a note that quotes it." (Common.needsSecretKey canPublish "quote") true
+                        (QuoteRequested event) id
                 MenuItem.create [
                     MenuItem.header "View Thread"
                     MenuItem.onClick (fun _ -> dispatch (ViewThread event))
@@ -1569,13 +1576,13 @@ module Feed =
                     MenuItem.onClick (fun _ -> dispatch (ViewEventInfo event))
                 ]
                 // Bookmarks (NIP-51) hold notes, by their "e" tags
-                listItem
+                actionItem
                     (if bookmarked then "Remove bookmark" else "Bookmark")
                     (if bookmarked then "Take it out of your bookmarks." else "Save it in your bookmarks, privately: only you can read which notes they hold.") bookmarksBlocked
                     isNote (BookmarkRequested (event, not bookmarked)) (box bookmarked)
-                listItem "Mute author" "Add them to your mute list, privately: their notes no longer show." muteBlocked (not own)
+                actionItem "Mute author" "Add them to your mute list, privately: their notes no longer show." muteBlocked (not own)
                     (MuteRequested (MuteList.author event.Author)) (box own)
-                listItem "Mute thread" "Add the thread to your mute list, privately: its notes no longer show." muteBlocked startsThread
+                actionItem "Mute thread" "Add the thread to your mute list, privately: its notes no longer show." muteBlocked startsThread
                     (MuteRequested (MuteList.thread (event.Root |> Option.defaultValue event.Id))) (box own)
                 openWithItem apps (NostrService.codeOf event)
             ]
@@ -1596,8 +1603,9 @@ module Feed =
         Applications: ExternalApp list
         // The newest reaction of the account shown to the note, which its react button shows
         YourReaction: Reaction option
-        // Whether the account shown can react: it has its secret key here
-        CanReact: bool
+        // Whether the account shown has its secret key here, which a reply, a repost, a quote and
+        // a reaction need: without it, their buttons and menu items are disabled with the reason
+        CanPublish: bool
         // The notes the row draws (it and those it quotes) that the account bookmarked, by hex id,
         // which their menus say
         Bookmarked: Set<string>
@@ -1689,9 +1697,11 @@ module Feed =
           Pictures = model.Pictures
           Applications = model.Applications
           YourReaction =
+            // A repost's card acts on the note it shares
+            let note = repostedNote model.EventCache event |> Option.defaultValue event
             model.Account
-            |> Option.bind (fun account -> NoteInteractions.ofNote event.Id model.Interactions |> NoteInteractions.reactionBy account)
-          CanReact = model.CanPublish && model.Account.IsSome
+            |> Option.bind (fun account -> NoteInteractions.ofNote note.Id model.Interactions |> NoteInteractions.reactionBy account)
+          CanPublish = model.CanPublish && model.Account.IsSome
           Bookmarked =
             if model.Bookmarked.IsEmpty then Set.empty
             else
@@ -1745,7 +1755,7 @@ module Feed =
         && a.Pictures = b.Pictures
         && a.Applications = b.Applications
         && a.YourReaction = b.YourReaction
-        && a.CanReact = b.CanReact
+        && a.CanPublish = b.CanPublish
         && a.Bookmarked = b.Bookmarked
         && a.MuteBlocked = b.MuteBlocked
         && a.BookmarksBlocked = b.BookmarksBlocked
@@ -1756,7 +1766,7 @@ module Feed =
     // A speech bubble
     let replyIcon = lazy (Geometry.Parse "M 4,2.5 H 12 A 2,2 0 0 1 14,4.5 V 9 A 2,2 0 0 1 12,11 H 7.5 L 4.5,13.5 V 11 H 4 A 2,2 0 0 1 2,9 V 4.5 A 2,2 0 0 1 4,2.5 Z")
     // Two arrows going round each other
-    let private repostIcon = lazy (Geometry.Parse "M 2.5,7.5 V 6 A 2,2 0 0 1 4.5,4 H 13 M 10.5,1.5 L 13,4 L 10.5,6.5 M 13.5,8.5 V 10 A 2,2 0 0 1 11.5,12 H 3 M 5.5,9.5 L 3,12 L 5.5,14.5")
+    let repostIcon = lazy (Geometry.Parse "M 2.5,7.5 V 6 A 2,2 0 0 1 4.5,4 H 13 M 10.5,1.5 L 13,4 L 10.5,6.5 M 13.5,8.5 V 10 A 2,2 0 0 1 11.5,12 H 3 M 5.5,9.5 L 3,12 L 5.5,14.5")
     // Two opening quotation marks, drawn filled: a dot and a tail each
     let quoteIcon = lazy (Geometry.Parse "M 6.5,3 Q 2.5,4.5 2.5,9.5 M 4.5,8.5 A 2,2 0 1 1 4.5,12.5 A 2,2 0 1 1 4.5,8.5 M 13.5,3 Q 9.5,4.5 9.5,9.5 M 11.5,8.5 A 2,2 0 1 1 11.5,12.5 A 2,2 0 1 1 11.5,8.5")
 
@@ -1800,9 +1810,6 @@ module Feed =
             TextBlock.text (Common.emojiShown emoji)
         ]
 
-    let private showOnDisabled =
-        Builder.AttrBuilder<Button>.CreateProperty<bool>(ToolTip.ShowOnDisabledProperty, true, ValueNone)
-
     /// The react button of a note: a face, or the account's emoji once it reacted. A click opens
     /// a picker under it: 👍, 👎, common emoji, a box for any emoji and, once it reacted, Remove.
     /// The account's emoji again takes its reaction back. Disabled without the secret key. A
@@ -1819,24 +1826,20 @@ module Feed =
                 isOpen.Set false
                 dispatch (ReactRequested (note, content, None))
             let picked = typedReaction typed.Current
+            let blocked = Common.needsSecretKey canReact "react"
             Panel.create [
                 Panel.children [
                     Button.create [
                         Button.padding (Thickness(8.0, 4.0))
-                        Button.background Brushes.Transparent
+                        yield! Common.iconButton blocked
                         Button.content (
                             match yourEmoji with
                             | Some emoji -> Common.reactionGlyph pictures 14.0 emoji yourPicture
                             | None -> icon reactIcon Colors.muted 16.0 false :> Types.IView)
-                        if canReact then
-                            ToolTip.tip (
-                                match yourEmoji with
-                                | Some emoji -> $"Your reaction: {emoji}. Change it or take it back."
-                                | None -> "React")
-                        else
-                            Button.isEnabled false
-                            showOnDisabled
-                            ToolTip.tip "This account has no secret key here: it cannot react."
+                        yield! Common.blockedBy blocked (
+                            match yourEmoji with
+                            | Some emoji -> $"Your reaction: {emoji}. Change it or take it back."
+                            | None -> "React")
                         Button.onClick (fun _ -> isOpen.Set true)
                     ]
                     Popup.create [
@@ -1935,26 +1938,24 @@ module Feed =
                 // Made again when it fills or empties: a patch would keep the fill
                 |> View.withKey (if bookmarked then "bookmarked" else "not-bookmarked"))
             Button.padding (Thickness(8.0, 4.0))
-            Button.background Brushes.Transparent
-            Button.isEnabled row.BookmarksBlocked.IsNone
-            showOnDisabled
-            ToolTip.tip (
-                match row.BookmarksBlocked with
-                | Some reason -> reason
-                | None when bookmarked -> "Remove bookmark: take it out of your bookmarks."
-                | None -> "Bookmark: save it in your bookmarks, privately. Only you can read which notes they hold.")
+            yield! Common.iconButton row.BookmarksBlocked
+            yield! Common.blockedBy row.BookmarksBlocked (
+                if bookmarked then "Remove bookmark: take it out of your bookmarks."
+                else "Bookmark: save it in your bookmarks, privately. Only you can read which notes they hold.")
             // A handler is kept from the first render unless told: the button changes its meaning
             Button.onClick ((fun _ -> dispatch (BookmarkRequested (note, not bookmarked))), SubPatchOptions.OnChangeOf bookmarked)
         ]
 
-    /// The buttons under a note
+    /// The buttons under a note. Reply, Repost, Quote and React need the account's secret key:
+    /// without it they are disabled, with the reason, as their menu items are.
     let private noteActions (row: FeedRow) (event: FeedEvent) dispatch =
-        let action (geometry: Lazy<Geometry>) (filled: bool) (tip: string) (msg: Msg) =
+        let action (geometry: Lazy<Geometry>) (filled: bool) (tip: string) (action: string) (msg: Msg) =
+            let blocked = Common.needsSecretKey row.CanPublish action
             Button.create [
                 Button.content (icon geometry Colors.muted 16.0 filled)
                 Button.padding (Thickness(8.0, 4.0))
-                Button.background Brushes.Transparent
-                ToolTip.tip tip
+                yield! Common.iconButton blocked
+                yield! Common.blockedBy blocked tip
                 Button.onClick (fun _ -> dispatch msg)
             ]
         DockPanel.create [
@@ -1968,10 +1969,10 @@ module Feed =
                     StackPanel.orientation Orientation.Horizontal
                     StackPanel.spacing 8.0
                     StackPanel.children [
-                        action replyIcon false "Reply" (ReplyRequested event)
-                        action repostIcon false "Repost" (RepostRequested event)
-                        action quoteIcon true "Quote" (QuoteRequested event)
-                        reactButton event row.YourReaction row.CanReact row.Pictures.NotePictures dispatch
+                        action replyIcon false "Reply" "reply" (ReplyRequested event)
+                        action repostIcon false "Repost" "repost" (RepostRequested event)
+                        action quoteIcon true "Quote" "quote" (QuoteRequested event)
+                        reactButton event row.YourReaction row.CanPublish row.Pictures.NotePictures dispatch
                     ]
                 ]
             ]
@@ -2019,21 +2020,137 @@ module Feed =
             | _ -> ())
     ]
 
+    /// The name a note card gives an author: their profile's, else the one the note was cached
+    /// with (a quoted note's is set once, when it arrives: its profile may be newer). Without
+    /// either, `nameLine` writes the start of their npub
+    let private cardName (profile: UserProfile option) (event: FeedEvent) =
+        profile
+        |> Option.bind (fun p -> p.DisplayName |> Option.orElse p.Name)
+        |> Option.orElse event.AuthorName
+
+    /// A profile picture of a note card, `size` across: the picture, or the first letter of the
+    /// name on the author's color, with the badge when the account shown follows them. A click on
+    /// it, or on its badge, opens the author's page, not the thread.
+    let private cardPicture dispatch (row: FeedRow) (size: float) (profile: UserProfile option) (name: string option) (author: AuthorId) (attrs: Types.IAttr<Border> list) : Types.IView<Border> =
+        let hasPicture = profile |> Option.exists (fun p -> p.PictureData.IsSome || p.Picture.IsSome)
+        Border.create (Common.opensOnClick (AuthorId.toHex author) (fun () -> dispatch (ViewAuthor author)) @ attrs @ [
+            Border.verticalAlignment VerticalAlignment.Top
+            Border.child (
+                Panel.create [
+                    Panel.children [
+                        Border.create [
+                            Border.width size
+                            Border.height size
+                            Border.cornerRadius (CornerRadius (size / 2.0))
+                            Border.verticalAlignment VerticalAlignment.Top
+                            Border.background (if hasPicture then Brushes.Transparent :> IBrush else Colors.avatarFromBytes (NostrService.authorIdToBytes author))
+                            Border.clipToBounds true
+                            Border.child (
+                                if hasPicture then
+                                    profileImage profile size size Stretch.UniformToFill :> Types.IView
+                                else
+                                    // Attrs.avatarText without its size: given twice, a redraw could keep the other
+                                    TextBlock.create [
+                                        TextBlock.horizontalAlignment HorizontalAlignment.Center
+                                        TextBlock.verticalAlignment VerticalAlignment.Center
+                                        TextBlock.foreground Colors.buttonText
+                                        TextBlock.fontWeight FontWeight.Bold
+                                        TextBlock.fontSize (size * 0.4)
+                                        TextBlock.text (
+                                            name
+                                            |> Option.map (fun n -> if n.Length > 0 then n.[0..0].ToUpper() else "?")
+                                            |> Option.defaultValue "?")
+                                    ])
+                        ]
+                        // Last, so that the picture keeps its control when it comes or goes
+                        if row.Followed.Contains (AuthorId.toHex author) then Common.followBadge size
+                    ]
+                ])
+        ])
+
+    /// How wide the picture of a reposted note's author is, over the reposter's
+    let private repostedAuthorSize = 26.0
+
+    /// The pictures of a repost, overlapped as Amethyst draws a boost: the reposter's, as a note's,
+    /// and over its bottom right corner the smaller picture of the author of the note it shares,
+    /// in a ring of the card's background that keeps the two apart. The column is as wide as a
+    /// note's picture, so the text of a repost lines up with a note's: the author's picture
+    /// reaches a little into the gap beside it.
+    let private repostPictures dispatch (row: FeedRow) (reposter: UserProfile option) (repost: FeedEvent) (author: UserProfile option) (note: FeedEvent) =
+        let ring = 2.0
+        Panel.create [
+            Panel.dock Dock.Left
+            Panel.width Dimensions.avatarSize
+            Panel.height (Dimensions.avatarSize + 12.0)
+            Panel.margin (Thickness(0.0, 0.0, 10.0, 0.0))
+            Panel.verticalAlignment VerticalAlignment.Top
+            Panel.children [
+                cardPicture dispatch row Dimensions.avatarSize reposter (cardName reposter repost) repost.Author []
+                Border.create [
+                    Border.horizontalAlignment HorizontalAlignment.Right
+                    Border.verticalAlignment VerticalAlignment.Bottom
+                    Border.margin (Thickness(0.0, 0.0, -4.0, 0.0))
+                    Border.padding (Thickness ring)
+                    Border.cornerRadius (CornerRadius (repostedAuthorSize / 2.0 + ring))
+                    Border.background Colors.contentBackground
+                    Border.child (cardPicture dispatch row repostedAuthorSize author (cardName author note) note.Author [])
+                ]
+            ]
+        ]
+
+    /// A line of a note card's header: a name, "reposted" in green after a reposter's, and how
+    /// old the event is, with its date on hover
+    let private nameLine (name: string option) (author: AuthorId) (reposted: bool) (createdAt: System.DateTime) =
+        DockPanel.create [
+            DockPanel.children [
+                TextBlock.create [
+                    TextBlock.dock Dock.Left
+                    TextBlock.fontWeight FontWeight.SemiBold
+                    TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                    TextBlock.text (
+                        name
+                        |> Option.defaultValue (
+                            let npub = NostrService.formatAuthorId author
+                            npub[..15] + "..."))
+                ]
+                if reposted then
+                    TextBlock.create (Attrs.tinyText @ [
+                        TextBlock.dock Dock.Left
+                        TextBlock.margin (Thickness(6.0, 0.0, 0.0, 0.0))
+                        TextBlock.verticalAlignment VerticalAlignment.Center
+                        TextBlock.foreground repostColor
+                        TextBlock.text "reposted"
+                    ])
+                TextBlock.create (Attrs.tinyText @ [
+                    TextBlock.margin (Thickness(8.0, 0.0, 0.0, 0.0))
+                    TextBlock.verticalAlignment VerticalAlignment.Center
+                    TextBlock.horizontalAlignment HorizontalAlignment.Left
+                    Common.ageText createdAt
+                    ToolTip.tip (Common.fullDate createdAt)
+                ])
+            ]
+        ]
+
     /// A note as a card: its author's picture and name, its date, its content, the buttons under
     /// it and its context menu. The notes it quotes are drawn inside it as the same card, on the
     /// quote background, down to maxQuoteDepth; deeper quotes are drawn as a short box.
     /// `quoteDepth` is 0 for a note, 1 for a note it quotes, and so on. `bar`, when given, is
     /// drawn under the content in place of the buttons. A click on the card opens the note's thread.
+    ///
+    /// A repost (kind 6) is one card with the note it shares, not a card around a quote: the
+    /// reposter's picture with the author's over it (`repostPictures`), the reposter's name and
+    /// "reposted" over the author's name, then the note's content. Its buttons, its menu and a
+    /// click act on the note. Until the note arrives, the reposter alone says it is on its way.
     let rec noteCard dispatch (row: FeedRow) (quoteDepth: int) (author: UserProfile option) (bar: Types.IView option) (event: FeedEvent) : Types.IView<Border> =
-        let authorBytes = NostrService.authorIdToBytes event.Author
-        let hasPicture = author |> Option.exists (fun p -> p.PictureData.IsSome || p.Picture.IsSome)
-        // A quoted note's AuthorName is set once, when it arrives: its profile may be newer
-        let name =
-            author
-            |> Option.bind (fun p -> p.DisplayName |> Option.orElse p.Name)
-            |> Option.orElse event.AuthorName
         let isQuote = quoteDepth > 0
         let isRepost = event.Kind = Kind.Repost
+        let reposted = repostedNote row.Events event
+        // What the card shows and acts on: the note a repost shares, or the event itself
+        let note = reposted |> Option.defaultValue event
+        let noteAuthor =
+            match reposted with
+            | Some note -> row.Profiles |> Map.tryFind (NostrService.authorIdToBytes note.Author)
+            | None -> author
         let quoteView =
             if quoteDepth >= maxQuoteDepth then None
             else
@@ -2042,110 +2159,57 @@ module Feed =
                     noteCard dispatch row (quoteDepth + 1) quotedAuthor None quoted :> Types.IView)
         let clicks =
             let pictures =
-                contentParts event.Content
+                contentParts note.Content
                 |> List.choose (function Content.ImagePart url -> Some url | _ -> None)
                 |> List.distinct
-            { Key = EventId.toHex event.Id
+            { Key = EventId.toHex note.Id
               OpenPicture = fun url -> dispatch (ViewImage (pictures, url))
               OpenVideo = fun url -> dispatch (ViewVideo url)
               OpenHashtag = fun tag -> dispatch (ViewHashtag tag)
               OpenAuthor = fun author relays -> dispatch (ViewMention (author, relays))
               Pictures = row.Pictures
-              Media = event.Media
-              Emoji = event.Emoji }
+              Media = note.Media
+              Emoji = note.Emoji }
 
-        Border.create ((if isQuote then Attrs.quotedEvent else Attrs.feedEvent) @ opensThreadOnClick event dispatch @ [
+        Border.create ((if isQuote then Attrs.quotedEvent else Attrs.feedEvent) @ opensThreadOnClick note dispatch @ [
             Border.margin (Thickness(0.0, 5.0))
             Border.contextMenu (
-                eventContextMenu row.Applications (row.Bookmarked.Contains (EventId.toHex event.Id)) row.MuteBlocked row.BookmarksBlocked
-                    (row.Account = Some (AuthorId.toHex event.Author)) event dispatch)
+                eventContextMenu row.Applications (row.Bookmarked.Contains (EventId.toHex note.Id)) row.MuteBlocked row.BookmarksBlocked
+                    (row.Account = Some (AuthorId.toHex note.Author)) row.CanPublish note dispatch)
             Border.child (
                 DockPanel.create [
                     DockPanel.children [
-                        // The author's picture, and under a reposter's the repost icon
-                        StackPanel.create [
-                            StackPanel.dock Dock.Left
-                            StackPanel.margin (Thickness(0.0, 0.0, 10.0, 0.0))
-                            StackPanel.spacing 6.0
-                            StackPanel.children [
-                                // A click on the picture, or on its badge, opens the author's page, not the thread
-                                Border.create (Common.opensOnClick (AuthorId.toHex event.Author) (fun () -> dispatch (ViewAuthor event.Author)) @ [
-                                    Border.verticalAlignment VerticalAlignment.Top
-                                    Border.child (
-                                        Panel.create [
-                                            Panel.children [
-                                                Border.create (Attrs.avatar @ [
-                                                    Border.background (if hasPicture then Brushes.Transparent :> IBrush else Colors.avatarFromBytes authorBytes)
-                                                    Border.clipToBounds true
-                                                    Border.child (
-                                                        if hasPicture then
-                                                            profileImage author Dimensions.avatarSize Dimensions.avatarSize Stretch.UniformToFill
-                                                            :> Types.IView
-                                                        else
-                                                            TextBlock.create (Attrs.avatarText @ [
-                                                                TextBlock.text (
-                                                                    name
-                                                                    |> Option.map (fun n -> if n.Length > 0 then n.[0..0].ToUpper() else "?")
-                                                                    |> Option.defaultValue "?"
-                                                                )
-                                                            ])
-                                                    )
-                                                ])
-                                                // Last, so that the picture keeps its control when it comes or goes
-                                                if row.Followed.Contains (AuthorId.toHex event.Author) then Common.followBadge Dimensions.avatarSize
-                                            ]
-                                        ]
-                                    )
-                                ])
-                                if isRepost then
-                                    Border.create [
-                                        Border.horizontalAlignment HorizontalAlignment.Center
-                                        Border.background Brushes.Transparent
-                                        ToolTip.tip "A repost: the note it shares is under the reposter's name"
-                                        Border.child (icon repostIcon repostColor 18.0 false)
-                                    ]
+                        match reposted with
+                        | Some note -> repostPictures dispatch row author event noteAuthor note
+                        | None ->
+                            cardPicture dispatch row Dimensions.avatarSize author (cardName author event) event.Author [
+                                Border.dock Dock.Left
+                                Border.margin (Thickness(0.0, 0.0, 10.0, 0.0))
                             ]
-                        ]
                         StackPanel.create [
                             StackPanel.orientation Orientation.Vertical
                             StackPanel.spacing 5.0
                             StackPanel.children [
-                                DockPanel.create [
-                                    DockPanel.children [
-                                        TextBlock.create [
-                                            TextBlock.dock Dock.Left
-                                            TextBlock.fontWeight FontWeight.SemiBold
-                                            TextBlock.textTrimming TextTrimming.CharacterEllipsis
-                                            TextBlock.text (
-                                                name
-                                                |> Option.defaultValue (
-                                                    let npub = NostrService.formatAuthorId event.Author
-                                                    npub[..15] + "..."
-                                                )
-                                            )
+                                match reposted with
+                                | Some note ->
+                                    StackPanel.create [
+                                        StackPanel.spacing 2.0
+                                        StackPanel.children [
+                                            nameLine (cardName author event) event.Author true event.CreatedAt
+                                            nameLine (cardName noteAuthor note) note.Author false note.CreatedAt
                                         ]
-                                        if isRepost then
-                                            TextBlock.create (Attrs.tinyText @ [
-                                                TextBlock.dock Dock.Left
-                                                TextBlock.margin (Thickness(6.0, 0.0, 0.0, 0.0))
-                                                TextBlock.verticalAlignment VerticalAlignment.Center
-                                                TextBlock.foreground repostColor
-                                                TextBlock.text "reposted"
-                                            ])
-                                        // How old the note is; its date on hover
-                                        TextBlock.create (Attrs.tinyText @ [
-                                            TextBlock.margin (Thickness(8.0, 0.0, 0.0, 0.0))
-                                            TextBlock.verticalAlignment VerticalAlignment.Center
-                                            TextBlock.horizontalAlignment HorizontalAlignment.Left
-                                            Common.ageText event.CreatedAt
-                                            ToolTip.tip (Common.fullDate event.CreatedAt)
-                                        ])
                                     ]
-                                ]
-                                renderContent row.Profiles row.Events row.Previews quoteView clicks event.Content
+                                | None -> nameLine (cardName author event) event.Author isRepost event.CreatedAt
+                                if isRepost && reposted.IsNone then
+                                    TextBlock.create (Attrs.wrappedText @ [
+                                        TextBlock.foreground Colors.muted
+                                        TextBlock.text "The note it reposts has not arrived yet."
+                                    ])
+                                else
+                                    renderContent row.Profiles row.Events row.Previews quoteView clicks note.Content
                                 match bar with
                                 | Some bar -> bar
-                                | None when acceptsActions event -> noteActions row event dispatch
+                                | None when acceptsActions note -> noteActions row note dispatch
                                 | None -> ()
                             ]
                         ]
@@ -2153,6 +2217,9 @@ module Feed =
                 ]
             )
         ])
+        // Made again when the note it shows changes, as a repost's when its note arrives: its
+        // click and its menu keep the handlers they were made with
+        |> View.withKey (EventId.toHex note.Id)
 
     // Takes only dispatch besides the row: the feed list keeps this view from its first render
     let feedRowView dispatch (row: FeedRow) =
