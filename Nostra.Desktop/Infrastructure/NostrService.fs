@@ -324,9 +324,9 @@ module NostrService =
         | _ -> OtherEvent
 
     /// The kinds of events that tell someone something (see `notificationOf`): replies, quotes
-    /// and mentions (notes), comments (NIP-22), reactions, zap receipts, and NIP-04's direct
-    /// messages. Private messages (NIP-17) have a page of their own.
-    let notificationKinds = [ Kind.Text; Kind.Comment; Kind.Reaction; Kind.ZapReceipt; Kind.Encrypted ]
+    /// and mentions (notes), comments (NIP-22), reposts (NIP-18), reactions, zap receipts, and
+    /// NIP-04's direct messages. Private messages (NIP-17) have a page of their own.
+    let notificationKinds = [ Kind.Text; Kind.Comment; Kind.Repost; Kind.Reaction; Kind.ZapReceipt; Kind.Encrypted ]
 
     /// Whether an event may tell someone something: it is of a notification kind, and tags
     /// someone ("p"). Cheaper than `notificationOf`, which it comes before.
@@ -346,9 +346,21 @@ module NostrService =
                 | _ -> EventId.parse quoted |> Result.toOption
             | _ -> None)
 
+    // Whose note a repost (NIP-18) shares: the author of the note its content holds, else its last
+    // "p" tag. NIP-18 gives a repost one, the note's author; a reaction copies the note's other
+    // "p" tags before it, and a client may do the same with a repost.
+    let private repostedAuthorOf (repost: Event) =
+        match Decode.fromString Event.Decode.event repost.Content with
+        | Ok note -> Some (AuthorId.toHex note.PubKey)
+        | Error _ ->
+            repost.Tags
+            |> List.choose (function Tag ("p", key :: _) -> Some (key.ToLowerInvariant()) | _ -> None)
+            |> List.tryLast
+
     /// What an event of someone else's tells the account it tags ("p"), seen on `relays`:
     /// - a note that replies (NIP-10) to the account's note or in a thread it is in, that quotes
     ///   its note, or that only names it; a comment (NIP-22);
+    /// - a repost of its note (`repostedAuthorOf`);
     /// - a reaction to its note: NIP-25 makes the last "p" tag the reacted note's author, and
     ///   reactions also copy the other "p" tags of the note;
     /// - a zap of its note or of the account: the receipt's "p" tag names who was paid, and its
@@ -373,6 +385,9 @@ module NostrService =
             | Kind.Comment when byOthers ->
                 let note = toFeedEvent relays event
                 notification (Some event.PubKey) note.ReplyTo (Commented note)
+            | Kind.Repost when byOthers && repostedAuthorOf event = Some accountHex ->
+                repostedNote event
+                |> Option.bind (fun note -> notification (Some event.PubKey) (Some note) Reposted)
             | Kind.Reaction when byOthers && List.tryLast tagged = Some accountHex ->
                 reactionOf event
                 |> Option.bind (fun reaction -> notification (Some event.PubKey) (Some reaction.Note) (Reacted (NoteInteractions.emoji reaction, reaction.EmojiPicture)))
@@ -412,7 +427,7 @@ module NostrService =
         "notes-", "A list of notes: an author's or a hashtag's"
         "lookup-", "What Search looks for"
         "search-", "What Search looks for in what notes and profiles say (NIP-50), on the search relays"
-        "notifications-", "The account's notifications: replies, comments, quotes, mentions, reactions and zaps"
+        "notifications-", "The account's notifications: replies, comments, quotes, mentions, reposts, reactions and zaps"
         "messages-", "The account's private messages (NIP-17) and direct messages (NIP-04): a relay may want a login for them"
         "message-relays-", "The relays the members of a room receive private messages on, to send them a message"
         "notified-", "The notes notifications are about"
@@ -751,7 +766,7 @@ module NostrService =
         subscriptionId.StartsWith "notifications-" || subscriptionId.StartsWith "messages-"
 
     /// Subscribes, for the account, to what tags it ("p"): the newest notes and comments,
-    /// reactions and zap receipts, and what comes after. Each kind has a limit of its own, so
+    /// reposts, reactions and zap receipts, and what comes after. Each kind has a limit of its own, so
     /// reactions, the most numerous, leave room for the replies. Ndk keeps them open until the
     /// account is removed. Relays send what Ndk stored again, and Ndk ignores it: the stored
     /// notifications are read from Ndk. Messages are asked apart (`subscribeMessages`).
@@ -760,6 +775,7 @@ module NostrService =
             Filter.all |> Filter.kinds kinds |> Filter.referenceAuthor [ account ] |> Filter.limit count
         NdkClient.subscribe (Some account) (newSubscriptionId "notifications")
             [ tagging [ Kind.Text; Kind.Comment ] 100
+              tagging [ Kind.Repost ] 50
               tagging [ Kind.Reaction ] 100
               tagging [ Kind.ZapReceipt ] 50 ]
             ndk

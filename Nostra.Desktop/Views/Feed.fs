@@ -1881,8 +1881,9 @@ module Feed =
     // Two opening quotation marks, drawn filled: a dot and a tail each
     let quoteIcon = lazy (Geometry.Parse "M 6.5,3 Q 2.5,4.5 2.5,9.5 M 4.5,8.5 A 2,2 0 1 1 4.5,12.5 A 2,2 0 1 1 4.5,8.5 M 13.5,3 Q 9.5,4.5 9.5,9.5 M 11.5,8.5 A 2,2 0 1 1 11.5,12.5 A 2,2 0 1 1 11.5,8.5")
 
-    // Reposts are marked in green, as most clients mark them
-    let private repostColor = SolidColorBrush(Color.FromRgb(87uy, 187uy, 138uy)) :> IBrush
+    /// The green reposts are marked in, as most clients mark them: "reposted" in a card's header,
+    /// and a repost's notification
+    let repostColor = SolidColorBrush(Color.FromRgb(87uy, 187uy, 138uy)) :> IBrush
 
     let icon (geometry: Lazy<Geometry>) (brush: IBrush) (size: float) (filled: bool) =
         Path.create [

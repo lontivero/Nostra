@@ -2954,9 +2954,11 @@ module App =
             // sent an outdated version, which must not replace the newer one
             | ProfileEvent _ | ContactsEvent _ | RelayListEvent _ when not (NdkClient.isNewestOf event ndk) -> ()
             // What tags the account went to its notifications above. Its notes are not for the
-            // feed; its reactions and zaps count for their notes, as anywhere.
+            // feed, nor its reposts, by anyone; they, its reactions and zaps count for their notes,
+            // as anywhere.
             | update when isNotificationsSubscription subscriptionId ->
                 match update with
+                | RepostEvent (_, repost) -> toFeed (Feed.RepostReceived repost)
                 | ReactionEvent reaction -> toFeed (Feed.ReactionReceived reaction)
                 | ZapEvent zap -> toFeed (Feed.ZapReceived zap)
                 | _ -> ()

@@ -32,7 +32,7 @@ A desktop client for nostr, written in F# with [Avalonia](https://avaloniaui.net
   follow, their npub and nprofile with QR codes, their relays and the lists they published. From
   there: their notes, their articles, Follow, Mute, Message, and Feed, which shows their home
   feed as they see it.
-* **Notifications**: replies, mentions, quotes, reactions and zaps, with an unread count.
+* **Notifications**: replies, mentions, quotes, reposts, reactions and zaps, with an unread count.
 * **Search** for words on your search relays (NIP-50), or paste an npub, nprofile, note, nevent,
   naddr or NIP-05 address to open it. Notes and profiles that repeat a text show once.
 * **Lists of notes**: a hashtag's, an author's, or everything a relay has.

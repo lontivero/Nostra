@@ -1155,11 +1155,16 @@ event of someone else's that tags it ("p"), read by `NostrService.notificationOf
 "Replied to your note", or "in a thread you are in" when the note it answers is someone else's;
 "your article" or "your comment" when it is about one, for reactions and zaps too),
 comments (NIP-22), quotes (a "q" tag naming the account as the author, or no author), mentions (a
-note that tags it without replying or quoting), reactions (only when the last "p" tag is the
+note that tags it without replying or quoting), reposts (NIP-18, kind 6: of the account's note,
+the author of the note the content holds, else the last "p" tag; `Reposted`, "reposted your
+note", drawn as a reaction is, with the feed's repost icon and green, `Feed.repostColor`),
+reactions (only when the last "p" tag is the
 account, as NIP-25 says: reactions copy the reacted note's other "p" tags), zaps (the receipt's "p"
 is who was paid; a zap of the profile has no note) and NIP-04 direct messages (kind 4), which the
 app does not read: the card points to Messages. Private messages (NIP-17) are not notifications:
-they have a page of their own (see Private messages). Reposts are not notifications.
+they have a page of their own (see Private messages). Generic reposts (kind 16) are read nowhere.
+The spam filter does not judge reposts, reactions or zaps (its rules are for notes and comments):
+those of authors the account does not follow notify too.
 - `showAccount` opens `subscribeNotifications` (ids prefixed "notifications-", a limit for each
   group of kinds so reactions leave room for replies; kept until Ndk removes the account). NIP-04
   messages come with the gift wraps, in a subscription of their own ("messages-", see Private
@@ -1174,8 +1179,8 @@ they have a page of their own (see Private messages). Reposts are not notificati
   subscription brought it: a reply in the feed or a thread is a notification too
   (`NotificationReceived`). What Search or a relay's feed brought skipped the spam filter
   (`NdkClient.isUncurated`): it notifies only if `NdkClient.accepted` takes it, or a stranger's
-  spam that tags the account would come through. The notifications subscription's notes go to no feed; its reactions
-  and zaps count for their notes as anywhere.
+  spam that tags the account would come through. The notifications subscription's notes and
+  reposts go to no feed; its reposts, reactions and zaps count for their notes as anywhere.
 - `receiveNotifications` sends the notes among them to `Feed.ThreadNotesReceived` (the page draws
   them with `Feed.noteCard`, from the feed's cache) and asks for the profiles of who did them
   (`Feed.ProfilesWanted`). The notes they are about are wanted once (`NotesWanted`), batched

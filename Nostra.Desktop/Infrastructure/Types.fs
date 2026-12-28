@@ -332,6 +332,8 @@ type NotificationAction =
     /// A reaction (NIP-25) to the account's note, as `NoteInteractions.emoji` shows it, with the
     /// picture of its custom emoji (NIP-30)
     | Reacted of emoji: string * picture: string option
+    /// A repost (NIP-18, kind 6) of the account's note
+    | Reposted
     /// A zap (NIP-57) of the account's note, or of the account
     | Zapped of sats: int64 * comment: string
     /// A direct message (NIP-04, kind 4). The app cannot read it yet.
@@ -354,7 +356,7 @@ module Notification =
     let note (notification: Notification) =
         match notification.Action with
         | Replied note | Commented note | Quoted note | Mentioned note -> Some note
-        | Reacted _ | Zapped _ | DirectMessage -> None
+        | Reacted _ | Reposted | Zapped _ | DirectMessage -> None
 
 /// When an account last looked at its notifications: the ones that came after are new
 type NotificationsSeen = {
