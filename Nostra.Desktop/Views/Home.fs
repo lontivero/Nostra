@@ -585,6 +585,8 @@ module Home =
             let newFeed, _ = Feed.update (Feed.ProfileUpdated (authorBytes, profile)) model.Feed
             { model with Feed = newFeed }, NoOp
 
+        // A note is signed with the account's secret key: the button is disabled without it
+        | OpenComposer when not model.Feed.CanPublish -> model, NoOp
         | OpenComposer ->
             { model with ComposerOpen = true }, NoOp
 
@@ -739,7 +741,8 @@ module Home =
 
     let private plusSign = lazy (Geometry.Parse "M 0,9 L 18,9 M 9,0 L 9,18")
 
-    let private composeButton dispatch =
+    /// Disabled, with the reason, without the account's secret key, as every action that needs it
+    let private composeButton (canPublish: bool) dispatch =
         Border.create [
             Border.horizontalAlignment HorizontalAlignment.Left
             Border.verticalAlignment VerticalAlignment.Bottom
@@ -756,7 +759,7 @@ module Home =
                     Button.init keepColor
                     Button.horizontalContentAlignment HorizontalAlignment.Center
                     Button.verticalContentAlignment VerticalAlignment.Center
-                    ToolTip.tip "New note"
+                    yield! Common.blockedBy (Common.needsSecretKey canPublish "publish notes") "New note"
                     Button.onClick (fun _ -> dispatch OpenComposer)
                     Button.content (
                         Path.create [
@@ -1041,8 +1044,8 @@ module Home =
             Button.dock Dock.Left
             Button.margin (Thickness(0.0, 0.0, 8.0, 0.0))
             Button.content "Attach"
-            ToolTip.tip "Upload pictures or videos from your disk. You can also paste them, or drop them on the compose box."
-            Button.isEnabled canPublish
+            yield! Common.blockedBy (Common.needsSecretKey canPublish "upload files")
+                "Upload pictures or videos from your disk. You can also paste them, or drop them on the compose box."
             Button.onClick (fun e ->
                 match e.Source with
                 | :? Visual as button ->
@@ -1156,7 +1159,9 @@ module Home =
                                                 Button.create (Attrs.primaryButton @ [
                                                     Button.content (if isReply then "Send reply" else "Send note")
                                                     // A file still uploading would be missing from the note
-                                                    Button.isEnabled (canPublish && model.ComposeText.Trim().Length > 0 && not (isUploading model))
+                                                    yield! Common.blockedUntil (Common.needsSecretKey canPublish "publish notes")
+                                                        (model.ComposeText.Trim().Length > 0 && not (isUploading model))
+                                                        "Sign it and publish it on your relays"
                                                     Button.onClick (fun _ -> dispatch SendNote)
                                                 ])
                                             ]
@@ -1328,7 +1333,7 @@ module Home =
 
                 // Over the feed or a thread, unless the compose box is open
                 match model.Pages with
-                | ([] | ThreadPage _ :: _) when not model.ComposerOpen -> composeButton dispatch
+                | ([] | ThreadPage _ :: _) when not model.ComposerOpen -> composeButton canPublish dispatch
                 | _ -> ()
             ]
         ]

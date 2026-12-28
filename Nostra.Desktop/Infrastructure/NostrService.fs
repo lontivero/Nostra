@@ -507,14 +507,21 @@ module NostrService =
             | Tag ("t", value :: _) -> String.Equals(value, hashtag, StringComparison.OrdinalIgnoreCase)
             | _ -> false)
 
+    /// The kinds a list of notes shows: an author's has their reposts (NIP-18, kind 6) too, as the
+    /// feed does; a hashtag's does not (a repost carries no hashtag), nor a relay's
+    let noteListKinds (source: NoteSource) =
+        match source with
+        | ByAuthor _ -> [ Kind.Text; Kind.Repost ]
+        | WithHashtag _ | OnRelay _ -> [ Kind.Text ]
+
     /// Asks the relays once for the newest notes of a list, or for those posted until a time,
     /// `count` from each relay. `relays` are asked too, as for an author the ones they write to.
     /// A hashtag is asked for as clients tag it (NIP-24: lowercase) and as it was written. A
-    /// relay's notes are asked of that relay alone.
+    /// relay's notes are asked of that relay alone. Of the kinds `noteListKinds` gives.
     let subscribeNoteList (ndk: NdkClient.NdkClient) (account: AuthorId option) (relays: string list) (source: NoteSource) (until: DateTime option) (count: int) =
         let filter =
             Filter.all
-            |> Filter.notes
+            |> Filter.kinds (noteListKinds source)
             |> fun filter ->
                 match source with
                 | ByAuthor author -> Filter.authors [ author ] filter

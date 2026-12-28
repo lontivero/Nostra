@@ -902,7 +902,7 @@ module Messages =
                             Button.margin (Thickness(8.0, 0.0, 0.0, 0.0))
                             Button.padding (Thickness(16.0, 8.0))
                             Button.content "Send"
-                            Button.isEnabled (cannotSend.IsNone && not (String.IsNullOrWhiteSpace draft))
+                            yield! Common.blockedUntil cannotSend (not (String.IsNullOrWhiteSpace draft)) "Seal it and send it to their relays for private messages, and to yours"
                             Button.onClick (fun _ -> dispatch Send)
                         ])
                         TextBox.create [
@@ -1086,11 +1086,13 @@ module Messages =
         :> IView
 
     // The box that starts a room: the people picked, the box, the addresses being looked up and
-    // the people listed for the name typed
+    // the people listed for the name typed. Disabled, with the reason, without the account's
+    // secret key: what is written in a room is sealed and signed with it.
     let private newRoomView (store: DomainStore) (feed: Feed.Model) (follows: AuthorId -> bool) (model: Model) dispatch : IView =
         let suggested = suggestionsFor store feed follows model
         let chosen = if suggested.IsEmpty then 0 else ((model.Suggested % suggested.Length) + suggested.Length) % suggested.Length
         let choices = { Authors = suggested |> List.map _.AuthorId; Chosen = chosen }
+        let blocked = Common.needsSecretKey feed.CanPublish "send private messages"
         StackPanel.create [
             StackPanel.spacing 4.0
             StackPanel.children [
@@ -1104,14 +1106,16 @@ module Messages =
                             Button.dock Dock.Right
                             Button.margin (Thickness(6.0, 0.0, 0.0, 0.0))
                             Button.content "Start"
-                            Button.isEnabled ((model.NewRoom.Trim() <> "" || not model.Picked.IsEmpty) && model.Lookup.IsNone)
+                            yield! Common.blockedUntil blocked
+                                ((model.NewRoom.Trim() <> "" || not model.Picked.IsEmpty) && model.Lookup.IsNone)
+                                "Open the room with the people typed or picked"
                             Button.onClick (fun _ -> dispatch StartRoom)
                         ]
                         TextBox.create [
                             TextBox.placeHolderText (if model.Picked.IsEmpty then "Name, name@domain or npub" else "Add someone, or Start")
                             TextBox.text model.NewRoom
                             TextBox.tag choices
-                            ToolTip.tip "Who it is with: a name, to pick among the people the app knows; a NIP-05 address (name@domain), looked up as you start; an npub, nprofile or hex public key. Several, apart by spaces, for a group."
+                            yield! Common.blockedBy blocked "Who it is with: a name, to pick among the people the app knows; a NIP-05 address (name@domain), looked up as you start; an npub, nprofile or hex public key. Several, apart by spaces, for a group."
                             TextBox.onTextChanged (UpdateNewRoom >> dispatch)
                             TextBox.init (fun box ->
                                 // Before the box moves its caret: the arrows go through the people
@@ -1242,6 +1246,8 @@ module Messages =
                                                 Button.verticalAlignment VerticalAlignment.Center
                                                 Button.margin (Thickness(12.0, 0.0, 0.0, 0.0))
                                                 Button.content "Set up message relays"
+                                                // Settings cannot change the list without the key
+                                                yield! Common.blockedBy (Common.needsSecretKey feed.CanPublish "change its message relays") "Add them in Settings > Relays"
                                                 Button.onClick (fun _ -> dispatch SetUpRelays)
                                             ])
                                             TextBlock.create (Attrs.wrappedText @ [

@@ -217,8 +217,9 @@ module Author =
     /// The picture over the banner's lower edge, then the name, NIP-05, whether they follow the
     /// current account, and the buttons to view their notes and their feed, and to follow them.
     /// `followBlocked`: why the account's follow list cannot change now, if it cannot. `own`: what
-    /// Settings > Account adds to the account's own page.
-    let private head (model: Model) (profile: UserProfile option) (isFollowed: bool) (followBlocked: string option) (isMuted: bool) (muteBlocked: string option) (own: Own option) dispatch : IView =
+    /// Settings > Account adds to the account's own page. `canPublish`: the account has its secret
+    /// key here, which a message needs.
+    let private head (model: Model) (profile: UserProfile option) (isFollowed: bool) (followBlocked: string option) (isMuted: bool) (muteBlocked: string option) (canPublish: bool) (own: Own option) dispatch : IView =
         let details = model.Details
         let isYou = details |> Option.exists _.IsYou
         let isEditing = own |> Option.exists _.Editing.IsSome
@@ -288,35 +289,29 @@ module Author =
                             Button.create (Attrs.secondaryButton @ [
                                 Button.padding (Thickness(14.0, 6.0))
                                 Button.content "Feed"
-                                if followsNobody model then
-                                    Button.isEnabled false
-                                    Builder.AttrBuilder<Button>.CreateProperty<bool>(ToolTip.ShowOnDisabledProperty, true, ValueNone)
-                                    ToolTip.tip "No follow list was found for them: their home feed, the notes of the accounts they follow, would be empty. Their own notes are under Notes."
-                                else
-                                    ToolTip.tip "Their home feed, the notes of the accounts they follow, as if their account were added. Read only, and not added to your accounts."
+                                yield! Common.blockedBy
+                                    (if followsNobody model then
+                                        Some "No follow list was found for them: their home feed, the notes of the accounts they follow, would be empty. Their own notes are under Notes."
+                                     else None)
+                                    "Their home feed, the notes of the accounts they follow, as if their account were added. Read only, and not added to your accounts."
                                 Button.onClick (fun _ -> dispatch ViewFeed)
                             ])
-                            // A private message (NIP-17): only they and the account can read it
+                            // A private message (NIP-17): only they and the account can read it.
+                            // It is sealed and signed with the account's secret key.
                             Button.create (Attrs.secondaryButton @ [
                                 Button.padding (Thickness(14.0, 6.0))
                                 Button.content "Message"
-                                ToolTip.tip "Send them a private message (NIP-17): only they can read it, and no one else can tell you wrote to them."
+                                yield! Common.blockedBy (Common.needsSecretKey canPublish "send private messages")
+                                    "Send them a private message (NIP-17): only they can read it, and no one else can tell you wrote to them."
                                 Button.onClick (fun _ -> dispatch WriteMessage)
                             ])
                             // Whom the account follows: its follow list, published on its relays
                             Button.create ((if isFollowed then Attrs.secondaryButton else Attrs.primaryButton) @ [
                                 Button.padding (Thickness(14.0, 6.0))
                                 Button.content (if isFollowed then "Unfollow" else "Follow")
-                                match followBlocked with
-                                | Some reason ->
-                                    Button.isEnabled false
-                                    Builder.AttrBuilder<Button>.CreateProperty<bool>(ToolTip.ShowOnDisabledProperty, true, ValueNone)
-                                    ToolTip.tip reason
-                                | None ->
-                                    Button.isEnabled true
-                                    ToolTip.tip (
-                                        if isFollowed then "Take them out of your follow list: your feed no longer asks for their notes."
-                                        else "Add them to your follow list, which is published on your relays: your feed shows their notes.")
+                                yield! Common.blockedBy followBlocked (
+                                    if isFollowed then "Take them out of your follow list: your feed no longer asks for their notes."
+                                    else "Add them to your follow list, which is published on your relays: your feed shows their notes.")
                                 // A handler is kept from the first render unless told: the button changes its meaning
                                 Button.onClick ((fun _ -> dispatch (ChangeFollow (not isFollowed))), SubPatchOptions.OnChangeOf isFollowed)
                             ])
@@ -324,16 +319,9 @@ module Author =
                             Button.create (Attrs.secondaryButton @ [
                                 Button.padding (Thickness(14.0, 6.0))
                                 Button.content (if isMuted then "Unmute" else "Mute")
-                                match muteBlocked with
-                                | Some reason ->
-                                    Button.isEnabled false
-                                    Builder.AttrBuilder<Button>.CreateProperty<bool>(ToolTip.ShowOnDisabledProperty, true, ValueNone)
-                                    ToolTip.tip reason
-                                | None ->
-                                    Button.isEnabled true
-                                    ToolTip.tip (
-                                        if isMuted then "Take them out of your mute list: their notes show again."
-                                        else "Add them to your mute list, privately: only you can read it. Their notes, replies and notifications no longer show.")
+                                yield! Common.blockedBy muteBlocked (
+                                    if isMuted then "Take them out of your mute list: their notes show again."
+                                    else "Add them to your mute list, privately: only you can read it. Their notes, replies and notifications no longer show.")
                                 Button.onClick ((fun _ -> dispatch (ChangeMute (not isMuted))), SubPatchOptions.OnChangeOf isMuted)
                             ])
                     ]
@@ -545,7 +533,7 @@ module Author =
             StackPanel.contextMenu (Feed.openWithMenu feed.Applications (Shareable.encodeNpub model.Author))
             StackPanel.children [
                 banner model.Author feed.Pictures.ProfilePictures bannerUrl
-                head model profile isFollowed followBlocked (Mutes.hidesAuthor model.Author feed.Mutes) muteBlocked own dispatch
+                head model profile isFollowed followBlocked (Mutes.hidesAuthor model.Author feed.Mutes) muteBlocked feed.CanPublish own dispatch
                 // Always there, so the cards after it keep their controls
                 StackPanel.create [
                     StackPanel.orientation Orientation.Vertical

@@ -369,6 +369,12 @@ wiring in `MainWindow`. Folders, in compile order:
     actions and a description), `sideBySide`, `withQrCode` (a QR code beside fields) and
     `besideFields` (another picture there, such as the hidden secret key's placeholder).
     `emojiFont` and `emojiShown` draw an emoji alone in color (see Reactions).
+    `blockedBy` (and `blockedUntil`, for an action that also waits for a text or an upload) is how
+    every action that cannot be done now looks: shown, disabled, with the reason on hover
+    (`ShowOnDisabled`); a control given it takes no other `isEnabled` or tip. `iconButton` fades
+    a disabled icon button (Fluent gave it a box that looked pressed). `noSecretKey action` is the
+    reason of everything that needs the secret key ("This account has no secret key here: it
+    cannot ..."), and `needsSecretKey canPublish action` gives it only without the key.
     `opensOnClick` makes a control act on a left click and marks the press handled: every
     profile picture opens its author's page with it (`Feed.ViewAuthor`), except the account switcher's.
     `ageText` is a TextBlock's text saying how old a note is (`age`: now, 1m, 17h, 2d, 3w, 9mo, 1y),
@@ -407,8 +413,15 @@ wiring in `MainWindow`. Folders, in compile order:
   account's emoji once it reacted, see Reactions), and so is the bookmark at its bottom right
   (`Feed.bookmarkButton`, filled once bookmarked; also on the right of a thread's counts row; see
   Mute list and bookmarks).
-  - A repost (kind 6) has the repost icon, in green, under the reposter's picture, and "reposted"
-    after their name. The note it reposts is drawn as a quote.
+  - A repost (kind 6) is one card with the note it shares (`Feed.repostedNote`), as Amethyst
+    draws a boost, not a card around a quote. The reposter's picture has the note author's,
+    smaller, over its bottom right corner, in a ring of `Colors.contentBackground`
+    (`repostPictures`). The column stays as wide as a note's, so the text lines up. The header has
+    two lines: the reposter's name, "reposted" in green and the repost's age, then the author's
+    name and the note's age. Then come the note's content and buttons. Its menu, a click and
+    `FeedRow.YourReaction` are the note's. Until the note arrives, the reposter's line says it is
+    on its way. The card is keyed by the note it shows (`View.withKey`): it kept the handlers of
+    its first render, and a click opened the repost's thread.
   - Settings' tabs (`Settings.SettingsTab`, declared in their order): Account, which Settings opens
     on, Relays, Follows, Muted (see Mute list and bookmarks), Media, Content and Appearance (empty yet).
   - Settings > Account is the account's own author page (`Author.content`, see Author page): its
@@ -439,9 +452,11 @@ wiring in `MainWindow`. Folders, in compile order:
   - Quoted notes are drawn as cards inside the note, two levels deep (`maxQuoteDepth`). The level
     below is a short card with the author and first lines, and so is a quote that has not arrived.
     `Feed.Model.QuotedNotes` maps each quoted note to its depth: a quoted note asks for its own
-    quotes one level deeper. Highlights (kind 9802) can be quoted too (`isQuotable`).
+    quotes one level deeper. A repost's note is drawn at the repost's level, so its depth is 0
+    (`quotesBelow`). Highlights (kind 9802) can be quoted too (`isQuotable`).
   - The compose box is hidden until the round accent-colored "+" button in the feed's bottom-left
-    corner opens it (`ComposerOpen`). It then sits at the top of the feed.
+    corner opens it (`ComposerOpen`). It then sits at the top of the feed. Without the secret key
+    the button is disabled, and so are Attach and Send.
   - It opens by itself for a reply, a quote or a failed publish (`RestoreDraft`), and closes on send
     or cancel. What is sent is trimmed.
   - A picture or video pasted in it, dropped on it or chosen with "Attach" is uploaded to the
@@ -504,8 +519,10 @@ button (`Feed.InspectEvent`, see Event Info).
   dropped (`classifyEvent`). Comment cards have no Reply, Repost or Quote (`Feed.acceptsActions`):
   a reply to a comment must be a comment, which the app cannot publish yet.
 - The thread reuses the feed's cards: `Feed.feedRow` and `Feed.noteCard` (its `bar` replaces the
-  buttons). Its counts row has the react button, and a click on an emoji's chip reacts with it (see
-  Reactions). There is no zapping yet.
+  buttons). Its counts row has the replies and reposts beside the feed's icons for them
+  (`Feed.replyIcon`, `Feed.repostIcon`), which act as its buttons, the react button, and a click on
+  an emoji's chip reacts with it (see Reactions). There is no
+  zapping yet.
 
 **Pages over the feed.** Nothing floats over the feed: what a note's menu opens is a page in its
 place. `Home.Model.Pages` is a stack, the page on top first: `ThreadPage`, `AuthorPage`,
@@ -549,8 +566,10 @@ emoji (`typedReaction`: one text element, not a letter, digit or mark) and, once
   account) brings the rest, those made in other clients too. A deletion from any subscription goes
   to the feed (`DeletionEvent`, `Feed.ReactionsDeleted`).
 - `Feed.Model.Account` and `CanPublish` (the account shown has its secret key) are set after every
-  update (App's `withFeedAccount`, `Feed.withAccount`). A row carries `YourReaction` and `CanReact`;
-  without the key the button is disabled with the reason.
+  update (App's `withFeedAccount`, `Feed.withAccount`). A row carries `YourReaction` and
+  `CanPublish`; without the key the react button is disabled with the reason, as are Reply,
+  Repost and Quote (buttons and menu items), the thread's counts and its emoji chips, and
+  `Feed.update` ignores them.
 - Emoji alone (the button, the picker, the chips) use `Common.emojiFont`, the color emoji fonts
   first: DejaVu Sans holds the smileys and drew them in monochrome. A character followed by U+FE0F
   (❤️) is drawn without the selector (`emojiShown`): with it, Avalonia drew a white heart. What is
@@ -623,7 +642,8 @@ Event Info (`Feed.InspectEvent`).
   too. "Feed" visits their account (see Multiple accounts): it shows their home feed without adding
   them. It is disabled once the search ends without a follow list (`Author.followsNobody`): that
   feed would be empty. "Message" opens the Messages page on the account's room with them
-  (`Author.MessageTo`, Home's `MessageTo`, App's `WriteTo`; see Private messages). "Follow" or
+  (`Author.MessageTo`, Home's `MessageTo`, App's `WriteTo`; see Private messages), and is
+  disabled without the secret key. "Follow" or
   "Unfollow" changes the account's follow list (see Follows), and is disabled, with the reason
   (`Follows.whyNotEditable`), while it cannot change. Feed and Message are not on the account's own page.
 - The profile comes from the feed's caches (`Feed.profileOf`). The rest (`Author.Details`) is read
@@ -656,8 +676,9 @@ list it is (a click opens their page) and when they published it.
   documents (`relaysShown`).
 - Settings' lists are not opened here: Settings shows them, and their Info opens Event Info.
 
-**Lists of notes** (`NoteList.fs`). A `NotesPage` lists kind 1 notes, newest first, drawn with the
-feed's cards (`Feed.feedRowView`): an author's notes, replies included ("Notes" on their page),
+**Lists of notes** (`NoteList.fs`). A `NotesPage` lists notes, newest first, drawn with the
+feed's cards (`Feed.feedRowView`): an author's notes, replies and reposts included ("Notes" on their
+page; `NostrService.noteListKinds`: kinds 1 and 6 for an author, 1 for the others),
 the notes tagged with a hashtag (a click on one in a note: `Feed.ViewHashtag`, then
 `Feed.OpenHashtag`), or the notes a relay has, whoever posted them ("Feed" on its page). Its
 `NoteSource` says which (`ByAuthor`, `WithHashtag`, `OnRelay`, in `Types.fs`). A click
@@ -666,7 +687,8 @@ on a note opens its thread over the page.
   the page) for `NoteList.pageSize` notes from each relay: the relays the app reads, and for an
   author the ones they write to and those a pasted code named. A hashtag is asked for as a "t"
   tag, lowercase and as written: relays do not find a note that only writes it in its text.
-  A relay's notes are asked of that relay alone (`NdkClient.subscribeOnly`).
+  A relay's notes are asked of that relay alone (`NdkClient.subscribeOnly`). An author's reposts
+  go to the page as its notes do, and count for the note they share (`Feed.RepostReceived`).
 - `NoteList.shown`: the list shows notes only down to the `pageSize`th newest it received until
   the time asked. A relay with more notes than a page can only miss notes older than that, so
   nothing above it is missing; the notes below wait for the next load. "Load older notes" asks
@@ -1142,7 +1164,9 @@ them up.
   listed (`typedName`): anyone can write any address in their profile. It is looked up as the
   room starts (`ResolveAddresses`, App's `lookupNip05`, answered with `AddressResolved`), and the
   room opens once every address names a key; a failure shows under the box. Typing again
-  forgets the lookup.
+  forgets the lookup. Without the secret key the box and Start are disabled, with the reason,
+  and so is the card's "Set up message relays" (Settings could not change the list): no message
+  could be sealed.
 - Unread: someone else's message dated after both `MessagesRead.Since` (when the app first opened
   the account's messages: older ones count as read) and the room's time in `MessagesRead.Rooms`. The
   room shown is read up to its newest message while the page is shown (`markRead`), saved in
@@ -1223,7 +1247,11 @@ to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App 
 - `leaveAccount` removes the old account from Ndk and resets its per-account state with each
   module's `forAnotherAccount` or `init`. Caches survive.
 - Notes from subscriptions of an account that is no longer current are dropped.
-- Accounts without a secret key are read-only.
+- Accounts without a secret key are read-only. Every action that needs the key stays where it
+  is, disabled, with `Common.noSecretKey`'s reason on hover (`Common.blockedBy`): the note cards'
+  actions, the compose button, an author page's Message, Follow and Mute, the Messages page's
+  Start, Edit profile. Settings' lists disable their boxes, with the reason in a note, and hide
+  their rows' buttons, as they do while `Searching`.
 - Ndk logs in (NIP-42) as the account shown only: `showAccount` gives it the account's key
   (`NdkClient.setSigner`), `leaveAccount` takes it back, and `followSecretKey` (which wraps
   `update` like `saveAccounts`) tells it when the account shown is given its key or stripped of it.

@@ -68,7 +68,7 @@ module PrivateList =
     /// Why the list cannot change now, if it cannot. `what` names it ("mute list", "bookmarks").
     /// `canPublish`: the account has its secret key here.
     let whyNotEditable (canPublish: bool) (what: string) (model: Model) =
-        if not canPublish then Some $"This account has no secret key here: its {what} cannot change."
+        if not canPublish then Some (Common.noSecretKey $"change its {what}")
         elif model.Status = AccountList.Searching then
             Some $"Looking for your {what} on your relays: it can change once they answer."
         else

@@ -220,16 +220,9 @@ module RelayPage =
                             Button.margin (Thickness(16.0, 0.0, 0.0, 0.0))
                             Button.padding (Thickness(14.0, 6.0))
                             Button.content (if listed.IsSome then "Remove from your relays" else "Add to your relays")
-                            match listBlocked with
-                            | Some reason ->
-                                Button.isEnabled false
-                                Builder.AttrBuilder<Button>.CreateProperty<bool>(ToolTip.ShowOnDisabledProperty, true, ValueNone)
-                                ToolTip.tip reason
-                            | None ->
-                                Button.isEnabled true
-                                ToolTip.tip (
-                                    if listed.IsSome then "Take it out of your relay list, which is published on your relays."
-                                    else "Add it to your relay list, to read and write: Settings > Relays changes that. The list is published on your relays.")
+                            yield! Common.blockedBy listBlocked (
+                                if listed.IsSome then "Take it out of your relay list, which is published on your relays."
+                                else "Add it to your relay list, to read and write: Settings > Relays changes that. The list is published on your relays.")
                             // A handler is kept from the first render unless told: the button changes its meaning
                             Button.onClick ((fun _ -> dispatch (ChangeListed listed.IsNone)), SubPatchOptions.OnChangeOf listed.IsNone)
                         ])

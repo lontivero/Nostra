@@ -277,13 +277,38 @@ module Thread =
             Border.child content
         ]
 
-    let private countButton (label: string) (msg: Feed.Msg) feedDispatch =
+    // A count beside the icon of the feed's button for it (`Feed.replyIcon`, `Feed.repostIcon`)
+    let private countContent (geometry: Lazy<Geometry>) (count: int) : IView =
+        StackPanel.create [
+            StackPanel.orientation Orientation.Horizontal
+            StackPanel.spacing 5.0
+            StackPanel.children [
+                Feed.icon geometry Colors.muted 16.0 false
+                TextBlock.create (Attrs.caption @ [
+                    TextBlock.verticalAlignment VerticalAlignment.Center
+                    TextBlock.text (string count)
+                ])
+            ]
+        ]
+
+    // The count of the note's replies or reposts, which acts as the feed's button of that icon:
+    // disabled, with the reason, without the account's secret key (`action` completes "it cannot ...")
+    let private countButton (geometry: Lazy<Geometry>) (count: int) (tip: string) (canPublish: bool) (action: string) (msg: Feed.Msg) feedDispatch =
+        let blocked = Common.needsSecretKey canPublish action
         Button.create [
-            Button.content label
-            Button.padding (Thickness(8.0, 2.0))
-            Button.background Brushes.Transparent
-            Button.foreground Colors.muted
+            Button.content (countContent geometry count)
+            Button.padding (Thickness(8.0, 4.0))
+            yield! Common.iconButton blocked
+            yield! Common.blockedBy blocked tip
             Button.onClick (fun _ -> feedDispatch msg)
+        ]
+
+    // The same count, for a note that takes no reply or repost here
+    let private countLabel (geometry: Lazy<Geometry>) (count: int) =
+        Border.create [
+            Border.padding (Thickness(8.0, 4.0))
+            Border.verticalAlignment VerticalAlignment.Center
+            Border.child (countContent geometry count)
         ]
 
     let private mutedText (text: string) =
@@ -301,7 +326,7 @@ module Thread =
         let yourEmoji = yours |> Option.map NoteInteractions.emoji
         let yourPicture = yours |> Option.bind _.EmojiPicture
         let pictures = focus.Card.Pictures.NotePictures
-        let canReact = Feed.acceptsActions note && focus.Card.CanReact
+        let canReact = Feed.acceptsActions note && focus.Card.CanPublish
         StackPanel.create [
             StackPanel.spacing 6.0
             StackPanel.margin (Spacing.top 4.0)
@@ -344,11 +369,11 @@ module Thread =
                         WrapPanel.create [
                             WrapPanel.children [
                                 let canAct = Feed.acceptsActions note
-                                if canAct then countButton $"↩ {focus.Replies}" (Feed.ReplyRequested note) feedDispatch
-                                else mutedText $"↩ {focus.Replies}"
-                                if canAct then countButton $"⇄ {focus.Reposts}" (Feed.RepostRequested note) feedDispatch
-                                else mutedText $"⇄ {focus.Reposts}"
-                                if canAct then Feed.reactButton note yours focus.Card.CanReact pictures feedDispatch
+                                if canAct then countButton Feed.replyIcon focus.Replies "Reply" focus.Card.CanPublish "reply" (Feed.ReplyRequested note) feedDispatch
+                                else countLabel Feed.replyIcon focus.Replies
+                                if canAct then countButton Feed.repostIcon focus.Reposts "Repost" focus.Card.CanPublish "repost" (Feed.RepostRequested note) feedDispatch
+                                else countLabel Feed.repostIcon focus.Reposts
+                                if canAct then Feed.reactButton note yours focus.Card.CanPublish pictures feedDispatch
                                 TextBlock.create (Attrs.caption @ [
                                     TextBlock.verticalAlignment VerticalAlignment.Center
                                     TextBlock.margin (Thickness(8.0, 0.0))
@@ -366,7 +391,9 @@ module Thread =
                                     let isYours = yourEmoji = Some group.Emoji && yourPicture = group.Picture
                                     let names = String.Join("\n", group.Names)
                                     let tip =
-                                        if not canReact then names
+                                        // Said as the react button says it
+                                        if canAct && not focus.Card.CanPublish then names + "\n\n" + Common.noSecretKey "react"
+                                        elif not canReact then names
                                         elif isYours then $"{names}\n\nClick to take your reaction back."
                                         else $"{names}\n\nClick to react with {group.Emoji}."
                                     // The emoji font draws emojis wider than they measure: the count goes

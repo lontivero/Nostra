@@ -181,7 +181,7 @@ module ProfileEditor =
 
     /// Why the profile cannot be changed now, if it cannot
     let whyNotEditable (canPublish: bool) (model: Model) =
-        if not canPublish then Some "This account has no secret key here: its profile cannot be changed."
+        if not canPublish then Some (Common.noSecretKey "change its profile")
         elif not (isEditable model) then Some "Looking for your profile on your relays: it can be changed once they answer."
         else None
 
@@ -298,23 +298,13 @@ module ProfileEditor =
 
     // ---- View ----
 
-    let private showOnDisabled =
-        Builder.AttrBuilder<Button>.CreateProperty<bool>(ToolTip.ShowOnDisabledProperty, true, ValueNone)
-
     // A button of the page's head, as Notes is. Each has a key: a handler is kept from the first
     // render, and these take each other's places as the form opens and closes.
     let private headButton (key: string) (primary: bool) (text: string) (whyNot: string option) (tip: string) (onClick: unit -> unit) : IView =
         Button.create ((if primary then Attrs.primaryButton else Attrs.secondaryButton) @ [
             Button.padding (Thickness(14.0, 6.0))
             Button.content text
-            match whyNot with
-            | Some reason ->
-                Button.isEnabled false
-                showOnDisabled
-                ToolTip.tip reason
-            | None ->
-                Button.isEnabled true
-                ToolTip.tip tip
+            yield! Common.blockedBy whyNot tip
             Button.onClick (fun _ -> onClick ())
         ])
         |> View.withKey key
