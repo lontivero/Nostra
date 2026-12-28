@@ -433,7 +433,7 @@ module Notifications =
                                     ])
                                 | None -> ()
                                 match notification.About with
-                                | Some eventId -> Feed.shortQuoteCard (fun _ -> card.AboutAuthor) card.About eventId 2
+                                | Some eventId -> Feed.shortQuoteCard (fun _ -> card.AboutAuthor) card.About (Content.EventPart (eventId, [], None)) 2
                                 | None -> ()
                             ]
                         ]

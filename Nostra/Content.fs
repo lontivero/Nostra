@@ -31,6 +31,9 @@ module Content =
       | HashtagPart of string
       | MentionPart of AuthorId * relays: string list
       | EventPart of EventId * relays: string list * author: AuthorId option
+      /// An event by its address (an naddr): the newest of its versions, as its kind, author and
+      /// "d" tag name it (NIP-01's "kind:pubkey:d", `Event.address`)
+      | AddressPart of kind: Kind * author: AuthorId * identifier: string * relays: string list
 
   let parseContent (content: string) : ContentPart list =
       if isNull content || content.Length = 0 then
@@ -59,6 +62,7 @@ module Content =
                   | Some (NProfile(authorId, relays)) -> parts.Add(MentionPart(authorId, relays))
                   | Some (Note eventId) -> parts.Add(EventPart(eventId, [], None))
                   | Some (NEvent(eventId, relays, author, _)) -> parts.Add(EventPart(eventId, relays, author))
+                  | Some (NAddr(kind, author, identifier, relays)) -> parts.Add(AddressPart(kind, author, identifier, relays))
                   | _ -> parts.Add(TextPart m.Value)
               elif hashtagGroup.Success then
                   parts.Add(HashtagPart hashtagGroup.Value)
@@ -108,11 +112,12 @@ module Content =
       |> List.tryPick (fun key -> Map.tryFind key fields)
       |> Option.filter (fun url -> url.StartsWith "https://" || url.StartsWith "http://")
 
-  /// The tags a text note needs for what its content references: a "p" tag for each profile
-  /// it mentions (NIP-27), a "q" tag for each note it quotes (NIP-18) plus a "p" tag for the
-  /// quoted author when known, and a lowercase "t" tag for each hashtag.
-  let referenceTags (content: string) : Tag list =
-      parseContent content
+  /// The tags a text note needs for what its parts reference: a "p" tag for each profile it
+  /// mentions (NIP-27), a "q" tag for each note it quotes (NIP-18) plus a "p" tag for the
+  /// quoted author when known, and a lowercase "t" tag for each hashtag. An event quoted by its
+  /// address (an naddr) gets a "q" tag of the address, as NIP-18 allows, and its author a "p" tag.
+  let tagsOf (parts: ContentPart list) : Tag list =
+      parts
       |> List.collect (function
           | MentionPart (author, _) -> [ Tag.authorTag author ]
           | EventPart (eventId, relays, author) ->
@@ -124,9 +129,16 @@ module Content =
                       :: (relays |> List.tryHead |> Option.defaultValue "")
                       :: (author |> Option.map AuthorId.toHex |> Option.toList)
               Tag ("q", quoted) :: (author |> Option.map Tag.authorTag |> Option.toList)
+          | AddressPart (kind, author, identifier, relays) ->
+              [ Tag ("q", Event.address kind author identifier :: (relays |> List.truncate 1))
+                Tag.authorTag author ]
           | HashtagPart hashtag -> [ Tag ("t", [ hashtag.ToLowerInvariant() ]) ]
           | TextPart _ | ImagePart _ | VideoPart _ | UrlPart _ -> [])
       |> List.distinct
+
+  /// The tags of what a text references, read as plain text (see tagsOf). A note is read as
+  /// Markdown: `Markdown.referenceTags`.
+  let referenceTags (content: string) : Tag list = tagsOf (parseContent content)
 
   /// Adds to a note the tags of what its content references (see referenceTags), each once
   let withReferenceTags (note: Event.UnsignedEvent) =

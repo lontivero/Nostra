@@ -31,6 +31,8 @@ module private Parts =
         | Content.EventPart (id, relays, author) ->
             $"""note {EventId.toHex id} {String.concat "," relays} {author |> Option.map AuthorId.toHex |> Option.defaultValue "-"}"""
         | Content.UrlPart url -> $"link {url}"
+        | Content.AddressPart (kind, author, identifier, relays) ->
+            $"""address {int kind}:{AuthorId.toHex author}:{identifier} {String.concat "," relays}"""
         | other -> $"%A{other}"
 
     let of' (content: string) = Content.parseContent content |> List.map describe
@@ -51,6 +53,14 @@ type ``Bare NIP-19 codes``(output:ITestOutputHelper) =
         |> should equal [
             "text did you see this: "
             "note e6c2eb23026b273fd887bb17968d19b7fb4aded740b73a7bff282e0e1355ea5f wss://nos.lol,wss://nostr-pub.wellorder.net 9e30e940238cd9ebebc6328176dd4d109812129442f2a6c38727fc66fa7ea90a" ]
+
+    [<Fact>]
+    let ``An naddr is an event quoted by its address, with or without nostr: before it`` () =
+        let author = AuthorId.parse "9e30e940238cd9ebebc6328176dd4d109812129442f2a6c38727fc66fa7ea90a" |> Result.toOption |> Option.get
+        let naddr = Shareable.encodeNaddr (Kind.Article, author, "my-article", [ "wss://relay.example.com" ])
+        let quoted = "address 30023:9e30e940238cd9ebebc6328176dd4d109812129442f2a6c38727fc66fa7ea90a:my-article wss://relay.example.com"
+        Parts.of' $"Read nostr:{naddr} and {naddr}"
+        |> should equal [ "text Read "; quoted; "text  and "; quoted ]
 
     [<Fact>]
     let ``A code in a link stays part of the link`` () =
@@ -196,6 +206,16 @@ type ``Reference tags``(output:ITestOutputHelper) =
         |> should equal [
             Tag ("q", [EventId.toHex quoted.Id; "wss://relay.example.com"; hexOf quoted.PubKey])
             Tag ("p", [hexOf quoted.PubKey]) ]
+
+    [<Fact>]
+    let ``An naddr becomes a q tag of its address, with its relay, and tags its author`` () =
+        let author = (note "by the author").PubKey
+        let naddr = Shareable.encodeNaddr (Kind.Article, author, "my-article", [ "wss://relay.example.com"; "wss://other.example.com" ])
+        $"Read this: nostr:{naddr}"
+        |> Content.referenceTags
+        |> should equal [
+            Tag ("q", [ $"30023:{hexOf author}:my-article"; "wss://relay.example.com" ])
+            Tag ("p", [ hexOf author ]) ]
 
     [<Fact>]
     let ``Links and plain text add no tags`` () =

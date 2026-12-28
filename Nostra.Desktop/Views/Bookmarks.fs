@@ -138,20 +138,12 @@ module Bookmarks =
     // under them. A bookmarked note shows, though the mute list would hide it.
     let private rows (store: DomainStore) (feed: Feed.Model) (model: Model) =
         let items = items model |> List.rev
-        let articles =
-            if items |> List.exists (function BookmarkList.Item.Article _ -> true | BookmarkList.Item.Note _ -> false) then
-                feed.EventCache
-                |> Map.values
-                |> Seq.choose (fun event -> FeedEvent.address event |> Option.map (fun address -> address, event))
-                |> Seq.groupBy fst
-                |> Seq.map (fun (address, versions) -> address, versions |> Seq.map snd |> Seq.maxBy _.CreatedAt)
-                |> Map.ofSeq
-            else Map.empty
         let loaded (item: BookmarkList.Item) =
             match item with
             | BookmarkList.Item.Note id ->
                 EventId.parse id |> Result.toOption |> Option.bind (fun id -> feed.EventCache |> Map.tryFind (EventId.toBytes id))
-            | BookmarkList.Item.Article address -> articles |> Map.tryFind address
+            // The cache keeps an article's newest version by its address
+            | BookmarkList.Item.Article address -> feed.EventCache |> Map.tryFind (Feed.addressKey address)
         let missing = items |> List.filter (loaded >> Option.isNone)
         let missingNotes = missing |> List.filter (function BookmarkList.Item.Note _ -> true | BookmarkList.Item.Article _ -> false) |> List.length
         let missingArticles = missing.Length - missingNotes

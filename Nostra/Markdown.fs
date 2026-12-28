@@ -9,7 +9,8 @@ open System.Text.RegularExpressions
 /// Markdown, and plain text reads the same either way, so every note is read like this:
 /// - blocks: "#" headings, ">" quotes, ``` code blocks, "---" rules, and "-", "*", "+" and "1."
 ///   list items, nested by their indentation;
-/// - inline: **bold**, *italic* (also with "_"), `code`, [links](https://...),
+/// - inline: **bold**, *italic* (also with "_"), `code`, [links](https://...), links to what a
+///   NIP-19 code names ([↗](nostr:nevent1...), or the code bare: `NostrLink`),
 ///   ![images](https://...) (with a title or not, and inside a link), <https://...>, backslash
 ///   escapes and HTML entities ("&amp;").
 /// The text between them is read by Content, for mentions, hashtags, links and quoted notes.
@@ -26,6 +27,11 @@ module Markdown =
         | Code of string
         /// A link shown as its own text
         | Link of label: string * url: string * Emphasis
+        /// A link to what a NIP-19 code names (NIP-21's "nostr:" before it, or the code bare),
+        /// shown as its own text: a profile (`Content.MentionPart`), a note (`EventPart`) or an
+        /// event by its address (`AddressPart`). Articles cite their sources so ("[↗](nostr:...)"):
+        /// it is a link, not a mention nor a quote.
+        | NostrLink of label: string * target: Content.ContentPart * Emphasis
 
     type Block =
         /// Lines of text. Their line breaks and blank lines are kept, as in a plain note.
@@ -45,6 +51,10 @@ module Markdown =
         $@"\([ \t]*(?:<(?<{name}>https?://[^>\s]+)>|(?<{name}>https?://[^)\s]+))"
         + @"(?:[ \t]+(?:""[^""\n]*""|'[^'\n]*'|\([^)\n]*\)))?[ \t]*\)"
 
+    // Where a link to what a NIP-19 code names goes: "(nostr:nevent1...)", or the code bare
+    let private nostrDestination (name: string) =
+        $@"\([ \t]*(?:nostr:)?(?<{name}>(?:note|npub|naddr|nevent|nprofile)1[0-9a-z]+)[ \t]*\)"
+
     // What emphasis can neither cut nor style the inside of. Code, links and escapes are read
     // first, so the "_" in a link or the "*" in code is never emphasis. A picture that is a
     // link ("[![alt](picture)](link)") is a picture.
@@ -53,7 +63,7 @@ module Markdown =
             @"`(?<code>[^`\n]+)`"
             + @"|\[!\[[^\]\n]*\]" + destination "linkedImage" + @"\]" + destination "imageLink"
             + @"|!\[(?<alt>[^\]\n]*)\]" + destination "image"
-            + @"|\[(?<label>[^\]\n]+)\]" + destination "link"
+            + @"|\[(?<label>[^\]\n]+)\](?:" + destination "link" + "|" + nostrDestination "nostrLink" + ")"
             + @"|<(?<autolink>https?://[^>\s]+)>"
             + @"|\\(?<escaped>[!-/:-@\[-`{-~])",
             RegexOptions.Compiled)
@@ -143,6 +153,15 @@ module Markdown =
                 addAtom (fun emphasis ->
                     let label, emphasis = labelEmphasis emphasis label
                     Link (label, url, emphasis))
+            elif m.Groups["nostrLink"].Success then
+                // What the code names, or the text as written when it names nothing
+                match Content.parseContent m.Groups["nostrLink"].Value with
+                | [ (Content.MentionPart _ | Content.EventPart _ | Content.AddressPart _) as target ] ->
+                    let label = withSpaces (decodeEntities m.Groups["label"].Value)
+                    addAtom (fun emphasis ->
+                        let label, emphasis = labelEmphasis emphasis label
+                        NostrLink (label, target, emphasis))
+                | _ -> addText m.Value
             elif m.Groups["autolink"].Success then
                 for part in Content.parseContent m.Groups["autolink"].Value do
                     addAtom (fun emphasis -> Part (part, emphasis))
@@ -306,9 +325,37 @@ module Markdown =
                 for item in inlines do
                     match item with
                     | Part (part, _) -> part
-                    | Code _ | Link _ -> ()
+                    | Code _ | Link _ | NostrLink _ -> ()
             | CodeBlock _
             | Rule -> () ]
+
+    /// What the links to NIP-19 codes of a note's blocks name (`NostrLink`), in order
+    let linked (blocks: Block list) : Content.ContentPart list =
+        [ for block in blocks do
+            match block with
+            | Paragraph inlines
+            | Heading (_, inlines)
+            | Quote inlines
+            | ListItem (_, _, inlines) ->
+                for item in inlines do
+                    match item with
+                    | NostrLink (_, target, _) -> target
+                    | Part _ | Code _ | Link _ -> ()
+            | CodeBlock _
+            | Rule -> () ]
+
+    /// The tags a note needs for what its Markdown shows (`Content.tagsOf`): its mentions, quoted
+    /// notes and hashtags, and a "p" tag for each profile it links to, which tells them as a
+    /// mention does. A link to a note cites it and quotes nothing: it gets no "q" tag. Code is
+    /// left out.
+    let referenceTags (content: string) : Tag list =
+        let blocks = parse content
+        let linkedProfiles = linked blocks |> List.filter (function Content.MentionPart _ -> true | _ -> false)
+        Content.tagsOf (parts blocks @ linkedProfiles)
+
+    /// Adds to a note the tags of what its Markdown shows (see referenceTags), each once
+    let withReferenceTags (note: Event.UnsignedEvent) =
+        { note with Tags = note.Tags @ referenceTags note.Content |> List.distinct }
 
     // ---- HTML ----
 

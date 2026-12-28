@@ -25,6 +25,9 @@ type Kind =
     | ChatMessage = 14
     /// A file sent in a chat (NIP-17): its content is the address of the file, encrypted
     | FileMessage = 15
+    /// A repost (NIP-18) of an event other than a text note, such as an article: its "k" tag
+    /// names the event's kind, its "e" tag the event, and an "a" tag its address when it has one
+    | GenericRepost = 16
     | ChannelCreate = 40
     | ChannelMetadata = 41
     | ChannelMessage = 42

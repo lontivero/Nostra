@@ -305,6 +305,18 @@ module Thread =
             Button.onClick (fun _ -> feedDispatch msg)
         ]
 
+    // The feed's Quote button, which has no count: quotes are not counted
+    let private quoteButton (canPublish: bool) (note: FeedEvent) feedDispatch =
+        let blocked = Common.needsSecretKey canPublish "quote"
+        Button.create [
+            Button.content (Feed.icon Feed.quoteIcon Colors.muted 16.0 true)
+            Button.padding (Thickness(8.0, 4.0))
+            Button.verticalAlignment VerticalAlignment.Center
+            yield! Common.iconButton blocked
+            yield! Common.blockedBy blocked "Quote"
+            Button.onClick (fun _ -> feedDispatch (Feed.QuoteRequested note))
+        ]
+
     // The same count, for a note that takes no reply or repost here
     let private countLabel (geometry: Lazy<Geometry>) (count: int) =
         Border.create [
@@ -376,6 +388,7 @@ module Thread =
                                 else countLabel Feed.replyIcon focus.Replies
                                 if Feed.acceptsReposts note then countButton Feed.repostIcon focus.Reposts "Repost" focus.Card.CanPublish "repost" (Feed.RepostRequested note) feedDispatch
                                 else countLabel Feed.repostIcon focus.Reposts
+                                if Feed.acceptsReposts note then quoteButton focus.Card.CanPublish note feedDispatch
                                 if canAct then Feed.reactButton note yours focus.Card.CanPublish pictures feedDispatch
                                 TextBlock.create (Attrs.caption @ [
                                     TextBlock.verticalAlignment VerticalAlignment.Center

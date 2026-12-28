@@ -21,7 +21,7 @@ module EventInfo =
 
     // The events a note card draws: Event Info shows the others' contents in words
     let private drawnAsNote (kind: Kind) =
-        kind = Kind.Text || kind = Kind.Repost || kind = Kind.Comment || kind = Kind.Highlight || kind = Kind.Article
+        kind = Kind.Text || NostrService.isRepost kind || kind = Kind.Comment || kind = Kind.Highlight || kind = Kind.Article
 
     // A FeedEvent keeps its event as JSON only. Read once for each, as the view is drawn again and again.
     let private signedEvents = System.Runtime.CompilerServices.ConditionalWeakTable<string, Event option>()

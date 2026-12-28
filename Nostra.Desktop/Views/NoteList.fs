@@ -13,8 +13,9 @@ open Nostra.Desktop.Store
 open Styles
 
 /// A list of notes shown in place of the feed, newest first: the notes an author posted, their
-/// articles, the notes tagged with a hashtag, or the notes a relay has. They are asked for a page at a time: the
-/// newest first, then older ones on request.
+/// articles, the notes tagged with a hashtag, or the notes a relay has; and the Articles page, the
+/// articles of the authors the account follows. They are asked for a page at a time: the newest
+/// first, then older ones on request.
 module NoteList =
 
     /// How many notes each relay is asked for at a time
@@ -70,18 +71,14 @@ module NoteList =
     let oldest (model: Model) = shown model |> List.tryLast |> Option.map _.CreatedAt
 
     // An author's list takes only their notes, or their articles. Relays find a hashtag's notes
-    // by their tags, which a FeedEvent does not keep. A relay's notes are asked of it alone.
+    // by their tags, which a FeedEvent does not keep. A relay's notes are asked of it alone. The
+    // articles of the accounts followed are asked for by author, with their reposts of articles.
     let private belongs (source: NoteSource) (note: FeedEvent) =
         match source with
         | ByAuthor author -> AuthorId.equals note.Author author
         | ArticlesBy author -> AuthorId.equals note.Author author && note.Article.IsSome
+        | FollowedArticles -> note.Article.IsSome || note.Kind = Kind.GenericRepost
         | WithHashtag _ | OnRelay _ -> true
-
-    // What names a note in all its versions: an article's author and "d" tag, else its id
-    let private addressOf (note: FeedEvent) =
-        match note.Article with
-        | Some article -> $"{AuthorId.toHex note.Author}:{article.Identifier}"
-        | None -> EventId.toHex note.Id
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
@@ -94,8 +91,9 @@ module NoteList =
                 |> List.distinctBy (fun note -> EventId.toHex note.Id)
             if added.IsEmpty then model, NoOp
             else
-                // An article in its newest version: relays may keep older ones
-                let notes = model.Notes @ added |> List.sortByDescending _.CreatedAt |> List.distinctBy addressOf
+                // An article in its newest version: relays may keep older ones. Its reposts name it
+                // by its address too: it shows once, as the newest of them.
+                let notes = model.Notes @ added |> List.sortByDescending _.CreatedAt |> List.distinctBy FeedEvent.listKey
                 { model with Notes = notes }, NoOp
         | LoadEnded source when isShowing source model ->
             // Fewer notes than a page until the time asked: no relay had a page to give
@@ -139,7 +137,7 @@ module NoteList =
         let feed =
             match model.Source with
             | ByAuthor author | ArticlesBy author -> { feed with Mutes = Mutes.except author feed.Mutes }
-            | WithHashtag _ | OnRelay _ -> feed
+            | WithHashtag _ | OnRelay _ | FollowedArticles -> feed
         [ for note in notes do
               if not (Feed.isMuted feed note) then
                   NoteRow (Feed.feedRow store feed (cached note))
@@ -167,13 +165,17 @@ module NoteList =
             notice $"None of the relays the app reads has a note tagged #{tag}. Relays find hashtags by the note's tags: a note that only writes it in its text is not found."
         | Loading, OnRelay relay -> notice $"Asking {Common.relayHost relay} for its notes..."
         | NoNotes, OnRelay relay -> notice $"{Common.relayHost relay} gave no notes: it has none, it keeps them from those who have not logged in, or it could not be reached."
-        | NoOlderNotes, ArticlesBy _ -> notice "No older articles were found."
+        | Loading, FollowedArticles ->
+            notice "Asking the relays the app reads for the articles of the people you follow, and for the articles they reposted..."
+        | NoNotes, FollowedArticles ->
+            notice "None of the people you follow published or reposted an article (NIP-23) on the relays the app reads, or you follow no one yet."
+        | NoOlderNotes, (ArticlesBy _ | FollowedArticles) -> notice "No older articles were found."
         | NoOlderNotes, _ -> notice "No older notes were found."
         | MoreButton, _ ->
             Button.create (Attrs.secondaryButton @ [
                 Button.margin (Thickness(0.0, 12.0))
                 Button.horizontalAlignment HorizontalAlignment.Center
-                Button.content (match source with ArticlesBy _ -> "Load older articles" | ByAuthor _ | WithHashtag _ | OnRelay _ -> "Load older notes")
+                Button.content (match source with ArticlesBy _ | FollowedArticles -> "Load older articles" | ByAuthor _ | WithHashtag _ | OnRelay _ -> "Load older notes")
                 Button.onClick (fun _ -> dispatch LoadOlder)
             ])
 
@@ -210,6 +212,7 @@ module NoteList =
         | ArticlesBy author -> "articles:" + AuthorId.toHex author
         | WithHashtag tag -> "#" + tag.ToLowerInvariant()
         | OnRelay relay -> "relay:" + RelayInformation.normalizeUrl relay
+        | FollowedArticles -> "followed-articles"
 
     /// The page. Its cards' context menus send the feed's messages.
     let view (store: DomainStore) (feed: Feed.Model) (model: Model) feedDispatch dispatch : IView =
@@ -224,6 +227,7 @@ module NoteList =
             | ArticlesBy author -> $"Articles by {nameOf author}"
             | WithHashtag tag -> $"Notes tagged #{tag}"
             | OnRelay relay -> $"Feed of {Common.relayName relay (DomainStore.relayDocument relay store)}"
+            | FollowedArticles -> "Articles"
         DockPanel.create [
             DockPanel.children [
                 header title dispatch
@@ -233,6 +237,27 @@ module NoteList =
                 ]
                 // A new list for each, which starts at the top
                 |> View.withKey (keyOfSource model.Source)
+            ]
+        ]
+        :> IView
+
+    /// The Articles page, one of the sidebar's: the articles of the authors `account` follows and
+    /// those they reposted (`FollowedArticles`), with the sidebar pages' header. Its cards send
+    /// the feed's messages to `feedDispatch`.
+    let articlesView (store: DomainStore) (feed: Feed.Model) (account: AuthorId option) (model: Model) (onBack: unit -> unit) feedDispatch dispatch : IView =
+        DockPanel.create [
+            DockPanel.margin Spacing.medium
+            DockPanel.children [
+                Common.headerWithBack "Articles" onBack
+                match account with
+                | None -> notice "Add an account to see the articles of the people it follows."
+                | Some account ->
+                    ScrollViewer.create [
+                        ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Auto
+                        ScrollViewer.content (VirtualList.create keyOf sameRow (rowView model.Source feedDispatch dispatch) (rows store feed model))
+                    ]
+                    // Each account's list starts at the top
+                    |> View.withKey (keyOfSource model.Source + ":" + AuthorId.toHex account)
             ]
         ]
         :> IView

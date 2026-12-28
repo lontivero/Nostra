@@ -25,9 +25,10 @@ A desktop client for nostr, written in F# with [Avalonia](https://avaloniaui.net
   quote, two levels deep. Notes that arrive while you scroll wait at the top.
 * **Threads**: the replies as a tree, and tabs for the note's zaps, reposts, reactions and the
   relays it came from. Comments (NIP-22) show as replies, and can be replied to and reacted to.
-* **Articles** (NIP-23), an author's or found with Search: their title, summary and picture,
-  then their Markdown with its pictures, without the HTML some put in it. Comment on them and
-  react to them; comments and reactions stay with an article when its author edits it.
+* **Articles** (NIP-23): a page of the articles the people you follow publish or repost, an
+  author's, or found with Search. Their title, summary and picture, then their Markdown with its
+  pictures, without the HTML some put in it. Comment on them and react to them; comments and
+  reactions stay with an article when its author edits it.
 * **Author pages**: banner, bio, NIP-05 address, whether they follow you, the accounts you both
   follow, their npub and nprofile with QR codes, their relays and the lists they published. From
   there: their notes, their articles, Follow, Mute, Message, and Feed, which shows their home

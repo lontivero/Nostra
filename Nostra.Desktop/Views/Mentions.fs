@@ -24,7 +24,7 @@ open Styles
 /// Mentions in the compose box. An "@" followed by the start of a name lists the authors the app
 /// knows by that name, and the one chosen takes the place of the "@name" as their
 /// nostr:nprofile reference (NIP-27). Publishing gives the note a "p" tag for each mention
-/// (`Content.referenceTags`), which tells the author.
+/// (`Markdown.referenceTags`), which tells the author.
 module Mentions =
 
     /// The word being typed after an "@", at the caret: what the list looks for

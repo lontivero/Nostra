@@ -234,3 +234,69 @@ type ``Without HTML``() =
     let ``Code keeps its HTML`` () =
         Markdown.withoutHtml "use `<br>` here<br>\n```html\n<div>\n```\n<b>bold</b>"
         |> should equal "use `<br>` here\n\n```html\n<div>\n```\nbold"
+
+type ``Links to NIP-19 codes``() =
+
+    let nevent = "nevent1qqswdshtyvpxkfelmzrmk9uk35vm0762mmt5pde600ljstswzd275hcpp4mhxue69uhkummn9ekx7mqpr4mhxue69uhkummnw3ez6ur4vgh8wetvd3hhyer9wghxuet5qgsfuv8fgq3cek0ta0rr9qtkm4x3pxqjz22y9u4xcwrj0lrxlfl2jzsrqsqqqqqpx9tsca"
+    let noteId = "e6c2eb23026b273fd887bb17968d19b7fb4aded740b73a7bff282e0e1355ea5f"
+    let npub = "npub1nccwjspr3nv7h67xx2qhdh2dzzvpyy55gte2dsu8yl7xd7n74y9qydz7mj"
+    let authorHex = "9e30e940238cd9ebebc6328176dd4d109812129442f2a6c38727fc66fa7ea90a"
+
+    // An inline in words, as AuthorId and EventId are compared by reference
+    let describe (item: Inline) =
+        match item with
+        | Part (Content.TextPart text, _) -> $"text {text}"
+        | NostrLink (label, Content.EventPart (id, _, _), _) -> $"link {label} to note {EventId.toHex id}"
+        | NostrLink (label, Content.MentionPart (author, _), _) -> $"link {label} to profile {AuthorId.toHex author}"
+        | Part (Content.EventPart (id, _, _), _) -> $"quote {EventId.toHex id}"
+        | other -> $"%A{other}"
+
+    let inlines (text: string) =
+        match Markdown.parse text with
+        | [ Paragraph inlines ] -> inlines |> List.map describe
+        | blocks -> [ $"%A{blocks}" ]
+
+    [<Fact>]
+    let ``A link to a nostr: reference is a link, not a quote`` () =
+        inlines $"Prices rose [↗](nostr:{nevent})."
+        |> should equal [ "text Prices rose "; $"link ↗ to note {noteId}"; "text ." ]
+
+    [<Fact>]
+    let ``A link to a bare code is a link too`` () =
+        inlines $"Prices rose [↗]({nevent})."
+        |> should equal [ "text Prices rose "; $"link ↗ to note {noteId}"; "text ." ]
+
+    [<Fact>]
+    let ``A link to a profile keeps its label`` () =
+        inlines $"Ask [the author](nostr:{npub})"
+        |> should equal [ "text Ask "; $"link the author to profile {authorHex}" ]
+
+    [<Fact>]
+    let ``A link to a code that names nothing stays text`` () =
+        inlines "See [this](nostr:note1zzzz)."
+        |> should equal [ "text See [this](nostr:note1zzzz)." ]
+
+    [<Fact>]
+    let ``A bare reference is still a quote`` () =
+        inlines $"Look nostr:{nevent}"
+        |> should equal [ "text Look "; $"quote {noteId}" ]
+
+    [<Fact>]
+    let ``A note's parts leave out what its links name`` () =
+        Markdown.parse $"Read [↗](nostr:{nevent})" |> Markdown.parts |> List.length |> should equal 1
+        Markdown.parse $"Read [↗](nostr:{nevent})" |> Markdown.linked |> List.length |> should equal 1
+
+    [<Fact>]
+    let ``A link to a note gets no q tag, a link to a profile a p tag`` () =
+        Markdown.referenceTags $"Prices rose [↗](nostr:{nevent}), says [the author](nostr:{npub})."
+        |> should equal [ Tag ("p", [ authorHex ]) ]
+
+    [<Fact>]
+    let ``A bare reference is tagged as a quote, as before`` () =
+        Markdown.referenceTags $"Look nostr:{nevent}"
+        |> should equal (Content.referenceTags $"Look nostr:{nevent}")
+
+    [<Fact>]
+    let ``Code tags nothing`` () =
+        Markdown.referenceTags $"Write `nostr:{npub}` to mention someone"
+        |> should be Empty
