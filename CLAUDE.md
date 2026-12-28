@@ -8,7 +8,7 @@ records instead of classes, pipelines, Option/Result, companion modules next to 
 
 | Project | What it is | Depends on |
 |---|---|---|
-| `Nostra` | Protocol: keys, events, tags, filters (NIP-50 search: `Filter.search`), NIP-19 (`Shareable`, naddr included), NIP-13 proof of work (`Event.proofOfWork`, mined with `Event.withProofOfWork`), NIP-11 relay information (`RelayInformation`), NIP-02 follow lists (`FollowList`: who a list follows, and following or unfollowing an author while keeping its other tags), NIP-65 relay lists (`RelayList`: its relays and their use, changing one while keeping the other tags, and `parseUrl` for what a user types), lists of "relay" tags (`RelayTags`, NIP-51: the relays someone receives private messages on, kind 10050, or searches on, kind 10007 `Kind.SearchRelays`), profiles (`Profile`; `Profile.Fields` reads and changes the text fields of a kind 0's content, keeping its other fields as written, and the deprecated `displayName` and `username` with theirs), NIP-25 reactions (`Event.createReaction`) and NIP-09 deletion requests (`Event.createDeletionRequest`), NIP-30 custom emoji (`CustomEmoji`: `ofTags` the pictures of an event's "emoji" tags by shortcode, `split` a text where it writes one, `ofReaction`, `tag`), NIP-42 logins (`Event.createAuthentication`, kind 22242, sent with `RelayClient.authenticate` as `CMAuth`; a relay's challenge is `RMAuth`), private messages (see below), note content (`Content`, `Markdown`), relay client (it sends a User-Agent, `Client.userAgent`: nostr.wine refused a websocket without one, with 403), Blossom media servers (`Blossom`, see below) | none |
+| `Nostra` | Protocol: keys, events, tags, filters (NIP-50 search: `Filter.search`), NIP-19 (`Shareable`, naddr included), NIP-13 proof of work (`Event.proofOfWork`, mined with `Event.withProofOfWork`), NIP-11 relay information (`RelayInformation`), NIP-02 follow lists (`FollowList`: who a list follows, and following or unfollowing an author while keeping its other tags), NIP-65 relay lists (`RelayList`: its relays and their use, changing one while keeping the other tags, and `parseUrl` for what a user types), lists of "relay" tags (`RelayTags`, NIP-51: the relays someone receives private messages on, kind 10050, or searches on, kind 10007 `Kind.SearchRelays`), profiles (`Profile`; `Profile.Fields` reads and changes the text fields of a kind 0's content, keeping its other fields as written, and the deprecated `displayName` and `username` with theirs), NIP-51 lists with private items (`Lists.fs`: `PrivateItems` encrypts a list's private tags for its author with NIP-44 and reads them, NIP-04 too; `MuteList`, kind 10000 `Kind.MuteList`, its authors, hashtags, words and threads; `BookmarkList`, kind 10003 `Kind.Bookmarks`, its notes), NIP-25 reactions (`Event.createReaction`) and NIP-09 deletion requests (`Event.createDeletionRequest`), NIP-30 custom emoji (`CustomEmoji`: `ofTags` the pictures of an event's "emoji" tags by shortcode, `split` a text where it writes one, `ofReaction`, `tag`), NIP-42 logins (`Event.createAuthentication`, kind 22242, sent with `RelayClient.authenticate` as `CMAuth`; a relay's challenge is `RMAuth`), private messages (see below), note content (`Content`, `Markdown`), relay client (it sends a User-Agent, `Client.userAgent`: nostr.wine refused a websocket without one, with 403), Blossom media servers (`Blossom`, see below) | none |
 | `Nostra.Ndk` | Relay pool, accounts, subscriptions, dedup, event store. One file: `Library.fs` | Nostra |
 | `Nostra.Desktop` | Avalonia + FuncUI Elmish client | Nostra, Nostra.Ndk |
 | `Nostra.Relay` | sqlite relay | Nostra |
@@ -270,12 +270,12 @@ wiring in `MainWindow`. Folders, in compile order:
 
 - `Domain/`: `Profile`, `Note`, cached variants, view models.
 - `Infrastructure/Types.fs`: `Account` (with `Account.parseKey` for nsec, npub or hex public key),
-  `FeedEvent` (with `Media`, what its "imeta" tags say of the files it links to: `Content.mediaOf`, and `Emoji`, the pictures of its custom emoji: `CustomEmoji.ofTags`), `AppPage`, `NoteSource` (what a list of notes shows), the relay and stats types, `AccountList` (what Settings' lists of the account share: their search `Status`, `publicationTime`, `isNewer`), and what others did with a note:
+  `FeedEvent` (with `Media`, what its "imeta" tags say of the files it links to: `Content.mediaOf`, and `Emoji`, the pictures of its custom emoji: `CustomEmoji.ofTags`, and `Hashtags` and `Root`, its "t" tags and its thread, which a mute list can hide), `AppPage`, `NoteSource` (what a list of notes shows), the relay and stats types, `AccountList` (what Settings' lists of the account share: their search `Status`, `publicationTime`, `isNewer`), and what others did with a note:
   `Reaction`, `Zap`, `NoteRepost`, collected per note in `NoteInteractions` (`reactionsBy` an author,
   `emojiOf` a reaction's content, `contentOf` an emoji, see Reactions); and what the account is
   told of: `Notification` (its `NotificationAction`), and when it last looked (`NotificationsSeen`);
   a private message of the account's (`ChatMessage`, `ChatMessage.ofRumor`) and what it read of
-  them (`MessagesRead`).
+  them (`MessagesRead`); and what the account's mute list hides (`Mutes`: `hides` an event, `hidesNotification`, see Mute list and bookmarks).
 - `Infrastructure/AccountStore.fs`: the accounts file (`~/.local/share/nostra/accounts.json` on
   Linux, next to Ndk's `events.jsonl`): each account's public key and nsec, and the account shown last.
   Names and pictures come from the stored profiles. Written whole through a temporary file created
@@ -337,7 +337,7 @@ wiring in `MainWindow`. Folders, in compile order:
 - `Infrastructure/NostrService.fs`: filters and subscriptions (`fetchAccountMetadata`,
   `subscribeMetadataOnly`, `subscribeEventsOnly`, `subscribeThread`, `subscribeSeenOn`,
   `subscribeAuthorPage`, `subscribeNoteList`, `subscribeLookup`, `subscribeSearch`, `fetchProfiles`, `fetchEvents`, `fetchFollowLists`,
-  `subscribeNotifications`, `subscribeOwnReactions`, `fetchNotifiedNotes`, `subscribeMessages`,
+  `subscribeNotifications`, `subscribeOwnReactions`, `fetchNotifiedNotes`, `fetchBookmarkedNotes`, `subscribeMessages`,
   `fetchMessageRelays`; `noteFilter`, `hasHashtag`, and for an naddr `addressFilter` and `isAt`),
   private messages (`messageRelaysOf`, `isGiftWrapFor`, `openGiftWraps`),
   `subscriptionPurpose` (what one of the app's subscriptions is for, in words, by its id's prefix:
@@ -391,13 +391,26 @@ wiring in `MainWindow`. Folders, in compile order:
     `avatar` is the round profile picture. A follow row leaves `rowRoom` on its right for the
     scroll bar; its list's ScrollViewer reaches that far past the controls above it, so the rows
     end where they do.
+  - Every profile picture of an author the account shown follows has a badge (`Common.followBadge`,
+    as Amethyst marks them): a shield in the accent color, `Colors.primaryButton`, with a white
+    check, 13 across on a picture of 40 (never under 8), just past the picture's top right edge.
+    `Common.withFollowBadge followed size picture` puts a picture in a panel of its size with the
+    badge last; `EventLists.avatar` takes whether it is followed. `Feed.follows feed author` says
+    it (never for the account itself), from `Feed.Model.Followed`, which Home's `SetFollowed` sets
+    with `FollowedAuthors`. Rows of a `VirtualList` carry it and compare it: `FeedRow.Followed`
+    (the authors of a card's notes), `EventLists.FollowRow.Followed` (apart from `FollowedByYou`,
+    the "You follow" of someone else's list), the muted list's people, the thread's zaps, reposts
+    and reactions, the notifications' `FromFollowed`. The account switcher reads the account
+    shown's `Following`.
   - A note card's header has its author and its age. Its proof of work shows on its Event Info page
     (see Event Info). Reply, Repost, Quote and React are icons, drawn as paths (React shows the
-  account's emoji once it reacted, see Reactions).
+  account's emoji once it reacted, see Reactions), and so is the bookmark at its bottom right
+  (`Feed.bookmarkButton`, filled once bookmarked; also on the right of a thread's counts row; see
+  Mute list and bookmarks).
   - A repost (kind 6) has the repost icon, in green, under the reposter's picture, and "reposted"
     after their name. The note it reposts is drawn as a quote.
   - Settings' tabs (`Settings.SettingsTab`, declared in their order): Account, which Settings opens
-    on, Relays, Follows, Media, Content and Appearance (empty yet).
+    on, Relays, Follows, Muted (see Mute list and bookmarks), Media, Content and Appearance (empty yet).
   - Settings > Account is the account's own author page (`Author.content`, see Author page): its
     banner, name, follows, public key, nprofile, relays and events, with a "Secret key" card after
     the nprofile, its nsec in bech32 and hex with a QR code. The nsec is masked until "Show"
@@ -580,7 +593,8 @@ and `leaveAccount` close it sooner.
   list's own page.
 - `contentsCard` says, by kind: a profile's fields; a reaction and the note it is for; a zap's
   amount, who paid, its comment and its note; what a deletion deletes; the relays of a list of
-  message relays (kind 10050); that a gift wrap is sealed. Other kinds say only that
+  message relays (kind 10050); how many public items a mute list or bookmarks hold, and whether
+  they hold private ones; that a gift wrap is sealed. Other kinds say only that
   the app does not show them. `Feed.kindName` names kinds in words. The `Event` is read again from
   the `FeedEvent`'s JSON, once (`signedEvent`, a `ConditionalWeakTable` by the JSON string), which
   `ListPage` uses too.
@@ -895,6 +909,51 @@ address name@domain (`Field.problemOf`); Save waits for them and for uploads.
   and every relay of its relay list; it needs no secret key. What the relays did shows under the
   about (`DeliveryChanged`, from the deliveries of `profileWhat`).
 - Without the secret key, "Edit profile" is disabled with the reason.
+
+**Mute list and bookmarks** (NIP-51; `PrivateList.fs`, `MuteEditor.fs`, `Bookmarks.fs`). Two of the
+account's lists hold items privately: its mute list (kind 10000), in Settings > Muted, and its
+bookmarks (kind 10003), on the Bookmarks page. Public items are the event's tags; private ones are
+tags in its content, encrypted with NIP-44 for the account alone (`Nostra.PrivateItems`). What the
+app adds is private; items another client made public stay public, marked "Public" (a public
+bookmark is counted on the page).
+- `PrivateList.Model` works as `Follows.Model` does (tags kept, the newest version, no change while
+  `Searching`), with the private items as App read them (`Private`: `Read` tags, `Sealed` without
+  the key, `Unreadable` with the reason: then the list does not change, so as not to lose them).
+  `add` puts an item at the end (NIP-51), `remove` takes it out of both parts; a change is a
+  `PrivateList.Change` (public tags, private tags, date).
+- Fetched with the account's profile (`fetchAccountMetadata`), Ndk's stored ones sent at
+  `showAccount`, and an account's own from relays (`onEvent`), all as `NostrListReceived`, where App
+  reads the private items with the account's key (`privateItemsOf`; NIP-04 content too, written again
+  with NIP-44 at the next change). `followSecretKey` sends the stored ones again when the key is
+  given: the same version, read now, replaces the sealed one (`PrivateList.receive`).
+- A change is published by `publishPrivateList` (encrypted, `ReplaceableList` of its kind, with the
+  account's proof of work) to the enabled shared relays and the account's write relays; deliveries
+  show under the list (`muteListWhat`, `bookmarksWhat`). Info shows the event (`inspectAccountList`).
+- App's `withLists` (which wraps `update`) gives the feed what the mute list hides (`Feed.Model.Mutes`,
+  `MuteEditor.mutes`), the notes bookmarked (`Bookmarked`) and why each list cannot change
+  (`MuteBlocked`, `BookmarksBlocked`), computed once per version of each list (a
+  `ConditionalWeakTable`). Every `FeedRow` carries the bookmarks among its notes, the reasons and the
+  account, and `sameRow` compares them.
+- A note card's menu has "Bookmark" or "Remove bookmark" (notes, kind 1; its bookmark button too), "Mute author" (not on the
+  account's own) and "Mute thread" (its root, `FeedEvent.Root`, or the note itself), disabled with
+  the reason while the list cannot change. They go up as `Feed.BookmarkChanged`, `Feed.MuteWanted`,
+  then Home's `ChangeBookmark` and `ChangeMute`. An author's page has Mute or Unmute (Home's
+  `AccountLists.MuteBlocked` disables it).
+- What is muted is hidden (`Mutes.hides`: the author, a "t" tag, a word written in any case, the
+  thread; `Feed.isMuted` adds a repost of a muted note and never hides the account's own): from the
+  feed and its new-notes count, a thread's replies (with the replies under them), lists of notes (an
+  author's own page shows their notes: `Mutes.except`), Search (its status line counts them),
+  notifications and the bell (`Notifications.shown`, `Mutes.hidesNotification`) and message
+  requests from muted people only. Quoted notes still show.
+- Settings > Muted (`MuteEditor`): sections People, Hashtags, Words and Threads (a `VirtualList`),
+  newest first, each with Unmute; the box takes a word, a #hashtag or an npub, nprofile or hex key
+  (an nsec is refused and cleared). People show their picture, name and address: `withLists` asks
+  for the profiles of the newest 200 (`MuteEditor.authorsWanted`, `Feed.ProfilesWanted`) once for
+  each version of the list, as their notes, hidden now, no longer bring them.
+- The Bookmarks page: the notes, newest bookmark first, drawn with the feed's cards, even when muted.
+  Opening it (`Bookmarks.Opened`) asks for its notes (`NotesWanted`, App's `cacheNotes`: those Ndk
+  holds go to the feed's cache, the others are fetched, ids prefixed "bookmarked-"). What it opens
+  goes to Home through `FromBookmarks`. Articles ("a") are kept, counted, not shown.
 
 **Relays** (Settings > Relays). The account's lists, then the app's:
 - "Your relays" (`AccountRelays.fs`): the account's relay list (NIP-65, kind 10002) on its relays.

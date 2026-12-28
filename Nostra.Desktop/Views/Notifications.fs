@@ -74,9 +74,15 @@ module Notifications =
             notification.CreatedAt > seen.At - margin notification
             && not (seen.Ids.Contains (EventId.toHex notification.Id))
 
-    /// How many notifications are new since the account last looked
-    let unread (model: Model) =
-        model.Items |> List.filter (isNewSince model.Seen) |> List.length
+    /// The notifications the account's mute list does not hide (`Mutes.hidesNotification`)
+    let shown (mutes: Mutes) (model: Model) =
+        if mutes = Mutes.none then model.Items
+        else model.Items |> List.filter (Mutes.hidesNotification mutes >> not)
+
+    /// How many notifications are new since the account last looked, of those the mute list does
+    /// not hide
+    let unread (mutes: Mutes) (model: Model) =
+        shown mutes model |> List.filter (isNewSince model.Seen) |> List.length
 
     // What the account sees, looking at these at `now`: the time, and the ones dated close
     // enough to it to count as new otherwise
@@ -124,8 +130,9 @@ module Notifications =
         Notification: Notification
         /// New since the page was opened before
         IsNew: bool
-        /// Who did it
+        /// Who did it, and whether the account follows them: their picture has the badge
         From: UserProfile option
+        FromFollowed: bool
         /// The card of the note that replies, comments, quotes or mentions
         Note: Feed.FeedRow option
         /// The note it is about, once loaded, and its author's profile
@@ -144,6 +151,7 @@ module Notifications =
         && (obj.ReferenceEquals(a.Notification, b.Notification) || a.Notification = b.Notification)
         && a.IsNew = b.IsNew
         && Feed.sameOption Feed.sameProfile a.From b.From
+        && a.FromFollowed = b.FromFollowed
         && Feed.sameOption Feed.sameRow a.Note b.Note
         && Feed.sameOption Feed.sameEvent a.About b.About
         && Feed.sameOption Feed.sameProfile a.AboutAuthor b.AboutAuthor
@@ -155,13 +163,14 @@ module Notifications =
         let profileOf = Feed.profileOf store feed
         // The cached copy has the author's name and every relay it came from
         let cached (note: FeedEvent) = feed.EventCache |> Map.tryFind (EventId.toBytes note.Id) |> Option.defaultValue note
-        model.Items
+        shown feed.Mutes model
         |> List.map (fun notification ->
             let about = notification.About |> Option.bind (fun eventId -> feed.EventCache |> Map.tryFind (EventId.toBytes eventId))
             { Key = EventId.toHex notification.Id
               Notification = notification
               IsNew = isNewSince model.SeenBefore notification
               From = notification.From |> Option.bind profileOf
+              FromFollowed = notification.From |> Option.exists (Feed.follows feed)
               Note = Notification.note notification |> Option.map (cached >> Feed.feedRow store feed)
               About = about
               AboutAuthor = about |> Option.bind (fun note -> profileOf note.Author)
@@ -181,8 +190,9 @@ module Notifications =
             |> Option.filter (String.IsNullOrWhiteSpace >> not)
             |> Option.defaultWith (fun () -> (NostrService.formatAuthorId author)[..15] + "...")
 
-    /// A picture, which opens its author's page when clicked
-    let private avatar dispatch (size: float) (author: AuthorId option) (profile: UserProfile option) =
+    /// A picture, which opens its author's page when clicked, with the badge when the account follows
+    /// them (`followed`)
+    let private avatar dispatch (followed: bool) (size: float) (author: AuthorId option) (profile: UserProfile option) =
         let hasPicture = profile |> Option.exists (fun p -> p.PictureData.IsSome || p.Picture.IsSome)
         let opensPage =
             match author with
@@ -219,6 +229,7 @@ module Notifications =
                     ]
             )
         ])
+        |> Common.withFollowBadge followed size
 
     // Icons of the notifications, drawn with round strokes in a box of 16 by 16
     // A lightning bolt, drawn filled
@@ -374,7 +385,7 @@ module Notifications =
                                         Border.create [
                                             Border.dock Dock.Left
                                             Border.margin (Thickness(0.0, 0.0, 8.0, 0.0))
-                                            Border.child (avatar dispatch 28.0 notification.From card.From)
+                                            Border.child (avatar dispatch card.FromFollowed 28.0 notification.From card.From)
                                         ]
                                         StackPanel.create [
                                             StackPanel.orientation Orientation.Horizontal
@@ -470,7 +481,7 @@ module Notifications =
 
     /// The page, for `account`. The note cards send the feed's messages to `feedDispatch`.
     let view (store: DomainStore) (feed: Feed.Model) (account: AuthorId option) (model: Model) (onBack: unit -> unit) feedDispatch dispatch : IView =
-        let newCount = model.Items |> List.filter (isNewSince model.SeenBefore) |> List.length
+        let newCount = shown feed.Mutes model |> List.filter (isNewSince model.SeenBefore) |> List.length
         DockPanel.create [
             DockPanel.margin Spacing.medium
             DockPanel.children [

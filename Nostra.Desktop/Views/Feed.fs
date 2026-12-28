@@ -992,6 +992,17 @@ module Feed =
         // its secret key here. App sets them (`withAccount`).
         Account: AuthorId option
         CanPublish: bool
+        // What the account's mute list hides (NIP-51), and the notes it bookmarked, by id bytes:
+        // App sets them from its lists (`withLists`)
+        Mutes: Mutes
+        Bookmarked: Set<byte[]>
+        // Why the mute list and the bookmarks cannot change now, if they cannot: the notes' menus
+        // disable their items with the reason
+        MuteBlocked: string option
+        BookmarksBlocked: string option
+        // The authors the account shown follows, by key bytes: a mark on their pictures says so.
+        // Home sets them with its own (`SetFollowed`); another account starts without any.
+        Followed: Set<byte[]>
     }
 
     type Msg =
@@ -1056,6 +1067,10 @@ module Feed =
         | ReactRequested of FeedEvent * content: string * emojiPicture: string option
         // "Remove" in the react button's picker: the account's reaction is taken back
         | UnreactRequested of FeedEvent
+        // "Bookmark" or "Remove bookmark" in a note's menu
+        | BookmarkRequested of FeedEvent * bookmarked: bool
+        // "Mute author" or "Mute thread" in a note's menu: they are added to the mute list
+        | MuteRequested of MuteList.Item
 
     type ExternalMsg =
         | NoOp
@@ -1096,6 +1111,10 @@ module Feed =
         | React of FeedEvent * content: string * emojiPicture: string option * replacing: Reaction list
         // The account's reactions to a note are to be deleted (NIP-09)
         | Unreact of Reaction list
+        // The account bookmarks a note (true) or takes its bookmark away: its bookmarks change
+        | BookmarkChanged of EventId * bookmarked: bool
+        // The account mutes an author or a thread: its mute list changes
+        | MuteWanted of MuteList.Item
         | Batch of ExternalMsg list
 
     let init () = {
@@ -1116,6 +1135,11 @@ module Feed =
         DeletedReactions = Map.empty
         Account = None
         CanPublish = false
+        Mutes = Mutes.none
+        Bookmarked = Set.empty
+        MuteBlocked = None
+        BookmarksBlocked = None
+        Followed = Set.empty
     }
 
     /// The feed of another account: its notes and the note's info it shows are dropped. The notes,
@@ -1131,6 +1155,10 @@ module Feed =
             DeletedReactions = model.DeletedReactions
             Pictures = model.Pictures
             Applications = model.Applications
+            Mutes = model.Mutes
+            Bookmarked = model.Bookmarked
+            MuteBlocked = model.MuteBlocked
+            BookmarksBlocked = model.BookmarksBlocked
             // The new feed starts at the top
             ScrollToTopRequests = model.ScrollToTopRequests + 1 }
 
@@ -1448,6 +1476,36 @@ module Feed =
                 | yours -> model, Unreact yours
             | _ -> model, NoOp
 
+        | BookmarkRequested (note, bookmarked) ->
+            if model.BookmarksBlocked.IsNone then model, BookmarkChanged (note.Id, bookmarked) else model, NoOp
+
+        | MuteRequested item ->
+            if model.MuteBlocked.IsNone then model, MuteWanted item else model, NoOp
+
+    /// The feed with what the account's mute list hides and the notes it bookmarked (NIP-51), and
+    /// why each list cannot change now, if it cannot: App sets them from its lists. The same model
+    /// when nothing changed.
+    let withLists (mutes: Mutes) (bookmarked: Set<byte[]>) (muteBlocked: string option) (bookmarksBlocked: string option) (model: Model) =
+        if mutes = model.Mutes && bookmarked = model.Bookmarked && muteBlocked = model.MuteBlocked && bookmarksBlocked = model.BookmarksBlocked then
+            model
+        else
+            { model with Mutes = mutes; Bookmarked = bookmarked; MuteBlocked = muteBlocked; BookmarksBlocked = bookmarksBlocked }
+
+    /// Whether the mute list hides an event: a repost too when it hides the note reposted. The
+    /// account's own events are never hidden.
+    let isMuted (model: Model) (event: FeedEvent) =
+        let own = model.Account |> Option.exists (AuthorId.equals event.Author)
+        model.Mutes <> Mutes.none
+        && not own
+        && (Mutes.hides model.Mutes event
+            || (event.Kind = Kind.Repost
+                && match contentParts event.Content with
+                   | [ Content.EventPart (reposted, _, _) ] ->
+                       model.EventCache
+                       |> Map.tryFind (EventId.toBytes reposted)
+                       |> Option.exists (fun note -> not (model.Account |> Option.exists (AuthorId.equals note.Author)) && Mutes.hides model.Mutes note)
+                   | _ -> false))
+
     /// The feed for the account shown, and whether it can publish (it has its secret key here):
     /// the cards mark its reactions, and their react button needs the key. The same model when
     /// nothing changed.
@@ -1467,8 +1525,22 @@ module Feed =
         "nostr:" + Shareable.encodeNevent (note.Id, List.truncate 2 note.Relays, Some note.Author, Some note.Kind)
 
     // Context menu for each event. "Open with" opens it in Settings > Content's applications, by
-    // the code they know it by (`NostrService.codeOf`).
-    let private eventContextMenu (apps: ExternalApp list) (event: FeedEvent) dispatch =
+    // the code they know it by (`NostrService.codeOf`). `bookmarked`: the account bookmarked it;
+    // `muteBlocked` and `bookmarksBlocked`: why its lists cannot change now, if they cannot; `own`:
+    // it is the account's. The items are always there, enabled or not: FuncUI matches them by
+    // position.
+    let private eventContextMenu (apps: ExternalApp list) (bookmarked: bool) (muteBlocked: string option) (bookmarksBlocked: string option) (own: bool) (event: FeedEvent) dispatch =
+        let listItem (header: string) (tip: string) (blocked: string option) (visible: bool) (msg: Msg) (changesWith: obj) =
+            MenuItem.create [
+                MenuItem.header header
+                MenuItem.isVisible visible
+                MenuItem.isEnabled blocked.IsNone
+                ToolTip.tip (blocked |> Option.defaultValue tip)
+                Builder.AttrBuilder<MenuItem>.CreateProperty<bool>(ToolTip.ShowOnDisabledProperty, true, ValueNone)
+                MenuItem.onClick ((fun _ -> dispatch msg), SubPatchOptions.OnChangeOf changesWith)
+            ]
+        let isNote = event.Kind = Kind.Text
+        let startsThread = event.Kind = Kind.Text || event.Kind = Kind.Comment
         ContextMenu.create [
             ContextMenu.viewItems [
                 if acceptsActions event then
@@ -1496,6 +1568,15 @@ module Feed =
                     MenuItem.header "Info"
                     MenuItem.onClick (fun _ -> dispatch (ViewEventInfo event))
                 ]
+                // Bookmarks (NIP-51) hold notes, by their "e" tags
+                listItem
+                    (if bookmarked then "Remove bookmark" else "Bookmark")
+                    (if bookmarked then "Take it out of your bookmarks." else "Save it in your bookmarks, privately: only you can read which notes they hold.") bookmarksBlocked
+                    isNote (BookmarkRequested (event, not bookmarked)) (box bookmarked)
+                listItem "Mute author" "Add them to your mute list, privately: their notes no longer show." muteBlocked (not own)
+                    (MuteRequested (MuteList.author event.Author)) (box own)
+                listItem "Mute thread" "Add the thread to your mute list, privately: its notes no longer show." muteBlocked startsThread
+                    (MuteRequested (MuteList.thread (event.Root |> Option.defaultValue event.Id))) (box own)
                 openWithItem apps (NostrService.codeOf event)
             ]
         ]
@@ -1517,6 +1598,17 @@ module Feed =
         YourReaction: Reaction option
         // Whether the account shown can react: it has its secret key here
         CanReact: bool
+        // The notes the row draws (it and those it quotes) that the account bookmarked, by hex id,
+        // which their menus say
+        Bookmarked: Set<string>
+        // Why the account's mute list and bookmarks cannot change now, if they cannot: the menu says it
+        MuteBlocked: string option
+        BookmarksBlocked: string option
+        // The authors of the notes the row draws (it and those it quotes) that the account shown
+        // follows, by the hex of their keys: their pictures have a mark
+        Followed: Set<string>
+        // The account shown, by the hex of its key: its own notes cannot be muted
+        Account: string option
     }
 
     /// A profile with the picture it is shown with: none when profile pictures are not shown, and
@@ -1527,6 +1619,13 @@ module Feed =
         | Display when profile.PictureData.IsNone -> profile
         | Display -> { profile with PictureData = None }
         | DoNotDisplay -> { profile with Picture = None; PictureData = None }
+
+    /// Whether the account shown follows an author, whose pictures then have the badge
+    /// (`Common.followBadge`). Never the account itself, even when it follows itself.
+    let follows (model: Model) (author: AuthorId) =
+        let key = AuthorId.toBytes author
+        model.Followed.Contains key
+        && model.Account |> Option.forall (fun account -> AuthorId.toBytes account <> key)
 
     /// An author's profile: the store's, or else the feed's. Its picture is the one shown
     /// (`withPictureShown`): every profile picture is drawn from a profile this gives.
@@ -1592,7 +1691,28 @@ module Feed =
           YourReaction =
             model.Account
             |> Option.bind (fun account -> NoteInteractions.ofNote event.Id model.Interactions |> NoteInteractions.reactionBy account)
-          CanReact = model.CanPublish && model.Account.IsSome }
+          CanReact = model.CanPublish && model.Account.IsSome
+          Bookmarked =
+            if model.Bookmarked.IsEmpty then Set.empty
+            else
+                event :: quotedNotes
+                |> List.filter (fun note -> model.Bookmarked.Contains (EventId.toBytes note.Id))
+                |> List.map (fun note -> EventId.toHex note.Id)
+                |> Set.ofList
+          MuteBlocked = model.MuteBlocked
+          BookmarksBlocked = model.BookmarksBlocked
+          Followed =
+            if model.Followed.IsEmpty then Set.empty
+            else
+                event :: quotedNotes
+                |> List.filter (fun note ->
+                    let author = AuthorId.toBytes note.Author
+                    // Not the account's own notes, even when it follows itself
+                    model.Followed.Contains author
+                    && model.Account |> Option.forall (fun account -> AuthorId.toBytes account <> author))
+                |> List.map (fun note -> AuthorId.toHex note.Author)
+                |> Set.ofList
+          Account = model.Account |> Option.map AuthorId.toHex }
 
     // Rows are rebuilt on every render, so their parts are compared by reference first.
     // Profile pictures are compared by reference only: comparing their bytes is too slow.
@@ -1626,6 +1746,11 @@ module Feed =
         && a.Applications = b.Applications
         && a.YourReaction = b.YourReaction
         && a.CanReact = b.CanReact
+        && a.Bookmarked = b.Bookmarked
+        && a.MuteBlocked = b.MuteBlocked
+        && a.BookmarksBlocked = b.BookmarksBlocked
+        && a.Followed = b.Followed
+        && a.Account = b.Account
 
     // Icons of a note, drawn with round strokes in a box of 16 by 16
     // A speech bubble
@@ -1796,6 +1921,32 @@ module Feed =
                 ]
             ])
 
+    // A bookmark, its lower edge notched
+    let private bookmarkIcon = lazy (Geometry.Parse "M 4.5,2 H 11.5 V 14 L 8,10.75 L 4.5,14 Z")
+
+    /// The bookmark button of a note, on the right of its buttons: filled, in the accent color,
+    /// once the account bookmarked it (NIP-51). A click bookmarks it, privately, or takes its
+    /// bookmark away. Disabled, with the reason, while the bookmarks cannot change.
+    let bookmarkButton (row: FeedRow) (note: FeedEvent) dispatch : Types.IView =
+        let bookmarked = row.Bookmarked.Contains (EventId.toHex note.Id)
+        Button.create [
+            Button.content (
+                icon bookmarkIcon (if bookmarked then Colors.primaryButton else Colors.muted) 16.0 bookmarked
+                // Made again when it fills or empties: a patch would keep the fill
+                |> View.withKey (if bookmarked then "bookmarked" else "not-bookmarked"))
+            Button.padding (Thickness(8.0, 4.0))
+            Button.background Brushes.Transparent
+            Button.isEnabled row.BookmarksBlocked.IsNone
+            showOnDisabled
+            ToolTip.tip (
+                match row.BookmarksBlocked with
+                | Some reason -> reason
+                | None when bookmarked -> "Remove bookmark: take it out of your bookmarks."
+                | None -> "Bookmark: save it in your bookmarks, privately. Only you can read which notes they hold.")
+            // A handler is kept from the first render unless told: the button changes its meaning
+            Button.onClick ((fun _ -> dispatch (BookmarkRequested (note, not bookmarked))), SubPatchOptions.OnChangeOf bookmarked)
+        ]
+
     /// The buttons under a note
     let private noteActions (row: FeedRow) (event: FeedEvent) dispatch =
         let action (geometry: Lazy<Geometry>) (filled: bool) (tip: string) (msg: Msg) =
@@ -1806,14 +1957,23 @@ module Feed =
                 ToolTip.tip tip
                 Button.onClick (fun _ -> dispatch msg)
             ]
-        StackPanel.create [
-            StackPanel.orientation Orientation.Horizontal
-            StackPanel.spacing 8.0
-            StackPanel.children [
-                action replyIcon false "Reply" (ReplyRequested event)
-                action repostIcon false "Repost" (RepostRequested event)
-                action quoteIcon true "Quote" (QuoteRequested event)
-                reactButton event row.YourReaction row.CanReact row.Pictures.NotePictures dispatch
+        DockPanel.create [
+            DockPanel.children [
+                // At the bottom right of the note
+                Border.create [
+                    Border.dock Dock.Right
+                    Border.child (bookmarkButton row event dispatch)
+                ]
+                StackPanel.create [
+                    StackPanel.orientation Orientation.Horizontal
+                    StackPanel.spacing 8.0
+                    StackPanel.children [
+                        action replyIcon false "Reply" (ReplyRequested event)
+                        action repostIcon false "Repost" (RepostRequested event)
+                        action quoteIcon true "Quote" (QuoteRequested event)
+                        reactButton event row.YourReaction row.CanReact row.Pictures.NotePictures dispatch
+                    ]
+                ]
             ]
         ]
 
@@ -1896,7 +2056,9 @@ module Feed =
 
         Border.create ((if isQuote then Attrs.quotedEvent else Attrs.feedEvent) @ opensThreadOnClick event dispatch @ [
             Border.margin (Thickness(0.0, 5.0))
-            Border.contextMenu (eventContextMenu row.Applications event dispatch)
+            Border.contextMenu (
+                eventContextMenu row.Applications (row.Bookmarked.Contains (EventId.toHex event.Id)) row.MuteBlocked row.BookmarksBlocked
+                    (row.Account = Some (AuthorId.toHex event.Author)) event dispatch)
             Border.child (
                 DockPanel.create [
                     DockPanel.children [
@@ -1906,22 +2068,33 @@ module Feed =
                             StackPanel.margin (Thickness(0.0, 0.0, 10.0, 0.0))
                             StackPanel.spacing 6.0
                             StackPanel.children [
-                                // A click on the picture opens the author's page, not the thread
-                                Border.create (Attrs.avatar @ Common.opensOnClick (AuthorId.toHex event.Author) (fun () -> dispatch (ViewAuthor event.Author)) @ [
-                                    Border.background (if hasPicture then Brushes.Transparent :> IBrush else Colors.avatarFromBytes authorBytes)
-                                    Border.clipToBounds true
+                                // A click on the picture, or on its badge, opens the author's page, not the thread
+                                Border.create (Common.opensOnClick (AuthorId.toHex event.Author) (fun () -> dispatch (ViewAuthor event.Author)) @ [
+                                    Border.verticalAlignment VerticalAlignment.Top
                                     Border.child (
-                                        if hasPicture then
-                                            profileImage author Dimensions.avatarSize Dimensions.avatarSize Stretch.UniformToFill
-                                            :> Types.IView
-                                        else
-                                            TextBlock.create (Attrs.avatarText @ [
-                                                TextBlock.text (
-                                                    name
-                                                    |> Option.map (fun n -> if n.Length > 0 then n.[0..0].ToUpper() else "?")
-                                                    |> Option.defaultValue "?"
-                                                )
-                                            ])
+                                        Panel.create [
+                                            Panel.children [
+                                                Border.create (Attrs.avatar @ [
+                                                    Border.background (if hasPicture then Brushes.Transparent :> IBrush else Colors.avatarFromBytes authorBytes)
+                                                    Border.clipToBounds true
+                                                    Border.child (
+                                                        if hasPicture then
+                                                            profileImage author Dimensions.avatarSize Dimensions.avatarSize Stretch.UniformToFill
+                                                            :> Types.IView
+                                                        else
+                                                            TextBlock.create (Attrs.avatarText @ [
+                                                                TextBlock.text (
+                                                                    name
+                                                                    |> Option.map (fun n -> if n.Length > 0 then n.[0..0].ToUpper() else "?")
+                                                                    |> Option.defaultValue "?"
+                                                                )
+                                                            ])
+                                                    )
+                                                ])
+                                                // Last, so that the picture keeps its control when it comes or goes
+                                                if row.Followed.Contains (AuthorId.toHex event.Author) then Common.followBadge Dimensions.avatarSize
+                                            ]
+                                        ]
                                     )
                                 ])
                                 if isRepost then
@@ -2023,7 +2196,9 @@ module Feed =
             RawJson = ""
             ProofOfWork = None
             Media = Map.empty
-            Emoji = emoji }
+            Emoji = emoji
+            Hashtags = []
+            Root = None }
         let row = feedRow store model written
         // The authors it mentions by name: the row has only those of the feed's cache
         let profiles =
@@ -2150,7 +2325,7 @@ module Feed =
 
     let view (store: DomainStore) (model: Model) dispatch =
         let rows =
-            model.Events |> List.map (feedRow store model)
+            model.Events |> List.filter (isMuted model >> not) |> List.map (feedRow store model)
 
         let feedContent =
             ScrollViewer.create [
@@ -2173,7 +2348,8 @@ module Feed =
             Panel.children [
                 feedContent
 
-                if not model.HeldEvents.IsEmpty then
-                    newNotesBanner model.HeldEvents.Length dispatch
+                match model.HeldEvents |> List.filter (isMuted model >> not) with
+                | [] -> ()
+                | held -> newNotesBanner held.Length dispatch
             ]
         ]

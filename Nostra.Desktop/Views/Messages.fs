@@ -483,7 +483,7 @@ module Messages =
             Panel.verticalAlignment VerticalAlignment.Center
             Panel.children [
                 match first with
-                | Some author -> EventLists.avatar size author (Feed.profileOf store feed author)
+                | Some author -> EventLists.avatar (Feed.follows feed author) size author (Feed.profileOf store feed author)
                 | None -> ()
                 if others.Length > 1 then
                     Border.create [
@@ -698,7 +698,7 @@ module Messages =
                         Border.verticalAlignment VerticalAlignment.Bottom
                         Border.margin (Thickness(0.0, 0.0, 6.0, 0.0))
                         ToolTip.tip (nameOf store feed message.From)
-                        Border.child (EventLists.avatar 28.0 message.From (Feed.profileOf store feed message.From))
+                        Border.child (EventLists.avatar (Feed.follows feed message.From) 28.0 message.From (Feed.profileOf store feed message.From))
                     ])
                 Border.create [
                     Border.maxWidth 560.0
@@ -863,7 +863,7 @@ module Messages =
                                                                 StackPanel.orientation Orientation.Horizontal
                                                                 StackPanel.spacing 8.0
                                                                 StackPanel.children [
-                                                                    EventLists.avatar 32.0 author (Feed.profileOf store feed author)
+                                                                    EventLists.avatar (Feed.follows feed author) 32.0 author (Feed.profileOf store feed author)
                                                                     TextBlock.create [
                                                                         TextBlock.verticalAlignment VerticalAlignment.Center
                                                                         TextBlock.fontSize FontSizes.medium
@@ -1026,7 +1026,7 @@ module Messages =
                             Border.dock Dock.Left
                             Border.margin (Thickness(0.0, 0.0, 10.0, 0.0))
                             Border.verticalAlignment VerticalAlignment.Center
-                            Border.child (EventLists.avatar 28.0 profile.AuthorId (Some shown))
+                            Border.child (EventLists.avatar (Feed.follows feed profile.AuthorId) 28.0 profile.AuthorId (Some shown))
                         ]
                         StackPanel.create [
                             StackPanel.verticalAlignment VerticalAlignment.Center
@@ -1065,7 +1065,7 @@ module Messages =
                     StackPanel.orientation Orientation.Horizontal
                     StackPanel.spacing 6.0
                     StackPanel.children [
-                        EventLists.avatar 22.0 author profile
+                        EventLists.avatar (Feed.follows feed author) 22.0 author profile
                         TextBlock.create [
                             TextBlock.verticalAlignment VerticalAlignment.Center
                             TextBlock.maxWidth 180.0
@@ -1162,6 +1162,10 @@ module Messages =
             |> Seq.map fst
             |> List.ofSeq
         let chats, requests = rooms |> List.partition (fun room -> isChat follows room model)
+        // A request from people the account muted, all of them, is hidden: strangers' spam
+        let requests =
+            if feed.Mutes.Authors.IsEmpty then requests
+            else requests |> List.filter (fun room -> not (othersIn room model |> List.forall (fun author -> Mutes.hidesAuthor author feed.Mutes)))
         let unreadIn (rooms: string list) =
             rooms |> List.sumBy (fun room -> messagesOf room model |> List.filter (isUnread model) |> List.length)
         let listed = match model.Tab with Chats -> chats | Requests -> requests

@@ -78,6 +78,8 @@ module Author =
         | SearchEnded of AuthorId
         /// Follow them (true) or unfollow them: the account's follow list changes
         | ChangeFollow of follow: bool
+        /// Mute them (true) or unmute them: the account's mute list changes
+        | ChangeMute of mute: bool
         /// Their feed is wanted: the notes of the accounts they follow
         | ViewFeed
         /// A private message to them: their room with the account
@@ -91,6 +93,8 @@ module Author =
         | Close
         /// The account follows them (true) or no longer: App publishes its follow list
         | FollowChanged of AuthorId * follow: bool
+        /// The account mutes them (true) or no longer: App publishes its mute list
+        | MuteChanged of AuthorId * mute: bool
         /// Show their feed as if their account were added, without adding it
         | ShowFeedOf of AuthorId
         /// Open the account's private messages with them
@@ -141,6 +145,7 @@ module Author =
         | DetailsFound _
         | SearchEnded _ -> model, NoOp
         | ChangeFollow follow -> model, FollowChanged (model.Author, follow)
+        | ChangeMute mute -> model, MuteChanged (model.Author, mute)
         | ViewFeed -> model, ShowFeedOf model.Author
         | ViewNotes -> model, ShowNotesOf model.Author
         | WriteMessage -> model, MessageTo model.Author
@@ -213,7 +218,7 @@ module Author =
     /// current account, and the buttons to view their notes and their feed, and to follow them.
     /// `followBlocked`: why the account's follow list cannot change now, if it cannot. `own`: what
     /// Settings > Account adds to the account's own page.
-    let private head (model: Model) (profile: UserProfile option) (isFollowed: bool) (followBlocked: string option) (own: Own option) dispatch : IView =
+    let private head (model: Model) (profile: UserProfile option) (isFollowed: bool) (followBlocked: string option) (isMuted: bool) (muteBlocked: string option) (own: Own option) dispatch : IView =
         let details = model.Details
         let isYou = details |> Option.exists _.IsYou
         let isEditing = own |> Option.exists _.Editing.IsSome
@@ -227,7 +232,8 @@ module Author =
                     Border.padding ring
                     Border.cornerRadius (CornerRadius (pictureSize / 2.0 + ring))
                     Border.background Colors.contentBackground
-                    Border.child (avatar pictureSize model.Author profile)
+                    // The badge when the account follows them, never on its own page
+                    Border.child (avatar (isFollowed && not isYou) pictureSize model.Author profile)
                 ]
                 StackPanel.create [
                     Grid.column 1
@@ -314,6 +320,22 @@ module Author =
                                 // A handler is kept from the first render unless told: the button changes its meaning
                                 Button.onClick ((fun _ -> dispatch (ChangeFollow (not isFollowed))), SubPatchOptions.OnChangeOf isFollowed)
                             ])
+                            // What the account does not want to see: its mute list, private
+                            Button.create (Attrs.secondaryButton @ [
+                                Button.padding (Thickness(14.0, 6.0))
+                                Button.content (if isMuted then "Unmute" else "Mute")
+                                match muteBlocked with
+                                | Some reason ->
+                                    Button.isEnabled false
+                                    Builder.AttrBuilder<Button>.CreateProperty<bool>(ToolTip.ShowOnDisabledProperty, true, ValueNone)
+                                    ToolTip.tip reason
+                                | None ->
+                                    Button.isEnabled true
+                                    ToolTip.tip (
+                                        if isMuted then "Take them out of your mute list: their notes show again."
+                                        else "Add them to your mute list, privately: only you can read it. Their notes, replies and notifications no longer show.")
+                                Button.onClick ((fun _ -> dispatch (ChangeMute (not isMuted))), SubPatchOptions.OnChangeOf isMuted)
+                            ])
                     ]
                 ]
             ]
@@ -325,7 +347,8 @@ module Author =
         Border.create (Common.opensOnClick (AuthorId.toHex author) (fun () -> dispatch (ShowAuthor author)) @ [
             Border.margin (Thickness(0.0, 0.0, 6.0, 6.0))
             ToolTip.tip (nameOf profile |> Option.defaultWith (fun () -> shortNpub author))
-            Border.child (avatar 44.0 author profile)
+            // Accounts the account follows too: each has the badge
+            Border.child (avatar (Feed.follows feed author) 44.0 author profile)
         ])
 
     let private follows (store: DomainStore) (feed: Feed.Model) (model: Model) dispatch : IView =
@@ -503,7 +526,7 @@ module Author =
     /// account follows, by public key bytes, and `followBlocked` says why its follow list cannot
     /// change now, if it cannot. `keyCards` go after the public key and the nprofile, such as the
     /// account's secret key.
-    let content (store: DomainStore) (feed: Feed.Model) (followed: Set<byte[]>) (followBlocked: string option) (own: Own option) (keyCards: IView list) (model: Model) feedDispatch dispatch : IView =
+    let content (store: DomainStore) (feed: Feed.Model) (followed: Set<byte[]>) (followBlocked: string option) (muteBlocked: string option) (own: Own option) (keyCards: IView list) (model: Model) feedDispatch dispatch : IView =
         let editing = own |> Option.bind _.Editing
         let profile =
             match editing with
@@ -522,7 +545,7 @@ module Author =
             StackPanel.contextMenu (Feed.openWithMenu feed.Applications (Shareable.encodeNpub model.Author))
             StackPanel.children [
                 banner model.Author feed.Pictures.ProfilePictures bannerUrl
-                head model profile isFollowed followBlocked own dispatch
+                head model profile isFollowed followBlocked (Mutes.hidesAuthor model.Author feed.Mutes) muteBlocked own dispatch
                 // Always there, so the cards after it keep their controls
                 StackPanel.create [
                     StackPanel.orientation Orientation.Vertical
@@ -558,7 +581,7 @@ module Author =
 
     /// The page. `followed` holds the accounts the current account follows, by public key bytes, and
     /// `followBlocked` says why its follow list cannot change now, if it cannot.
-    let view (store: DomainStore) (feed: Feed.Model) (followed: Set<byte[]>) (followBlocked: string option) (model: Model) feedDispatch dispatch : IView =
+    let view (store: DomainStore) (feed: Feed.Model) (followed: Set<byte[]>) (followBlocked: string option) (muteBlocked: string option) (model: Model) feedDispatch dispatch : IView =
         DockPanel.create [
             DockPanel.children [
                 header dispatch
@@ -568,7 +591,7 @@ module Author =
                         Border.create [
                             // Room for the scroll bar
                             Border.margin (Thickness(0.0, 0.0, 16.0, 12.0))
-                            Border.child (content store feed followed followBlocked None [] model feedDispatch dispatch)
+                            Border.child (content store feed followed followBlocked muteBlocked None [] model feedDispatch dispatch)
                         ]
                     )
                 ]

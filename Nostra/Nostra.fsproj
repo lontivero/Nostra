@@ -23,6 +23,7 @@
         <Compile Include="Relay.fs" />
         <Compile Include="RelayInformation.fs" />
         <Compile Include="RelayList.fs" />
+        <Compile Include="Lists.fs" />
         <Compile Include="PrivateMessage.fs" />
         <Compile Include="Blossom.fs" />
     </ItemGroup>

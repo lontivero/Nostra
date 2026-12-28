@@ -165,6 +165,8 @@ module App =
         // A message'"'"'s content sent this: what it opens shows in Home, as from a note card
         | FromMessages of Feed.Msg
         | BookmarksMsg of Bookmarks.Msg
+        // A note card of the Bookmarks page sent this: what it opens shows in Home
+        | FromBookmarks of Feed.Msg
         | SearchMsg of Search.Msg
         | SettingsMsg of Settings.Msg
         | StoreMsg of StoreMsg                  // Domain store updates
@@ -549,7 +551,7 @@ module App =
             [ yield! storedList Kind.BlossomServerList
                      |> Option.map (fun event -> NostrMediaServersReceived (account, event.CreatedAt, Blossom.serversOf event))
                      |> Option.toList
-              for kind in [ Kind.Contacts; Kind.RelayList; Kind.Metadata; Kind.SearchRelays ] do
+              for kind in [ Kind.Contacts; Kind.RelayList; Kind.Metadata; Kind.SearchRelays; Kind.MuteList; Kind.Bookmarks ] do
                   yield! storedList kind |> Option.map NostrListReceived |> Option.toList
               yield! storedList Kind.DirectMessageRelays |> Option.map MessageRelaysReceived |> Option.toList ]
         // The messages sent before the app first opened the account's count as read
@@ -603,7 +605,7 @@ module App =
             MessagesSubscription = None
             PendingMessages = Map.empty
             MessageWraps = Map.empty
-            Bookmarks = Bookmarks.init ()
+            Bookmarks = Bookmarks.forAnotherAccount model.Bookmarks
             // A lookup belonged to the account: Ndk closed it with the account
             Search = { model.Search with Status = (match model.Search.Status with Search.Looking _ -> Search.Idle | status -> status) }
             Settings = Settings.forAnotherAccount model.Settings
@@ -695,13 +697,20 @@ module App =
                 | _, MessagesPage -> Cmd.ofMsg (MessagesMsg Messages.PageShown)
                 | MessagesPage, _ -> Cmd.ofMsg (MessagesMsg Messages.PageLeft)
                 | _ -> Cmd.none
+            // The notes the Bookmarks page lists are asked for when it shows
+            let bookmarksCmd =
+                match previousPage, page with
+                | BookmarksPage, BookmarksPage -> Cmd.none
+                | _, BookmarksPage -> Cmd.ofMsg (BookmarksMsg Bookmarks.Opened)
+                | BookmarksPage, _ -> Cmd.ofMsg (BookmarksMsg Bookmarks.Left)
+                | _ -> Cmd.none
             let model, cmd =
                 match previousPage, page with
                 | NotificationsPage, NotificationsPage -> model, Cmd.none
                 | _, NotificationsPage -> updateNotifications (currentAccount model) (Notifications.Opened DateTime.UtcNow) model
                 | NotificationsPage, _ -> updateNotifications (currentAccount model) (Notifications.Left DateTime.UtcNow) model
                 | _ -> model, Cmd.none
-            model, Cmd.batch [ cmd; messagesCmd ]
+            model, Cmd.batch [ cmd; messagesCmd; bookmarksCmd ]
         | Navigation.AccountSwitched (previous, current) ->
             // On the notifications page, the account left saw what came while it was shown, and
             // the account shown now sees its own
@@ -847,6 +856,29 @@ module App =
     let private toSearchRelays (msg: RelayTagList.Msg) =
         SettingsMsg (Settings.SearchRelaysMsg msg)
 
+    /// What a delivery of the account's mute list is called. Settings > Muted shows what the
+    /// relays did with it.
+    let private muteListWhat = "The mute list"
+
+    let private toMutes (msg: MuteEditor.Msg) =
+        SettingsMsg (Settings.MutesMsg msg)
+
+    /// What a delivery of the account's bookmarks is called. The Bookmarks page shows what the
+    /// relays did with them.
+    let private bookmarksWhat = "The bookmarks"
+
+    /// The private items of one of the account's lists (NIP-51), read with its secret key: none
+    /// for an empty content, sealed without the key
+    let private privateItemsOf (secret: SecretKey option) (event: Event) =
+        if String.IsNullOrWhiteSpace event.Content then PrivateList.Read []
+        else
+            match secret with
+            | None -> PrivateList.Sealed
+            | Some secret ->
+                match PrivateItems.decrypt secret event.Content with
+                | Ok tags -> PrivateList.Read tags
+                | Error reason -> PrivateList.Unreadable reason
+
     /// Uploads a file to the account's media servers (Settings > Media), in the order of its list,
     /// off the UI thread, and answers with what the server says of it or why none took it
     let private uploadToMediaServers (model: Model) (media: ClipboardMedia.Media) (answer: Result<Blossom.BlobDescriptor, string> -> Msg) =
@@ -872,6 +904,8 @@ module App =
             Cmd.ofMsg (toAccountRelays AccountRelays.SearchEnded)
             Cmd.ofMsg (toMessageRelays RelayTagList.SearchEnded)
             Cmd.ofMsg (toSearchRelays RelayTagList.SearchEnded)
+            Cmd.ofMsg (toMutes MuteEditor.SearchEnded)
+            Cmd.ofMsg (BookmarksMsg Bookmarks.SearchEnded)
             Cmd.ofMsg (toProfileEditor ProfileEditor.SearchEnded)
             Cmd.ofMsg (SettingsMsg (Settings.ProfileMsg (Author.SearchEnded account))) ]
 
@@ -889,6 +923,10 @@ module App =
             Cmd.ofMsg (toMessageRelays (RelayTagList.DeliveryChanged (deliveryStatus delivery)))
         elif delivery.What = searchRelaysWhat then
             Cmd.ofMsg (toSearchRelays (RelayTagList.DeliveryChanged (deliveryStatus delivery)))
+        elif delivery.What = muteListWhat then
+            Cmd.ofMsg (toMutes (MuteEditor.DeliveryChanged (deliveryStatus delivery)))
+        elif delivery.What = bookmarksWhat then
+            Cmd.ofMsg (BookmarksMsg (Bookmarks.DeliveryChanged (deliveryStatus delivery)))
         else
             Cmd.none
 
@@ -1027,6 +1065,11 @@ module App =
             Cmd.ofMsg (toFollows (Follows.Follow (author, writeRelaysOf (Some author) model |> List.tryHead)))
         | Home.ChangeFollow (author, false) ->
             Cmd.ofMsg (toFollows (Follows.Unfollow author))
+        // Settings > Muted holds the account's mute list, and the Bookmarks page its bookmarks:
+        // they change them and App publishes them
+        | Home.ChangeMute (item, true) -> Cmd.ofMsg (toMutes (MuteEditor.Mute item))
+        | Home.ChangeMute (item, false) -> Cmd.ofMsg (toMutes (MuteEditor.Unmute item))
+        | Home.ChangeBookmark (note, bookmarked) -> Cmd.ofMsg (BookmarksMsg (Bookmarks.Change (note, bookmarked)))
         // Settings > Relays holds the account's relay list, as it holds its follow list
         | Home.ChangeAccountRelay (url, true) ->
             Cmd.ofMsg (toAccountRelays (AccountRelays.Add url))
@@ -1338,6 +1381,36 @@ module App =
             eprintfn "%s" status
             Cmd.ofMsg (SetStatusMessage status)
 
+    /// Publishes a change of one of the account's lists that hold items privately (NIP-51): its
+    /// mute list or its bookmarks, with its private items encrypted for it alone. To the shared
+    /// relays and the account's write relays (publishEvent's outbox), where its other clients look
+    /// for it. `shown` tells its page what became of it.
+    let private publishPrivateList (model: Model) (kind: Kind) (what: string) (shown: string -> Msg) (change: PrivateList.Change) =
+        match Navigation.currentAccount model.Navigation with
+        | Some { SecretKey = Some secret } ->
+            let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
+            let notSent = Cmd.ofMsg (shown "Not published: there is no relay to send it to.")
+            let bits = accountProofOfWork model
+            let content = PrivateItems.encrypt secret change.Private
+            Cmd.batch [
+                if bits > 0 then
+                    Cmd.ofMsg (shown $"Computing its proof of work ({bits} bits) before publishing it…")
+                publish model what (ReplaceableList (kind, change.Public, content, change.PublishedAt)) bits enabledRelays notSent
+            ]
+        | _ ->
+            Cmd.ofMsg (shown "Not published: the account has no secret key here.")
+
+    /// The newest event of a kind of the account's that Ndk holds (one of its lists), shown in
+    /// Event Info: published from here or by a relay, as events are newest first
+    let private inspectAccountList (model: Model) (kind: Kind) =
+        match currentAccount model with
+        | Some account ->
+            NdkClient.events model.Ndk
+            |> List.tryFind (fun event -> event.Kind = kind && AuthorId.equals event.PubKey account)
+            |> Option.map (fun event -> inspectInHome model event.Id)
+            |> Option.defaultValue Cmd.none
+        | None -> Cmd.none
+
     let private handleSettingsExternal (model: Model) (extMsg: Settings.ExternalMsg) =
         match extMsg with
         | Settings.NoOp -> Cmd.none
@@ -1489,14 +1562,7 @@ module App =
         | Settings.Inspect eventId ->
             inspectInHome model eventId
         | Settings.InspectList kind ->
-            // The newest Ndk holds, as events are newest first: published from here or by a relay
-            match currentAccount model with
-            | Some account ->
-                NdkClient.events model.Ndk
-                |> List.tryFind (fun event -> event.Kind = kind && AuthorId.equals event.PubKey account)
-                |> Option.map (fun event -> inspectInHome model event.Id)
-                |> Option.defaultValue Cmd.none
-            | None -> Cmd.none
+            inspectAccountList model kind
         | Settings.RelayListChanged (tags, content, publishedAt) ->
             match Navigation.currentAccount model.Navigation with
             | Some { PublicKey = account; SecretKey = Some _ } ->
@@ -1535,6 +1601,8 @@ module App =
                 ]
             | _ ->
                 Cmd.ofMsg (toMessageRelays (RelayTagList.DeliveryChanged "Not published: the account has no secret key here."))
+        | Settings.MuteListChanged change ->
+            publishPrivateList model Kind.MuteList muteListWhat (MuteEditor.DeliveryChanged >> toMutes) change
         | Settings.SearchRelaysChanged (tags, content, publishedAt) ->
             match Navigation.currentAccount model.Navigation with
             | Some { SecretKey = Some _ } ->
@@ -1689,6 +1757,38 @@ module App =
         let updated, extMsgs = Messages.update msg model.Messages
         handleMessagesExternals extMsgs { model with Messages = updated }
 
+    /// Notes wanted for the feed's cache, which draws them, and not for the feed: those Ndk holds
+    /// go there at once, and `fetch` asks the relays for the others. Those the cache has are not
+    /// wanted again.
+    let private cacheNotes (fetch: NdkClient.NdkClient -> AuthorId option -> EventId list -> unit) (eventIds: EventId list) (model: Model) =
+        let wanted =
+            eventIds
+            |> List.distinctBy EventId.toHex
+            |> List.filter (fun eventId -> not (model.Home.Feed.EventCache.ContainsKey (EventId.toBytes eventId)))
+        if wanted.IsEmpty then Cmd.none
+        else
+            let wantedKeys = wanted |> List.map EventId.toBytes |> Set.ofList
+            let held =
+                NdkClient.events model.Ndk
+                |> List.filter (fun event -> isQuotable event && wantedKeys.Contains (EventId.toBytes event.Id))
+            let heldKeys = held |> List.map (fun event -> EventId.toBytes event.Id) |> Set.ofList
+            wanted
+            |> List.filter (fun eventId -> not (heldKeys.Contains (EventId.toBytes eventId)))
+            |> fetch model.Ndk (currentAccount model)
+            if held.IsEmpty then Cmd.none
+            else
+                let notes = held |> List.map (fun event -> toFeedEvent (NdkClient.seenOn event.Id model.Ndk) event)
+                Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ThreadNotesReceived notes)))
+
+    /// What the Bookmarks page asks for
+    let private handleBookmarksExternal (model: Model) (extMsg: Bookmarks.ExternalMsg) =
+        match extMsg with
+        | Bookmarks.NoOp -> Cmd.none
+        | Bookmarks.ListChanged change ->
+            publishPrivateList model Kind.Bookmarks bookmarksWhat (Bookmarks.DeliveryChanged >> BookmarksMsg) change
+        | Bookmarks.NotesWanted eventIds -> cacheNotes fetchBookmarkedNotes eventIds model
+        | Bookmarks.InspectList -> inspectAccountList model Kind.Bookmarks
+
     let private updateModel (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         match msg with
         | NavigationMsg subMsg ->
@@ -1823,23 +1923,7 @@ module App =
             { model with NotifiedNotesToFetch = model.NotifiedNotesToFetch @ eventIds }, fetchSoon
 
         | FetchQueuedNotifiedNotes ->
-            // The notes Ndk holds go to the feed's cache at once; only the others are asked for
-            let wanted = model.NotifiedNotesToFetch |> List.distinctBy EventId.toHex
-            let wantedKeys = wanted |> List.map EventId.toBytes |> Set.ofList
-            let held =
-                NdkClient.events model.Ndk
-                |> List.filter (fun event -> isQuotable event && wantedKeys.Contains (EventId.toBytes event.Id))
-            let heldKeys = held |> List.map (fun event -> EventId.toBytes event.Id) |> Set.ofList
-            wanted
-            |> List.filter (fun eventId ->
-                let key = EventId.toBytes eventId
-                not (heldKeys.Contains key || model.Home.Feed.EventCache.ContainsKey key))
-            |> fetchNotifiedNotes model.Ndk (currentAccount model)
-            { model with NotifiedNotesToFetch = [] },
-            if held.IsEmpty then Cmd.none
-            else
-                let notes = held |> List.map (fun event -> toFeedEvent (NdkClient.seenOn event.Id model.Ndk) event)
-                Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ThreadNotesReceived notes)))
+            { model with NotifiedNotesToFetch = [] }, cacheNotes fetchNotifiedNotes model.NotifiedNotesToFetch model
 
         | FromNotifications feedMsg ->
             // What a card opens is one of Home's pages: a thread, an author's page, a picture...
@@ -1847,8 +1931,13 @@ module App =
             model, openInHome model feedMsg
 
         | BookmarksMsg subMsg ->
-            let newBookmarks, _ = Bookmarks.update subMsg model.Bookmarks
-            { model with Bookmarks = newBookmarks }, Cmd.none
+            let bookmarks, extMsg = Bookmarks.update subMsg model.Bookmarks
+            let model = { model with Bookmarks = bookmarks }
+            model, handleBookmarksExternal model extMsg
+
+        | FromBookmarks feedMsg ->
+            // What a note card opens is one of Home's pages: a thread, an author's page, a picture...
+            model, openInHome model feedMsg
 
         | SearchMsg subMsg ->
             let newSearch, extMsg = Search.update subMsg model.Search
@@ -2177,6 +2266,11 @@ module App =
                 | Kind.RelayList -> model, Cmd.ofMsg (toAccountRelays (AccountRelays.ListReceived event))
                 | Kind.Metadata -> model, Cmd.ofMsg (toProfileEditor (ProfileEditor.ProfileReceived event))
                 | Kind.SearchRelays -> model, Cmd.ofMsg (toSearchRelays (RelayTagList.ListReceived event))
+                // Read with the account's key: the private items of its mute list and bookmarks
+                | Kind.MuteList ->
+                    model, Cmd.ofMsg (toMutes (MuteEditor.ListReceived (event, privateItemsOf (secretOf account model) event)))
+                | Kind.Bookmarks ->
+                    model, Cmd.ofMsg (BookmarksMsg (Bookmarks.ListReceived (event, privateItemsOf (secretOf account model) event)))
                 | _ -> model, Cmd.none
             | _ -> model, Cmd.none
 
@@ -2580,6 +2674,34 @@ module App =
         if obj.ReferenceEquals(feed, model.Home.Feed) then model, cmd
         else { model with Home = { model.Home with Feed = feed } }, cmd
 
+    // What each version of the lists hides and holds, computed once: `update` runs for every message
+    let private mutesOfList = System.Runtime.CompilerServices.ConditionalWeakTable<PrivateList.Model, Mutes>()
+    let private bookmarkedOfList = System.Runtime.CompilerServices.ConditionalWeakTable<PrivateList.Model, Set<byte[]>>()
+
+    /// Wraps `updateModel`: the feed hides what the account's mute list hides (NIP-51), and its
+    /// notes' menus say which notes it bookmarked, and why its lists cannot change, if they cannot.
+    /// The profiles of the muted authors are asked for once for each version of the list:
+    /// Settings > Muted draws their pictures and names.
+    let private withLists (model: Model, cmd: Cmd<Msg>) =
+        let canPublish = Navigation.currentAccount model.Navigation |> Option.exists _.SecretKey.IsSome
+        let seenBefore, _ = mutesOfList.TryGetValue model.Settings.Mutes.List
+        let profilesCmd =
+            if seenBefore then Cmd.none
+            else
+                match MuteEditor.authorsWanted model.Settings.Mutes with
+                | [] -> Cmd.none
+                | authors -> Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ProfilesWanted authors)))
+        let cmd = Cmd.batch [ cmd; profilesCmd ]
+        let mutes = mutesOfList.GetValue(model.Settings.Mutes.List, fun _ -> MuteEditor.mutes model.Settings.Mutes)
+        let bookmarked = bookmarkedOfList.GetValue(model.Bookmarks.List, fun _ -> Bookmarks.bookmarked model.Bookmarks)
+        let feed =
+            Feed.withLists mutes bookmarked
+                (MuteEditor.whyNotEditable canPublish model.Settings.Mutes)
+                (Bookmarks.whyNotEditable canPublish model.Bookmarks)
+                model.Home.Feed
+        if obj.ReferenceEquals(feed, model.Home.Feed) then model, cmd
+        else { model with Home = { model.Home with Feed = feed } }, cmd
+
     /// Wraps `updateModel`: Ndk logs in as the account shown (NIP-42) with its secret key, on the
     /// relays that want a login, and is told when the account is given its key, or stripped of
     /// it. `showAccount` and `leaveAccount` tell it when the account shown changes.
@@ -2595,9 +2717,17 @@ module App =
                     NdkClient.setSigner after.PublicKey after.SecretKey model.Ndk
                     let account = after.PublicKey
                     let messages = { Messages.init (Some account) model.Messages.Read with IsShown = model.Messages.IsShown }
+                    // Its lists' private items (NIP-51) are read with the key given
+                    let storedLists =
+                        [ Kind.MuteList; Kind.Bookmarks ]
+                        |> List.choose (fun kind ->
+                            NdkClient.events model.Ndk
+                            |> List.tryFind (fun event -> event.Kind = kind && AuthorId.equals event.PubKey account))
+                        |> List.map (NostrListReceived >> Cmd.ofMsg)
                     { model with Messages = messages },
                     Cmd.batch [
                         cmd
+                        yield! storedLists
                         UICmd.ofAsyncPerform (storedMessages account after.SecretKey) model.Ndk (fun (messages, unopened) ->
                             ChatMessagesOpened (account, messages, unopened, true)) ]
                 else
@@ -2605,7 +2735,7 @@ module App =
             | _ -> model, cmd
 
     let update (msg: Msg) (model: Model) : Model * Cmd<Msg> =
-        updateModel msg model |> saveAccounts model |> followSecretKey model |> askRelayDocuments |> withFeedAccount
+        updateModel msg model |> saveAccounts model |> followSecretKey model |> askRelayDocuments |> withFeedAccount |> withLists
 
     /// Home before an account is added: there is no feed to show
     let private welcomeView dispatch : Avalonia.FuncUI.Types.IView =
@@ -2658,7 +2788,8 @@ module App =
             let lists : Home.AccountLists =
                 { FollowBlocked = Follows.whyNotEditable canPublish model.Settings.Follows
                   Relays = AccountRelays.relays model.Settings.AccountRelays
-                  RelaysBlocked = AccountRelays.whyNotEditable canPublish model.Settings.AccountRelays }
+                  RelaysBlocked = AccountRelays.whyNotEditable canPublish model.Settings.AccountRelays
+                  MuteBlocked = MuteEditor.whyNotEditable canPublish model.Settings.Mutes }
             Home.view model.Store model.Home canPublish (accountProofOfWork model) model.Mining (Navigation.currentAccount model.Navigation |> Option.map _.PublicKey) model.Settings.Relays.Relays (fun author -> writeRelaysOf (Some author) model) lists (HomeMsg >> dispatch)
 
         | NotificationsPage ->
@@ -2669,7 +2800,8 @@ module App =
             Messages.view model.Store model.Home.Feed (follows model) (whyCannotMessage model) relaysMissing model.Messages goBack (FromMessages >> dispatch) (MessagesMsg >> dispatch)
 
         | BookmarksPage ->
-            Bookmarks.view model.Bookmarks goBack (BookmarksMsg >> dispatch)
+            let canPublish = Navigation.currentAccount model.Navigation |> Option.exists _.SecretKey.IsSome
+            Bookmarks.view model.Store model.Home.Feed (currentAccount model) canPublish model.Bookmarks goBack (FromBookmarks >> dispatch) (BookmarksMsg >> dispatch)
 
         | SearchPage ->
             let isConnected =
@@ -2688,7 +2820,7 @@ module App =
                 // Left sidebar with navigation. The notifications page shows the new ones: the
                 // bell counts them while it is not shown.
                 let unread =
-                    if model.Navigation.CurrentPage = NotificationsPage then 0 else Notifications.unread model.Notifications
+                    if model.Navigation.CurrentPage = NotificationsPage then 0 else Notifications.unread model.Home.Feed.Mutes model.Notifications
                 // Messages count the unread of the account's chats, the page shown or not
                 let unreadMessages = Messages.unread (follows model) model.Messages
                 Navigation.view model.Navigation model.Stats (model.Settings.Pictures.ProfilePictures <> DoNotDisplay) unread unreadMessages (NavigationMsg >> dispatch)
@@ -2738,6 +2870,10 @@ module App =
             // The account's search relays: Settings > Relays shows them, and Search uses them
             if event.Kind = Kind.SearchRelays then
                 dispatch (NostrListReceived event)
+            // An account's mute list and bookmarks (NIP-51): Settings > Muted and the Bookmarks page
+            if (event.Kind = Kind.MuteList || event.Kind = Kind.Bookmarks)
+               && NdkClient.accounts ndk |> List.exists (AuthorId.equals event.PubKey) then
+                dispatch (NostrListReceived event)
             match classifyEvent relayUrl event with
             // What Search looks for, whatever its kind: it opens as a thread, not in the feed
             | _ when isLookupSubscription subscriptionId -> dispatch (LookupEventReceived (subscriptionId, relayUrl, event))
@@ -2768,8 +2904,8 @@ module App =
                 | ReactionEvent reaction -> toFeed (Feed.ReactionReceived reaction)
                 | ZapEvent zap -> toFeed (Feed.ZapReceived zap)
                 | _ -> ()
-            // The notes notifications are about, for the feed's cache, which draws them
-            | update when isNotifiedNotesSubscription subscriptionId ->
+            // The notes notifications are about and those bookmarked, for the feed's cache, which draws them
+            | update when isCachedNotesSubscription subscriptionId ->
                 match update with
                 | NoteEvent note
                 | RepostEvent (note, _) -> toFeed (Feed.ThreadNotesReceived [ note ])

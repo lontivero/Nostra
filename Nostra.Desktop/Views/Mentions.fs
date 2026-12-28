@@ -252,8 +252,9 @@ module Mentions =
         |> Option.bind (fun popup -> match popup.Parent with :? Panel as panel -> Some panel | _ -> None)
         |> Option.bind (fun panel -> panel.Children |> Seq.tryPick (function :? TextBox as box -> Some box | _ -> None))
 
-    // A round picture, or the initial of the name on the author's color
-    let private avatar (size: float) (profile: UserProfile) : IView =
+    // A round picture, or the initial of the name on the author's color, with the badge when the
+    // account follows them
+    let private avatar (followed: bool) (size: float) (profile: UserProfile) : IView =
         Border.create [
             Border.width size
             Border.height size
@@ -269,9 +270,10 @@ module Mentions =
                         TextBlock.text (nameOf profile |> Option.map (fun name -> name[0..0].ToUpper()) |> Option.defaultValue "?")
                     ]))
         ]
+        |> Common.withFollowBadge followed size
 
     // An author of the list: picture, name, and their @name or NIP-05 address
-    let private itemView (isSelected: bool) (profile: UserProfile) (reference: string) : IView =
+    let private itemView (isSelected: bool) (followed: bool) (profile: UserProfile) (reference: string) : IView =
         let name = nameOf profile |> Option.defaultValue ""
         let detail =
             profile.Name
@@ -305,7 +307,7 @@ module Mentions =
                             Border.dock Dock.Left
                             Border.margin (Thickness(0.0, 0.0, 10.0, 0.0))
                             Border.verticalAlignment VerticalAlignment.Center
-                            Border.child (avatar 28.0 profile)
+                            Border.child (avatar followed 28.0 profile)
                         ]
                         StackPanel.create [
                             StackPanel.verticalAlignment VerticalAlignment.Center
@@ -325,13 +327,14 @@ module Mentions =
         ]
         // A new control for another author: its picture is loaded when the image is made, and
         // its click puts its own reference in
-        |> View.withKey $"mention:{reference}:{profile.PictureData.IsSome}:{profile.Picture}"
+        |> View.withKey $"mention:{reference}:{profile.PictureData.IsSome}:{profile.Picture}:{followed}"
         :> IView
 
     /// The list: each author shown with the reference choosing them puts in the text, the one
     /// picked (`selected`) colored. It scrolls when the window has no room for all of them,
-    /// neither under nor above the "@".
-    let listView (shown: (UserProfile * string) list) (selected: int) : IView =
+    /// neither under nor above the "@". `followed`: whether the account follows an author, whose
+    /// picture then has the badge (`Feed.follows`).
+    let listView (followed: AuthorId -> bool) (shown: (UserProfile * string) list) (selected: int) : IView =
         Border.create [
             Border.background Colors.popupBackground
             Border.borderBrush Colors.borderColor
@@ -348,7 +351,7 @@ module Mentions =
                             StackPanel.spacing 2.0
                             StackPanel.children [
                                 for index, (profile, reference) in List.indexed shown ->
-                                    itemView (index = selected) profile reference
+                                    itemView (index = selected) (followed profile.AuthorId) profile reference
                             ]
                         ])
                 ])
