@@ -36,7 +36,8 @@ module Account =
             Picture = picture }
 
     /// The keys of an account, from an nsec, an npub or a public key in hex. Keys copied as
-    /// NIP-21 links (nostr:npub1...) are taken too.
+    /// NIP-21 links (nostr:npub1...) are taken too. The form that adds accounts also takes
+    /// NIP-05 addresses, looked up before: its refusal names them.
     let parseKey (text: string) : Result<AuthorId * SecretKey option, string> =
         let text =
             let text = text.Trim()
@@ -54,7 +55,7 @@ module Account =
         else
             match AuthorId.parse (text.ToLowerInvariant()) with
             | Ok publicKey -> Ok (publicKey, None)
-            | Error _ -> Error "Enter an nsec, an npub or a public key in hex (64 characters)."
+            | Error _ -> Error "Enter an nsec, an npub, a public key in hex (64 characters) or a NIP-05 address (name@domain)."
 
 // Navigation
 type AppPage =

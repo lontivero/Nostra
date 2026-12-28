@@ -945,6 +945,16 @@ module NostrService =
         else
             None
 
+    /// The NIP-05 address typed (name@domain, or a domain's "_@domain"), lowercase, with "@"
+    /// before it or not: none when the text is not one
+    let tryNip05Address (text: string) =
+        let address = text.Trim().TrimStart('@').ToLowerInvariant()
+        match parseNip05 address with
+        | Some (name, domain) when name <> "" && domain.Contains '.' && not (domain.StartsWith '.') && not (domain.EndsWith '.')
+                                   && not (address |> Seq.exists Char.IsWhiteSpace) ->
+            Some address
+        | _ -> None
+
     /// Lookup a NIP-05 identifier and return the associated public key
     let lookupNip05 (identifier: string) = async {
         match parseNip05 identifier with

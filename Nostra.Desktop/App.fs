@@ -683,6 +683,9 @@ module App =
     let private handleNavigationExternal (previousPage: AppPage) (extMsg: Navigation.ExternalMsg) (model: Model) =
         match extMsg with
         | Navigation.NoOp -> model, Cmd.none
+        | Navigation.LookUpAccount address ->
+            model,
+            UICmd.ofAsyncPerform lookupNip05 address (fun found -> NavigationMsg (Navigation.AccountAddressResolved (address, found)))
         // The notifications shown are seen: when the page opens, and what came while it was open
         // when it is left
         | Navigation.PageChanged page
@@ -2737,13 +2740,13 @@ module App =
     let update (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         updateModel msg model |> saveAccounts model |> followSecretKey model |> askRelayDocuments |> withFeedAccount |> withLists
 
-    /// Home before an account is added: there is no feed to show
-    let private welcomeView dispatch : Avalonia.FuncUI.Types.IView =
+    /// Home before an account is added: there is no feed to show, and the form to add one
+    let private welcomeView (navigation: Navigation.Model) dispatch : Avalonia.FuncUI.Types.IView =
         StackPanel.create [
             StackPanel.orientation Orientation.Vertical
             StackPanel.horizontalAlignment HorizontalAlignment.Center
             StackPanel.verticalAlignment VerticalAlignment.Center
-            StackPanel.maxWidth 420.0
+            StackPanel.width 420.0
             StackPanel.spacing 12.0
             StackPanel.children [
                 TextBlock.create (Attrs.heading @ [
@@ -2752,13 +2755,9 @@ module App =
                 ])
                 TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [
                     TextBlock.textAlignment TextAlignment.Center
-                    TextBlock.text "Add an account to see its feed: its nsec to read and publish, or its npub or hex public key to read only."
+                    TextBlock.text "Add an account to see its feed: its nsec to read and publish, or its npub, hex public key or NIP-05 address to read only."
                 ])
-                Button.create (Attrs.primaryButton @ [
-                    Button.horizontalAlignment HorizontalAlignment.Center
-                    Button.content "Add account"
-                    Button.onClick (fun _ -> dispatch (NavigationMsg Navigation.OpenAccountSwitcher))
-                ])
+                Navigation.addAccountForm "nsec, npub, hex public key or NIP-05 address" navigation (NavigationMsg >> dispatch)
             ]
         ]
 
@@ -2782,7 +2781,7 @@ module App =
         match model.Navigation.CurrentPage with
         // Without an account there is no feed, but a page Search opened is shown
         | HomePage when model.Navigation.CurrentAccount.IsNone && not (Home.showsPage model.Home) ->
-            welcomeView dispatch
+            welcomeView model.Navigation dispatch
         | HomePage ->
             let canPublish = Navigation.currentAccount model.Navigation |> Option.exists _.SecretKey.IsSome
             let lists : Home.AccountLists =
