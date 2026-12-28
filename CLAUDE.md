@@ -332,7 +332,9 @@ wiring in `MainWindow`. Folders, in compile order:
   references (`AllEoseHandler`, `SubscriptionClosedHandler`) that `attach` sets.
   `createWith` sets the app's spam filter (`spamFilter`: follows trusted; others' notes and comments hidden
   when dated over 15 min ahead, with over 30 mentions or 20 hashtags, or by an author none of the
-  account's follows follows, except what Search finds: `isSearchSubscription`, ids prefixed "search-"). Nothing shows hidden notes yet. `seenOn` gives the relays a note came from. `subscribeOn` also sends a subscription to the
+  account's follows follows, except what Search finds: `isSearchSubscription`, ids prefixed "search-").
+  A relay's feed is not judged at all: its first rule accepts what comes on it (`isRelayFeedSubscription`,
+  ids prefixed "notes-relay-"). `isUncurated` names both. Nothing shows hidden notes yet. `seenOn` gives the relays a note came from. `subscribeOn` also sends a subscription to the
   relays it names (up to 8), which Ndk connects for it, and `subscribeOnly` sends it to them alone.
 - `Infrastructure/NostrService.fs`: filters and subscriptions (`fetchAccountMetadata`,
   `subscribeMetadataOnly`, `subscribeEventsOnly`, `subscribeThread`, `subscribeSeenOn`,
@@ -687,7 +689,9 @@ on a note opens its thread over the page.
   the page) for `NoteList.pageSize` notes from each relay: the relays the app reads, and for an
   author the ones they write to and those a pasted code named. A hashtag is asked for as a "t"
   tag, lowercase and as written: relays do not find a note that only writes it in its text.
-  A relay's notes are asked of that relay alone (`NdkClient.subscribeOnly`). An author's reposts
+  A relay's notes are asked of that relay alone (`NdkClient.subscribeOnly`), and shown as the relay
+  sends them: the spam filter does not judge its subscription (ids prefixed "notes-relay-",
+  `NdkClient.relayFeedPrefix`), nor its stored notes. The mute list still applies. An author's reposts
   go to the page as its notes do, and count for the note they share (`Feed.RepostReceived`).
 - `NoteList.shown`: the list shows notes only down to the `pageSize`th newest it received until
   the time asked. A relay with more notes than a page can only miss notes older than that, so
@@ -1109,7 +1113,9 @@ they have a page of their own (see Private messages). Reposts are not notificati
 - Ndk passes an event on once, with the first subscription that brought it, so `onEvent` checks
   every event (`mayNotify`, then `notificationOf` for each of `NdkClient.accounts`), whatever
   subscription brought it: a reply in the feed or a thread is a notification too
-  (`NotificationReceived`). The notifications subscription's notes go to no feed; its reactions
+  (`NotificationReceived`). What Search or a relay's feed brought skipped the spam filter
+  (`NdkClient.isUncurated`): it notifies only if `NdkClient.accepted` takes it, or a stranger's
+  spam that tags the account would come through. The notifications subscription's notes go to no feed; its reactions
   and zaps count for their notes as anywhere.
 - `receiveNotifications` sends the notes among them to `Feed.ThreadNotesReceived` (the page draws
   them with `Feed.noteCard`, from the feed's cache) and asks for the profiles of who did them
