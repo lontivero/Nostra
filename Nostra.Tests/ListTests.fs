@@ -88,13 +88,31 @@ type ``Mute lists and bookmarks (NIP-51)``() =
         MuteList.names item (Tag ("word", [ "nostr" ])) |> should equal false
 
     [<Fact>]
-    let ``Bookmarks are the notes their "e" tags name, in their order`` () =
+    let ``Bookmarks are the notes their "e" tags name and the articles their "a" tags name, in their order`` () =
         let first = EventId.parse "a92a316b75e44cfdc19986c634049158d4206fcc0b7b9c7ccbcdabe28beebcd0" |> Result.toOption |> Option.get
         let second = EventId.parse "567b41fc9060c758c4216fe5f8d3df7c57daad7ae757fa4606f0c39d4dd220ef" |> Result.toOption |> Option.get
+        let key = "26dc95542e18b8b7aec2f14610f55c335abebec76f3db9e58c254661d0593a0c"
         let saved = [
-            BookmarkList.noteTag first
-            Tag ("a", [ "30023:26dc95542e18b8b7aec2f14610f55c335abebec76f3db9e58c254661d0593a0c:article" ])
-            BookmarkList.noteTag second
-            BookmarkList.noteTag first ]
+            BookmarkList.tagOf (BookmarkList.note first)
+            Tag ("a", [ $"30023:{key}:article"; "wss://relay.example.com" ])
+            // Not an article: a list of people
+            Tag ("a", [ $"30000:{key}:friends" ])
+            BookmarkList.tagOf (BookmarkList.note second)
+            BookmarkList.tagOf (BookmarkList.note first) ]
+        BookmarkList.itemsOf saved |> should equal [
+            BookmarkList.Item.Note (EventId.toHex first)
+            BookmarkList.Item.Article $"30023:{key}:article"
+            BookmarkList.Item.Note (EventId.toHex second) ]
         BookmarkList.notesOf saved |> List.map EventId.toHex |> should equal [ EventId.toHex first; EventId.toHex second ]
-        BookmarkList.names second (Tag ("e", [ (EventId.toHex second).ToUpperInvariant() ])) |> should equal true
+        BookmarkList.names (BookmarkList.note second) (Tag ("e", [ (EventId.toHex second).ToUpperInvariant() ])) |> should equal true
+        BookmarkList.names (BookmarkList.Item.Article $"30023:{key}:article") (Tag ("a", [ $"30023:{key.ToUpperInvariant()}:article" ])) |> should equal true
+
+    [<Fact>]
+    let ``An article is saved by its address, in all its versions`` () =
+        let author = SecretKey.getPubKey (SecretKey.createNewRandom ())
+        let item = BookmarkList.article author "on-relays"
+        BookmarkList.tagOf item |> should equal (Tag ("a", [ $"30023:{AuthorId.toHex author}:on-relays" ]))
+        Event.parseAddress $"30023:{AuthorId.toHex author}:on-relays"
+        |> Option.map (fun (kind, key, identifier) -> kind, AuthorId.toHex key, identifier)
+        |> should equal (Some (Kind.Article, AuthorId.toHex author, "on-relays"))
+        Event.parseAddress "30023:not-a-key:x" |> should equal None

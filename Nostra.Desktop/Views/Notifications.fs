@@ -267,6 +267,7 @@ module Notifications =
                 Border.child (Common.customEmoji pictures 22.0 0.0 (emoji.Trim ':') picture)
             ]
         | Reacted (emoji, _) -> glyph emoji Colors.normalText $"A reaction: {emoji}"
+        | Reposted -> Feed.icon Feed.repostIcon Feed.repostColor 18.0 false
         | Zapped _ -> Feed.icon zapIcon Colors.proofOfWork 18.0 true
         | DirectMessage -> Feed.icon messageIcon messageColor 18.0 false
 
@@ -277,13 +278,20 @@ module Notifications =
             | Some _ when card.AboutIsYours -> yours
             | Some _ -> inThread
             | None -> unknown
+        // What it is about: a note, or an article or a comment (NIP-23, NIP-22)
+        let what =
+            match card.About with
+            | Some about when about.Kind = Kind.Article -> "article"
+            | Some about when about.Kind = Kind.Comment -> "comment"
+            | _ -> "note"
         match card.Notification.Action with
-        | Replied _ -> about "Replied to your note" "Replied in a thread you are in" "Replied to you"
-        | Commented _ -> about "Commented on your note" "Commented in a thread you are in" "Commented"
+        | Replied _ -> about $"Replied to your {what}" "Replied in a thread you are in" "Replied to you"
+        | Commented _ -> about $"Commented on your {what}" "Commented in a thread you are in" "Commented"
         | Quoted _ -> "Quoted your note"
         | Mentioned _ -> "Mentioned you"
-        | Reacted _ -> "reacted to your note"
-        | Zapped _ when card.Notification.About.IsSome -> "zapped your note"
+        | Reacted _ -> $"reacted to your {what}"
+        | Reposted -> $"reposted your {what}"
+        | Zapped _ when card.Notification.About.IsSome -> $"zapped your {what}"
         | Zapped _ -> "zapped you"
         | DirectMessage -> "sent you a direct message"
 
@@ -439,6 +447,7 @@ module Notifications =
         match card.Note, notification.Action with
         | Some row, _ -> NostrService.codeOf row.Event
         | None, Reacted _ -> NostrService.codeFor notification.Id Kind.Reaction notification.From (fun () -> "") []
+        | None, Reposted -> NostrService.codeFor notification.Id Kind.Repost notification.From (fun () -> "") []
         // A zap receipt is signed by the recipient's wallet service, not by who paid
         | None, Zapped _ -> NostrService.codeFor notification.Id Kind.ZapReceipt None (fun () -> "") []
         | None, DirectMessage -> NostrService.codeFor notification.Id Kind.Encrypted notification.From (fun () -> "") []
@@ -512,7 +521,7 @@ module Notifications =
                     emptyView "No account" "Add an account to see its notifications."
                 | Some _ when model.Items.IsEmpty ->
                     emptyView "No notifications yet"
-                        "Replies, comments, quotes, mentions, reactions, zaps and direct messages to you show here as your relays send them."
+                        "Replies, comments, quotes, mentions, reposts, reactions, zaps and direct messages to you show here as your relays send them."
                 | Some account ->
                     ScrollViewer.create [
                         ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Auto

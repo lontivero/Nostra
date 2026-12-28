@@ -20,6 +20,42 @@ open Nostra.Desktop.Infrastructure
 open Nostra.Desktop.Store
 open Styles
 
+/// An article's picture (NIP-23): as wide as the text and as tall as its shape makes it, as
+/// njump.me draws it, but in a frame no taller than three quarters of its width, nor than 600. A
+/// taller picture is cut equally at its top and bottom, by up to 30% of its height: cut more, it
+/// could lose its meaning. One still too tall then is drawn narrower, centered, cut by 30%.
+type CoverPicture() as this =
+    inherit Image()
+
+    static let frameRatio = 0.75
+    static let maxFrameHeight = 600.0
+    static let maxCut = 0.3
+
+    do
+        this.Stretch <- Stretch.UniformToFill
+        this.HorizontalAlignment <- HorizontalAlignment.Center
+
+    /// The size a picture of `picture`'s size is drawn at, given the width there is
+    static member Frame(width: float, picture: Size) : Size =
+        if picture.Width <= 0.0 || picture.Height <= 0.0 then Size()
+        else
+            let width = if System.Double.IsInfinity width then picture.Width else width
+            let ratio = picture.Height / picture.Width
+            let natural = width * ratio
+            let tallest = min (width * frameRatio) maxFrameHeight
+            if natural <= tallest then Size(width, natural)
+            elif tallest / natural >= 1.0 - maxCut then Size(width, tallest)
+            else Size(tallest / ((1.0 - maxCut) * ratio), tallest)
+
+    // Until its picture loads it takes no room
+    override this.MeasureOverride(available: Size) =
+        match this.Source with
+        | null -> Size()
+        | source -> CoverPicture.Frame(available.Width, source.Size)
+
+    // Its frame, which the picture fills, cut equally on both sides (UniformToFill)
+    override _.ArrangeOverride(finalSize: Size) = finalSize
+
 module Feed =
 
     // Decoded profile pictures, per picture and width. A note's controls are built again each
@@ -831,7 +867,8 @@ module Feed =
     let private headingStyle (level: int) : Types.IAttr<TextBlock> list =
         let size = match level with 1 -> 22.0 | 2 -> 19.0 | 3 -> 17.0 | _ -> 15.0
         [ TextBlock.fontSize size
-          TextBlock.fontWeight FontWeight.Bold ]
+          TextBlock.fontWeight FontWeight.Bold
+          TextBlock.foreground Colors.heading ]
 
     let private quoteStyle: Types.IAttr<TextBlock> list = [
         TextBlock.foreground Colors.normalText
@@ -910,14 +947,63 @@ module Feed =
         | Markdown.Heading _, _ -> 4.0
         | _ -> 10.0
 
+    /// An article's picture, in its frame (`CoverPicture`), a small one enlarged. Its height is
+    /// known once it loads: what is below it moves down then.
+    let private coverImage (click: ContentClicks) (url: string) =
+        Border.create (opensPicture click url @ [
+            Border.margin (Thickness(0.0, 8.0))
+            Border.horizontalAlignment HorizontalAlignment.Center
+            Border.cornerRadius (CornerRadius 8.0)
+            Border.clipToBounds true
+            ToolTip.tip "Click to see it larger"
+            Border.child (
+                ViewBuilder.Create<CoverPicture>([
+                    Image.init (fun (picture: CoverPicture) -> ImageLoader.SetSource(picture, notePicture click url))
+                ]))
+        ])
+
+    /// The head of an article (NIP-23): its title in large letters, its summary, then its picture:
+    /// as wide as the text when the article is read in full, else as a note's, at most 300 high.
+    let private articleHead (click: ContentClicks) (inFull: bool) (article: Article) : Types.IView =
+        StackPanel.create [
+            StackPanel.spacing 6.0
+            StackPanel.children [
+                match article.Title with
+                | Some title ->
+                    TextBlock.create (Attrs.wrappedText @ [
+                        TextBlock.text title
+                        TextBlock.fontSize 28.0
+                        TextBlock.fontWeight FontWeight.Bold
+                    ])
+                | None -> ()
+                match article.Summary with
+                | Some summary ->
+                    TextBlock.create (Attrs.wrappedText @ [
+                        TextBlock.text summary
+                        TextBlock.fontSize 17.0
+                        lineSpacing noteLineSpacing
+                        TextBlock.foreground Colors.normalText
+                    ])
+                | None -> ()
+                match article.Image with
+                // Not shown, a picture is a link
+                | Some url when click.Pictures.NotePictures = DoNotDisplay -> plainLink url
+                | Some url when inFull -> coverImage click url
+                | Some url -> singleImage click url
+                | None -> ()
+            ]
+        ]
+
     /// Draws a note's content: its Markdown blocks, each with its text, images, link cards and
-    /// quoted notes
+    /// quoted notes. An article's starts with its head (`articleHead`), and leaves out of its
+    /// text what the head shows (`Article.body`).
     let private renderContent
         (profileCache: Map<byte[], UserProfile>)
         (eventCache: Map<byte[], FeedEvent>)
         (urlPreviewCache: Map<string, UrlPreview>)
         (quoteView: (FeedEvent -> Types.IView) option)
         (click: ContentClicks)
+        (article: Article option)
         (content: string) : Types.IView =
         let cardUrls = ref (previewCardUrls (contentParts content))
         let render = renderInlines profileCache eventCache urlPreviewCache quoteView click cardUrls
@@ -938,22 +1024,30 @@ module Feed =
                     StackPanel.spacing spacing
                     StackPanel.children views
                 ]
-        match contentBlocks content with
-        // A plain note is one paragraph, with its images, link cards and quoted notes
-        | [ single ] -> stack 4.0 (viewsOf single)
-        | blocks ->
-            let previous = None :: (blocks |> List.map Some) |> List.truncate blocks.Length
-            List.zip previous blocks
-            |> List.choose (fun (previous, block) ->
-                match viewsOf block, previous with
-                | [], _ -> None
-                | views, None -> Some (stack 4.0 views)
-                | views, Some previous ->
-                    Some (Border.create [
-                        Border.margin (Thickness(0.0, gapBetween previous block, 0.0, 0.0))
-                        Border.child (stack 4.0 views)
-                    ] :> Types.IView))
-            |> stack 0.0
+        let blocks =
+            match article with
+            | Some article -> Article.body article (contentBlocks content)
+            | None -> contentBlocks content
+        let body =
+            match blocks with
+            // A plain note is one paragraph, with its images, link cards and quoted notes
+            | [ single ] -> stack 4.0 (viewsOf single)
+            | blocks ->
+                let previous = None :: (blocks |> List.map Some) |> List.truncate blocks.Length
+                List.zip previous blocks
+                |> List.choose (fun (previous, block) ->
+                    match viewsOf block, previous with
+                    | [], _ -> None
+                    | views, None -> Some (stack 4.0 views)
+                    | views, Some previous ->
+                        Some (Border.create [
+                            Border.margin (Thickness(0.0, gapBetween previous block, 0.0, 0.0))
+                            Border.child (stack 4.0 views)
+                        ] :> Types.IView))
+                |> stack 0.0
+        match article with
+        | Some article -> stack 10.0 [ articleHead click true article; body ]
+        | None -> body
 
     type Model = {
         Events: FeedEvent list
@@ -992,10 +1086,10 @@ module Feed =
         // its secret key here. App sets them (`withAccount`).
         Account: AuthorId option
         CanPublish: bool
-        // What the account's mute list hides (NIP-51), and the notes it bookmarked, by id bytes:
+        // What the account's mute list hides (NIP-51), and the notes and articles it bookmarked:
         // App sets them from its lists (`withLists`)
         Mutes: Mutes
-        Bookmarked: Set<byte[]>
+        Bookmarked: Set<BookmarkList.Item>
         // Why the mute list and the bookmarks cannot change now, if they cannot: the notes' menus
         // disable their items with the reason
         MuteBlocked: string option
@@ -1112,7 +1206,7 @@ module Feed =
         // The account's reactions to a note are to be deleted (NIP-09)
         | Unreact of Reaction list
         // The account bookmarks a note (true) or takes its bookmark away: its bookmarks change
-        | BookmarkChanged of EventId * bookmarked: bool
+        | BookmarkChanged of BookmarkList.Item * bookmarked: bool
         // The account mutes an author or a thread: its mute list changes
         | MuteWanted of MuteList.Item
         | Batch of ExternalMsg list
@@ -1254,11 +1348,16 @@ module Feed =
             | None -> event.Relays
         { event with AuthorName = authorName; Relays = relays }
 
-    // A reply counts for the note it replies to
+    // A reply counts for the note it replies to, and a comment on an article for every version of it
     let private countReply (event: FeedEvent) (interactions: Map<byte[], NoteInteractions>) =
-        match event.ReplyTo with
-        | Some parent -> interactions |> NoteInteractions.addReply parent event.Id
-        | None -> interactions
+        NoteInteractions.addReply event interactions
+
+    /// What a bookmark of it saves (NIP-51): an article in all its versions, by its address, or a
+    /// note, by its id
+    let bookmarkItem (event: FeedEvent) =
+        match event.Article with
+        | Some article -> BookmarkList.article event.Author article.Identifier
+        | None -> BookmarkList.note event.Id
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
@@ -1271,7 +1370,7 @@ module Feed =
             // scrolled down, and shown once it is back at the top.
             let isShown = model.Events |> List.exists (fun e -> EventId.toBytes e.Id = eventBytes)
             let quotedAt = model.QuotedNotes |> Map.tryFind eventBytes
-            let isFeedNote = event.ReplyTo.IsNone && quotedAt.IsNone
+            let isFeedNote = event.ReplyTo.IsNone && event.ReplyToAddress.IsNone && quotedAt.IsNone
             let updatedEvents, updatedHeldEvents =
                 if isShown || (isFeedNote && model.IsAtTop) then insertNote eventWithAuthor model.Events, model.HeldEvents
                 elif isFeedNote then model.Events, insertNote eventWithAuthor model.HeldEvents
@@ -1479,7 +1578,7 @@ module Feed =
         | ReactRequested (note, content, picture) ->
             match model.Account with
             | Some account when model.CanPublish ->
-                let yours = NoteInteractions.ofNote note.Id model.Interactions |> NoteInteractions.reactionsBy account
+                let yours = NoteInteractions.ofEvent note model.Interactions |> NoteInteractions.reactionsBy account
                 match yours with
                 | newest :: _ when NoteInteractions.emoji newest = NoteInteractions.emojiOf content && newest.EmojiPicture = picture ->
                     model, Unreact yours
@@ -1489,13 +1588,13 @@ module Feed =
         | UnreactRequested note ->
             match model.Account with
             | Some account when model.CanPublish ->
-                match NoteInteractions.ofNote note.Id model.Interactions |> NoteInteractions.reactionsBy account with
+                match NoteInteractions.ofEvent note model.Interactions |> NoteInteractions.reactionsBy account with
                 | [] -> model, NoOp
                 | yours -> model, Unreact yours
             | _ -> model, NoOp
 
         | BookmarkRequested (note, bookmarked) ->
-            if model.BookmarksBlocked.IsNone then model, BookmarkChanged (note.Id, bookmarked) else model, NoOp
+            if model.BookmarksBlocked.IsNone then model, BookmarkChanged (bookmarkItem note, bookmarked) else model, NoOp
 
         | MuteRequested item ->
             if model.MuteBlocked.IsNone then model, MuteWanted item else model, NoOp
@@ -1503,7 +1602,7 @@ module Feed =
     /// The feed with what the account's mute list hides and the notes it bookmarked (NIP-51), and
     /// why each list cannot change now, if it cannot: App sets them from its lists. The same model
     /// when nothing changed.
-    let withLists (mutes: Mutes) (bookmarked: Set<byte[]>) (muteBlocked: string option) (bookmarksBlocked: string option) (model: Model) =
+    let withLists (mutes: Mutes) (bookmarked: Set<BookmarkList.Item>) (muteBlocked: string option) (bookmarksBlocked: string option) (model: Model) =
         if mutes = model.Mutes && bookmarked = model.Bookmarked && muteBlocked = model.MuteBlocked && bookmarksBlocked = model.BookmarksBlocked then
             model
         else
@@ -1527,8 +1626,20 @@ module Feed =
         if sameAccount && canPublish = model.CanPublish then model
         else { model with Account = account; CanPublish = canPublish }
 
-    // Only text notes can be replied to, reposted and quoted
-    let acceptsActions (event: FeedEvent) = event.Kind = Kind.Text
+    /// Whether it can be replied to and reacted to: a text note, a comment or an article. A reply
+    /// to a note is a note (NIP-10), to the others a comment (NIP-22).
+    let acceptsActions (event: FeedEvent) =
+        event.Kind = Kind.Text || event.Kind = Kind.Comment || event.Kind = Kind.Article
+
+    /// Whether it can be reposted and quoted too: a text note. Another kind's repost is another
+    /// kind of event (NIP-18's generic repost), which the app does not publish yet.
+    let acceptsReposts (event: FeedEvent) = event.Kind = Kind.Text
+
+    /// Whether it can be bookmarked (NIP-51): a text note, or an article
+    let acceptsBookmark (event: FeedEvent) = event.Kind = Kind.Text || event.Kind = Kind.Article
+
+    /// What replying to it is called: an article is commented on
+    let replyName (event: FeedEvent) = if event.Kind = Kind.Article then "Comment" else "Reply"
 
     /// How a new note quotes a note in its text (NIP-21): an nevent with its author, its kind
     /// and two of the relays it came from, which publishing turns into "q" and "p" tags (NIP-18)
@@ -1551,17 +1662,17 @@ module Feed =
                 yield! Common.blockedBy blocked tip
                 MenuItem.onClick ((fun _ -> dispatch msg), SubPatchOptions.OnChangeOf changesWith)
             ]
-        let isNote = event.Kind = Kind.Text
         let startsThread = event.Kind = Kind.Text || event.Kind = Kind.Comment
         let id = box (EventId.toHex event.Id)
+        let replying = (replyName event).ToLowerInvariant()
         ContextMenu.create [
             ContextMenu.viewItems [
                 if acceptsActions event then
-                    actionItem "Reply" "Write a reply to it." (Common.needsSecretKey canPublish "reply") true
+                    actionItem (replyName event) $"Write a {replying} to it." (Common.needsSecretKey canPublish replying) true
                         (ReplyRequested event) id
-                    actionItem "Repost" "Share it with the accounts that follow you." (Common.needsSecretKey canPublish "repost") true
+                    actionItem "Repost" "Share it with the accounts that follow you." (Common.needsSecretKey canPublish "repost") (acceptsReposts event)
                         (RepostRequested event) id
-                    actionItem "Quote" "Write a note that quotes it." (Common.needsSecretKey canPublish "quote") true
+                    actionItem "Quote" "Write a note that quotes it." (Common.needsSecretKey canPublish "quote") (acceptsReposts event)
                         (QuoteRequested event) id
                 MenuItem.create [
                     MenuItem.header "View Thread"
@@ -1575,11 +1686,11 @@ module Feed =
                     MenuItem.header "Info"
                     MenuItem.onClick (fun _ -> dispatch (ViewEventInfo event))
                 ]
-                // Bookmarks (NIP-51) hold notes, by their "e" tags
+                // Bookmarks (NIP-51) hold notes, by their "e" tags, and articles, by their "a" tags
                 actionItem
                     (if bookmarked then "Remove bookmark" else "Bookmark")
-                    (if bookmarked then "Take it out of your bookmarks." else "Save it in your bookmarks, privately: only you can read which notes they hold.") bookmarksBlocked
-                    isNote (BookmarkRequested (event, not bookmarked)) (box bookmarked)
+                    (if bookmarked then "Take it out of your bookmarks." else "Save it in your bookmarks, privately: only you can read what they hold.") bookmarksBlocked
+                    (acceptsBookmark event) (BookmarkRequested (event, not bookmarked)) (box bookmarked)
                 actionItem "Mute author" "Add them to your mute list, privately: their notes no longer show." muteBlocked (not own)
                     (MuteRequested (MuteList.author event.Author)) (box own)
                 actionItem "Mute thread" "Add the thread to your mute list, privately: its notes no longer show." muteBlocked startsThread
@@ -1606,9 +1717,9 @@ module Feed =
         // Whether the account shown has its secret key here, which a reply, a repost, a quote and
         // a reaction need: without it, their buttons and menu items are disabled with the reason
         CanPublish: bool
-        // The notes the row draws (it and those it quotes) that the account bookmarked, by hex id,
-        // which their menus say
-        Bookmarked: Set<string>
+        // The notes and articles the row draws (it and those it quotes) that the account
+        // bookmarked, which their menus and bookmark buttons say
+        Bookmarked: Set<BookmarkList.Item>
         // Why the account's mute list and bookmarks cannot change now, if they cannot: the menu says it
         MuteBlocked: string option
         BookmarksBlocked: string option
@@ -1700,14 +1811,14 @@ module Feed =
             // A repost's card acts on the note it shares
             let note = repostedNote model.EventCache event |> Option.defaultValue event
             model.Account
-            |> Option.bind (fun account -> NoteInteractions.ofNote note.Id model.Interactions |> NoteInteractions.reactionBy account)
+            |> Option.bind (fun account -> NoteInteractions.ofEvent note model.Interactions |> NoteInteractions.reactionBy account)
           CanPublish = model.CanPublish && model.Account.IsSome
           Bookmarked =
             if model.Bookmarked.IsEmpty then Set.empty
             else
                 event :: quotedNotes
-                |> List.filter (fun note -> model.Bookmarked.Contains (EventId.toBytes note.Id))
-                |> List.map (fun note -> EventId.toHex note.Id)
+                |> List.map bookmarkItem
+                |> List.filter model.Bookmarked.Contains
                 |> Set.ofList
           MuteBlocked = model.MuteBlocked
           BookmarksBlocked = model.BookmarksBlocked
@@ -1770,8 +1881,9 @@ module Feed =
     // Two opening quotation marks, drawn filled: a dot and a tail each
     let quoteIcon = lazy (Geometry.Parse "M 6.5,3 Q 2.5,4.5 2.5,9.5 M 4.5,8.5 A 2,2 0 1 1 4.5,12.5 A 2,2 0 1 1 4.5,8.5 M 13.5,3 Q 9.5,4.5 9.5,9.5 M 11.5,8.5 A 2,2 0 1 1 11.5,12.5 A 2,2 0 1 1 11.5,8.5")
 
-    // Reposts are marked in green, as most clients mark them
-    let private repostColor = SolidColorBrush(Color.FromRgb(87uy, 187uy, 138uy)) :> IBrush
+    /// The green reposts are marked in, as most clients mark them: "reposted" in a card's header,
+    /// and a repost's notification
+    let repostColor = SolidColorBrush(Color.FromRgb(87uy, 187uy, 138uy)) :> IBrush
 
     let icon (geometry: Lazy<Geometry>) (brush: IBrush) (size: float) (filled: bool) =
         Path.create [
@@ -1931,7 +2043,7 @@ module Feed =
     /// once the account bookmarked it (NIP-51). A click bookmarks it, privately, or takes its
     /// bookmark away. Disabled, with the reason, while the bookmarks cannot change.
     let bookmarkButton (row: FeedRow) (note: FeedEvent) dispatch : Types.IView =
-        let bookmarked = row.Bookmarked.Contains (EventId.toHex note.Id)
+        let bookmarked = row.Bookmarked.Contains (bookmarkItem note)
         Button.create [
             Button.content (
                 icon bookmarkIcon (if bookmarked then Colors.primaryButton else Colors.muted) 16.0 bookmarked
@@ -1948,30 +2060,35 @@ module Feed =
 
     /// The buttons under a note. Reply, Repost, Quote and React need the account's secret key:
     /// without it they are disabled, with the reason, as their menu items are.
+    // A comment or an article takes a reply (a comment) and a reaction: its other buttons are
+    // hidden, which keeps every button in its place
     let private noteActions (row: FeedRow) (event: FeedEvent) dispatch =
-        let action (geometry: Lazy<Geometry>) (filled: bool) (tip: string) (action: string) (msg: Msg) =
+        let action (geometry: Lazy<Geometry>) (filled: bool) (visible: bool) (tip: string) (action: string) (msg: Msg) =
             let blocked = Common.needsSecretKey row.CanPublish action
             Button.create [
                 Button.content (icon geometry Colors.muted 16.0 filled)
                 Button.padding (Thickness(8.0, 4.0))
+                Button.isVisible visible
                 yield! Common.iconButton blocked
                 yield! Common.blockedBy blocked tip
                 Button.onClick (fun _ -> dispatch msg)
             ]
+        let reposts = acceptsReposts event
         DockPanel.create [
             DockPanel.children [
                 // At the bottom right of the note
                 Border.create [
                     Border.dock Dock.Right
+                    Border.isVisible (acceptsBookmark event)
                     Border.child (bookmarkButton row event dispatch)
                 ]
                 StackPanel.create [
                     StackPanel.orientation Orientation.Horizontal
                     StackPanel.spacing 8.0
                     StackPanel.children [
-                        action replyIcon false "Reply" "reply" (ReplyRequested event)
-                        action repostIcon false "Repost" "repost" (RepostRequested event)
-                        action quoteIcon true "Quote" "quote" (QuoteRequested event)
+                        action replyIcon false true (replyName event) ((replyName event).ToLowerInvariant()) (ReplyRequested event)
+                        action repostIcon false reposts "Repost" "repost" (RepostRequested event)
+                        action quoteIcon true reposts "Quote" "quote" (QuoteRequested event)
                         reactButton event row.YourReaction row.CanPublish row.Pictures.NotePictures dispatch
                     ]
                 ]
@@ -2158,9 +2275,10 @@ module Feed =
                     let quotedAuthor = row.Profiles |> Map.tryFind (NostrService.authorIdToBytes quoted.Author)
                     noteCard dispatch row (quoteDepth + 1) quotedAuthor None quoted :> Types.IView)
         let clicks =
+            // An article's picture comes first, above its text
             let pictures =
-                contentParts note.Content
-                |> List.choose (function Content.ImagePart url -> Some url | _ -> None)
+                (note.Article |> Option.bind _.Image |> Option.toList)
+                @ (contentParts note.Content |> List.choose (function Content.ImagePart url -> Some url | _ -> None))
                 |> List.distinct
             { Key = EventId.toHex note.Id
               OpenPicture = fun url -> dispatch (ViewImage (pictures, url))
@@ -2174,7 +2292,7 @@ module Feed =
         Border.create ((if isQuote then Attrs.quotedEvent else Attrs.feedEvent) @ opensThreadOnClick note dispatch @ [
             Border.margin (Thickness(0.0, 5.0))
             Border.contextMenu (
-                eventContextMenu row.Applications (row.Bookmarked.Contains (EventId.toHex note.Id)) row.MuteBlocked row.BookmarksBlocked
+                eventContextMenu row.Applications (row.Bookmarked.Contains (bookmarkItem note)) row.MuteBlocked row.BookmarksBlocked
                     (row.Account = Some (AuthorId.toHex note.Author)) row.CanPublish note dispatch)
             Border.child (
                 DockPanel.create [
@@ -2206,7 +2324,12 @@ module Feed =
                                         TextBlock.text "The note it reposts has not arrived yet."
                                     ])
                                 else
-                                    renderContent row.Profiles row.Events row.Previews quoteView clicks note.Content
+                                    match note.Article with
+                                    // An article is read in full where it is shown alone, with a bar of
+                                    // the page's in place of its buttons: its thread, Event Info. In a
+                                    // list or a quote it shows its head, and a click opens its thread.
+                                    | Some article when isQuote || bar.IsNone -> articleHead clicks false article
+                                    | article -> renderContent row.Profiles row.Events row.Previews quoteView clicks article note.Content
                                 match bar with
                                 | Some bar -> bar
                                 | None when acceptsActions note -> noteActions row note dispatch
@@ -2265,7 +2388,10 @@ module Feed =
             Media = Map.empty
             Emoji = emoji
             Hashtags = []
-            Root = None }
+            Root = None
+            Article = None
+            ReplyToAddress = None
+            RootAddress = None }
         let row = feedRow store model written
         // The authors it mentions by name: the row has only those of the feed's cache
         let profiles =
@@ -2291,7 +2417,7 @@ module Feed =
               Pictures = model.Pictures
               Media = Map.empty
               Emoji = emoji }
-        renderContent profiles row.Events row.Previews (Some quoteView) clicks content
+        renderContent profiles row.Events row.Previews (Some quoteView) clicks None content
 
     /// Content written as a note's, as one line of plain text, for a list that shows how it
     /// starts: without its Markdown, with a mention as the author's name, and a quoted note, a

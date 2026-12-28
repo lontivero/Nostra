@@ -19,6 +19,7 @@
         <Compile Include="Bech32.fs" />
         <Compile Include="Content.fs" />
         <Compile Include="Markdown.fs" />
+        <Compile Include="Article.fs" />
         <Compile Include="Client.fs" />
         <Compile Include="Relay.fs" />
         <Compile Include="RelayInformation.fs" />

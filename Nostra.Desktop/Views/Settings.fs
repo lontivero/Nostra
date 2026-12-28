@@ -302,7 +302,7 @@ module Settings =
                 let profile, extMsg = Author.update subMsg profile
                 let externalMsg =
                     match extMsg with
-                    | Author.ShowNotesOf author -> Open (Feed.ViewNotes (ByAuthor author))
+                    | Author.ShowNotes source -> Open (Feed.ViewNotes source)
                     // The account's own page has no Back, Follow, Feed or Message
                     | Author.NoOp | Author.Close | Author.FollowChanged _ | Author.MuteChanged _ | Author.ShowFeedOf _ | Author.MessageTo _ -> NoOp
                 { model with Profile = Some profile }, externalMsg

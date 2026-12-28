@@ -14,8 +14,10 @@
         <Compile Include="QueryBuildingTests.fs" />
         <Compile Include="ContentTests.fs" />
         <Compile Include="MarkdownTests.fs" />
+        <Compile Include="ArticleTests.fs" />
         <Compile Include="ProfileTests.fs" />
         <Compile Include="ReactionTests.fs" />
+        <Compile Include="CommentTests.fs" />
         <Compile Include="AuthenticationTests.fs" />
         <Compile Include="PrivateMessageTests.fs" />
         <Compile Include="ProofOfWorkTests.fs" />

@@ -118,10 +118,10 @@ module NostrService =
     let isNote (event: Event) =
         event.Kind = Kind.Text || event.Kind = Kind.Repost
 
-    /// Whether a note can show the event when it quotes it: a note, a highlight (NIP-84) or a
-    /// comment (NIP-22)
+    /// Whether a note can show the event when it quotes it: a note, a highlight (NIP-84), a
+    /// comment (NIP-22) or an article (NIP-23)
     let isQuotable (event: Event) =
-        isNote event || event.Kind = Kind.Highlight || event.Kind = Kind.Comment
+        isNote event || event.Kind = Kind.Highlight || event.Kind = Kind.Comment || event.Kind = Kind.Article
 
     /// Whether a note replies to another. The feed does not show replies.
     let isReply (event: Event) =
@@ -143,8 +143,13 @@ module NostrService =
         repostedNote repost
         |> Option.map (fun note -> { Id = repost.Id; Note = note; Author = repost.PubKey; CreatedAt = repost.CreatedAt })
 
-    /// A reaction (NIP-25) names the note it reacts to in its last "e" tag. A custom emoji
-    /// (NIP-30) has its picture in an "emoji" tag.
+    /// The first value of an event's first tag with this name
+    let private tagValue (name: string) (event: Event) =
+        event.Tags |> List.tryPick (function Tag (key, value :: _) when key = name && value <> "" -> Some value | _ -> None)
+
+    /// A reaction (NIP-25) names the note it reacts to in its last "e" tag, and its address in an
+    /// "a" tag when it has one (an article). A custom emoji (NIP-30) has its picture in an
+    /// "emoji" tag.
     let reactionOf (reaction: Event) : Reaction option =
         Tag.findEvents reaction.Tags
         |> List.tryLast
@@ -154,7 +159,8 @@ module NostrService =
               Author = reaction.PubKey
               Content = reaction.Content
               EmojiPicture = CustomEmoji.ofReaction reaction.Content reaction.Tags |> Option.map snd
-              CreatedAt = reaction.CreatedAt })
+              CreatedAt = reaction.CreatedAt
+              Address = tagValue "a" reaction })
 
     /// The amount of a BOLT11 invoice, in sats. The invoice's human-readable part, before its
     /// last "1", is "ln", the network, then the amount in bitcoin with a multiplier: m (milli),
@@ -216,7 +222,7 @@ module NostrService =
 
     /// A feed item for a note, seen on the given relays. A repost's content is the reposted
     /// note in JSON, so its item shows a reference to that note instead, which the feed draws
-    /// as a quote.
+    /// as a quote. An article's is its Markdown without the HTML some put in it (NIP-23 allows none).
     let toFeedEvent (relays: string list) (event: Event) : FeedEvent = {
         Id = event.Id
         Author = event.PubKey
@@ -226,6 +232,8 @@ module NostrService =
                 repostedNote event
                 |> Option.map (fun eventId -> "nostr:" + Shareable.encodeNote eventId)
                 |> Option.defaultValue ""
+            elif event.Kind = Kind.Article then
+                Article.text event.Content
             else
                 event.Content
         CreatedAt = event.CreatedAt
@@ -242,6 +250,9 @@ module NostrService =
             |> List.choose (function Tag ("t", hashtag :: _) when hashtag <> "" -> Some (hashtag.ToLowerInvariant()) | _ -> None)
             |> List.distinct
         Root = if event.Kind = Kind.Text || event.Kind = Kind.Comment then extractRoot event.Tags else None
+        Article = if event.Kind = Kind.Article then Some (Article.ofTags event.Tags) else None
+        ReplyToAddress = if event.Kind = Kind.Comment then tagValue "a" event else None
+        RootAddress = if event.Kind = Kind.Comment then tagValue "A" event else None
     }
 
     /// The NIP-19 code other apps know an event by, which "Open with" puts after an application's
@@ -286,14 +297,18 @@ module NostrService =
             MediaServersEvent (event.PubKey, event.CreatedAt, Blossom.serversOf event)
         | Kind.Text ->
             NoteEvent (toFeedEvent [relayUrl] event)
-        // A comment (NIP-22) shows as a reply to the event it answers. Some clients (Ditto) answer
-        // notes with comments, although NIP-22 asks for NIP-10 replies. One that answers no event
-        // (a web page, an article by its address) has no place in a thread, nor in the feed.
+        // A comment (NIP-22) shows as a reply to the event it answers, by its id or its address
+        // (an article's). Some clients (Ditto) answer notes with comments, although NIP-22 asks
+        // for NIP-10 replies. One that answers no event (a web page) has no place in a thread,
+        // nor in the feed.
         | Kind.Comment ->
             let item = toFeedEvent [relayUrl] event
-            if item.ReplyTo.IsSome then NoteEvent item else OtherEvent
+            if item.ReplyTo.IsSome || item.ReplyToAddress.IsSome then NoteEvent item else OtherEvent
         // Only asked for by id, as the quote of a note: its content is the highlighted text
         | Kind.Highlight ->
+            NoteEvent (toFeedEvent [relayUrl] event)
+        // Asked for by id, as a quote or a thread, and by author, for the list of their articles
+        | Kind.Article ->
             NoteEvent (toFeedEvent [relayUrl] event)
         | Kind.Repost ->
             let item = toFeedEvent [relayUrl] event
@@ -309,9 +324,9 @@ module NostrService =
         | _ -> OtherEvent
 
     /// The kinds of events that tell someone something (see `notificationOf`): replies, quotes
-    /// and mentions (notes), comments (NIP-22), reactions, zap receipts, and NIP-04's direct
-    /// messages. Private messages (NIP-17) have a page of their own.
-    let notificationKinds = [ Kind.Text; Kind.Comment; Kind.Reaction; Kind.ZapReceipt; Kind.Encrypted ]
+    /// and mentions (notes), comments (NIP-22), reposts (NIP-18), reactions, zap receipts, and
+    /// NIP-04's direct messages. Private messages (NIP-17) have a page of their own.
+    let notificationKinds = [ Kind.Text; Kind.Comment; Kind.Repost; Kind.Reaction; Kind.ZapReceipt; Kind.Encrypted ]
 
     /// Whether an event may tell someone something: it is of a notification kind, and tags
     /// someone ("p"). Cheaper than `notificationOf`, which it comes before.
@@ -331,9 +346,21 @@ module NostrService =
                 | _ -> EventId.parse quoted |> Result.toOption
             | _ -> None)
 
+    // Whose note a repost (NIP-18) shares: the author of the note its content holds, else its last
+    // "p" tag. NIP-18 gives a repost one, the note's author; a reaction copies the note's other
+    // "p" tags before it, and a client may do the same with a repost.
+    let private repostedAuthorOf (repost: Event) =
+        match Decode.fromString Event.Decode.event repost.Content with
+        | Ok note -> Some (AuthorId.toHex note.PubKey)
+        | Error _ ->
+            repost.Tags
+            |> List.choose (function Tag ("p", key :: _) -> Some (key.ToLowerInvariant()) | _ -> None)
+            |> List.tryLast
+
     /// What an event of someone else's tells the account it tags ("p"), seen on `relays`:
     /// - a note that replies (NIP-10) to the account's note or in a thread it is in, that quotes
     ///   its note, or that only names it; a comment (NIP-22);
+    /// - a repost of its note (`repostedAuthorOf`);
     /// - a reaction to its note: NIP-25 makes the last "p" tag the reacted note's author, and
     ///   reactions also copy the other "p" tags of the note;
     /// - a zap of its note or of the account: the receipt's "p" tag names who was paid, and its
@@ -358,6 +385,9 @@ module NostrService =
             | Kind.Comment when byOthers ->
                 let note = toFeedEvent relays event
                 notification (Some event.PubKey) note.ReplyTo (Commented note)
+            | Kind.Repost when byOthers && repostedAuthorOf event = Some accountHex ->
+                repostedNote event
+                |> Option.bind (fun note -> notification (Some event.PubKey) (Some note) Reposted)
             | Kind.Reaction when byOthers && List.tryLast tagged = Some accountHex ->
                 reactionOf event
                 |> Option.bind (fun reaction -> notification (Some event.PubKey) (Some reaction.Note) (Reacted (NoteInteractions.emoji reaction, reaction.EmojiPicture)))
@@ -397,7 +427,7 @@ module NostrService =
         "notes-", "A list of notes: an author's or a hashtag's"
         "lookup-", "What Search looks for"
         "search-", "What Search looks for in what notes and profiles say (NIP-50), on the search relays"
-        "notifications-", "The account's notifications: replies, comments, quotes, mentions, reactions and zaps"
+        "notifications-", "The account's notifications: replies, comments, quotes, mentions, reposts, reactions and zaps"
         "messages-", "The account's private messages (NIP-17) and direct messages (NIP-04): a relay may want a login for them"
         "message-relays-", "The relays the members of a room receive private messages on, to send them a message"
         "notified-", "The notes notifications are about"
@@ -448,13 +478,22 @@ module NostrService =
     ///   for when the note is the root;
     /// - the note itself, so that each relay that has it sends it and is listed as one it came
     ///   from (Ndk passes it on only once, but notes every relay that sends it);
-    /// - the note it replies to, unless it is loaded, to go up the thread.
-    /// `relays` are asked too: the ones a pasted nevent named.
-    let subscribeThread (ndk: NdkClient.NdkClient) (account: AuthorId option) (relays: string list) (note: EventId) (root: EventId option) (parent: EventId option) =
+    /// - the note it replies to, unless it is loaded, to go up the thread;
+    /// - for a thread that starts with an event with an address (an article), the comments that
+    ///   name it as their root ("A"), made on any of its versions; and for that event, what names
+    ///   its address ("a"): comments, replies and reactions to any of its versions (NIP-22, NIP-25).
+    /// `relays` are asked too: the ones a pasted nevent named. `address` is the note's own
+    /// (`FeedEvent.address`), `rootAddress` its thread's (`FeedEvent.threadAddress`).
+    let subscribeThread (ndk: NdkClient.NdkClient) (account: AuthorId option) (relays: string list) (note: EventId) (root: EventId option) (parent: EventId option) (address: string option) (rootAddress: string option) =
+        let interactionKinds = [Kind.Text; Kind.Comment; Kind.Repost; Kind.Reaction; Kind.ZapReceipt]
         let interactions =
             Filter.all
-            |> Filter.kinds [Kind.Text; Kind.Comment; Kind.Repost; Kind.Reaction; Kind.ZapReceipt]
+            |> Filter.kinds interactionKinds
             |> Filter.events [note]
+        let addressed =
+            address |> Option.map (fun address -> Filter.all |> Filter.kinds interactionKinds |> Filter.tags [ Tag ("a", [ address ]) ])
+        let scopeComments =
+            rootAddress |> Option.map (fun address -> Filter.all |> Filter.kinds [Kind.Comment] |> Filter.tags [ Tag ("A", [ address ]) ])
         let threadReplies =
             root
             |> Option.filter (fun root -> root <> note)
@@ -466,7 +505,8 @@ module NostrService =
         let notes =
             Filter.all |> Filter.ids (note :: Option.toList parent)
         let subscriptionId = newSubscriptionId "thread"
-        NdkClient.subscribeOn account subscriptionId relays (interactions :: notes :: threadComments :: Option.toList threadReplies) ndk
+        let filters = interactions :: notes :: threadComments :: List.choose id [ threadReplies; addressed; scopeComments ]
+        NdkClient.subscribeOn account subscriptionId relays filters ndk
         subscriptionId
 
     /// The subscription of a note's info page: the note is already shown, so what it brings is not
@@ -509,10 +549,12 @@ module NostrService =
             | _ -> false)
 
     /// The kinds a list of notes shows: an author's has their reposts (NIP-18, kind 6) too, as the
-    /// feed does; a hashtag's does not (a repost carries no hashtag), nor a relay's
+    /// feed does; a hashtag's does not (a repost carries no hashtag), nor a relay's. A list of
+    /// articles has articles alone (NIP-23).
     let noteListKinds (source: NoteSource) =
         match source with
         | ByAuthor _ -> [ Kind.Text; Kind.Repost ]
+        | ArticlesBy _ -> [ Kind.Article ]
         | WithHashtag _ | OnRelay _ -> [ Kind.Text ]
 
     /// Asks the relays once for the newest notes of a list, or for those posted until a time,
@@ -525,17 +567,17 @@ module NostrService =
             |> Filter.kinds (noteListKinds source)
             |> fun filter ->
                 match source with
-                | ByAuthor author -> Filter.authors [ author ] filter
+                | ByAuthor author | ArticlesBy author -> Filter.authors [ author ] filter
                 | WithHashtag hashtag -> Filter.tags [ Tag ("t", List.distinct [ hashtag.ToLowerInvariant(); hashtag ]) ] filter
                 | OnRelay _ -> filter
             |> fun filter -> match until with Some until -> Filter.until until filter | None -> filter
             |> Filter.limit count
         // A relay's feed is not judged by the spam filter (`NdkClient.isRelayFeedSubscription`)
         let subscriptionId =
-            newSubscriptionId (match source with OnRelay _ -> NdkClient.relayFeedPrefix | ByAuthor _ | WithHashtag _ -> "notes")
+            newSubscriptionId (match source with OnRelay _ -> NdkClient.relayFeedPrefix | ByAuthor _ | ArticlesBy _ | WithHashtag _ -> "notes")
         match source with
         | OnRelay relay -> NdkClient.subscribeOnly account subscriptionId [ relay ] [ filter ] ndk
-        | ByAuthor _ | WithHashtag _ -> NdkClient.subscribeOn account subscriptionId relays [ filter ] ndk
+        | ByAuthor _ | ArticlesBy _ | WithHashtag _ -> NdkClient.subscribeOn account subscriptionId relays [ filter ] ndk
         subscriptionId
 
     /// The subscription that looks for a note pasted in Search: what it brings is for Search only
@@ -724,7 +766,7 @@ module NostrService =
         subscriptionId.StartsWith "notifications-" || subscriptionId.StartsWith "messages-"
 
     /// Subscribes, for the account, to what tags it ("p"): the newest notes and comments,
-    /// reactions and zap receipts, and what comes after. Each kind has a limit of its own, so
+    /// reposts, reactions and zap receipts, and what comes after. Each kind has a limit of its own, so
     /// reactions, the most numerous, leave room for the replies. Ndk keeps them open until the
     /// account is removed. Relays send what Ndk stored again, and Ndk ignores it: the stored
     /// notifications are read from Ndk. Messages are asked apart (`subscribeMessages`).
@@ -733,6 +775,7 @@ module NostrService =
             Filter.all |> Filter.kinds kinds |> Filter.referenceAuthor [ account ] |> Filter.limit count
         NdkClient.subscribe (Some account) (newSubscriptionId "notifications")
             [ tagging [ Kind.Text; Kind.Comment ] 100
+              tagging [ Kind.Repost ] 50
               tagging [ Kind.Reaction ] 100
               tagging [ Kind.ZapReceipt ] 50 ]
             ndk
@@ -809,10 +852,26 @@ module NostrService =
     /// Asks once for the notes the account bookmarked (NIP-51), by id
     let fetchBookmarkedNotes ndk account eventIds = fetchNotesById "bookmarked" ndk account eventIds
 
+    /// Asks once for the articles the account bookmarked (NIP-51, NIP-23), each by its author and
+    /// "d" tag: one filter for each author's, 10 filters in a subscription, as relays limit them.
+    /// `relays` are asked too: the ones their authors write to.
+    let fetchBookmarkedArticles (ndk: NdkClient.NdkClient) (account: AuthorId option) (relays: string list) (articles: (AuthorId * string) list) =
+        let filters =
+            articles
+            |> List.groupBy (fst >> AuthorId.toHex)
+            |> List.map (fun (_, ofAuthor) ->
+                Filter.all
+                |> Filter.kinds [ Kind.Article ]
+                |> Filter.authors [ fst ofAuthor.Head ]
+                |> Filter.tags [ Tag ("d", ofAuthor |> List.map snd |> List.distinct) ])
+        for chunk in List.chunkBySize 10 filters do
+            NdkClient.subscribeOn account (newSubscriptionId "bookmarked") relays chunk ndk
+
     /// What the user publishes. Relay hints name a relay where the other note can be found, or "".
     /// `media` are the files uploaded for a note's text.
     type Publication =
         | NewNote of content: string * media: Blossom.BlobDescriptor list
+        /// A reply to a text note (NIP-10), or a comment on any other event (NIP-22): an article, a comment
         | Reply of parent: Event * relayHint: string * content: string * media: Blossom.BlobDescriptor list
         | Repost of note: Event * relayHint: string
         /// The account's Blossom servers (BUD-03), dated after the list it replaces
@@ -847,8 +906,10 @@ module NostrService =
         match publication with
         | NewNote (content, media) ->
             Event.createNote content |> Content.withReferenceTags |> withMedia content media
-        | Reply (parent, relayHint, content, media) ->
+        | Reply (parent, relayHint, content, media) when parent.Kind = Kind.Text ->
             Event.createReplyEvent parent relayHint content |> Content.withReferenceTags |> withMedia content media
+        | Reply (parent, relayHint, content, media) ->
+            Event.createComment parent relayHint content |> Content.withReferenceTags |> withMedia content media
         | Repost (note, relayHint) ->
             Event.createRepost note relayHint
         | MediaServerList (servers, createdAt) ->

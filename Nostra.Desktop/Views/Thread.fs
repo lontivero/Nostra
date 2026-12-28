@@ -71,16 +71,17 @@ module Thread =
     // The replies under a note, depth first, each reply's own replies under it, oldest first.
     // Event ids are hashes of their content, so replies cannot form a cycle; the depth is
     // bounded all the same.
-    let rec private replyTree (feed: Feed.Model) (depth: int) (note: EventId) : (int * FeedEvent) list =
+    // An article's replies are the comments on any of its versions
+    let rec private replyTree (feed: Feed.Model) (depth: int) (note: FeedEvent) : (int * FeedEvent) list =
         if depth > 64 then []
         else
-            (NoteInteractions.ofNote note feed.Interactions).Replies
+            (NoteInteractions.ofEvent note feed.Interactions).Replies
             |> Set.toList
             |> List.choose (fun key -> feed.EventCache |> Map.tryFind key)
             // A muted reply is hidden, and the replies under it with it
             |> List.filter (Feed.isMuted feed >> not)
             |> List.sortBy _.CreatedAt
-            |> List.collect (fun reply -> (depth, reply) :: replyTree feed (depth + 1) reply.Id)
+            |> List.collect (fun reply -> (depth, reply) :: replyTree feed (depth + 1) reply)
 
     let private nameOf (profile: UserProfile option) (author: AuthorId) =
         profile
@@ -165,8 +166,8 @@ module Thread =
         let profileOf = Feed.profileOf store feed
         // Whether the account follows them: their picture has the badge
         let followed (author: AuthorId option) = author |> Option.exists (Feed.follows feed)
-        let interactions = NoteInteractions.ofNote note.Id feed.Interactions
-        let replies = replyTree feed 0 note.Id
+        let interactions = NoteInteractions.ofEvent note feed.Interactions
+        let replies = replyTree feed 0 note
         let zaps = interactions.Zaps |> Map.values |> Seq.sortByDescending _.Sats |> List.ofSeq
         let reactions = interactions.Reactions |> Map.values |> Seq.sortByDescending _.CreatedAt |> List.ofSeq
         let reposts = interactions.Reposts |> Map.values |> Seq.sortByDescending _.CreatedAt |> List.ofSeq
@@ -206,6 +207,7 @@ module Thread =
                 relays |> List.map (fun relay -> RelayRow (relay, DomainStore.relayDocument relay store))
         let empty =
             match model.Tab with
+            | RepliesTab when note.Kind = Kind.Article -> "No comments yet."
             | RepliesTab -> "No replies yet."
             | ZapsTab -> "No zaps yet."
             | RepostsTab -> "No reposts yet."
@@ -360,7 +362,7 @@ module Thread =
                 // each note, so whether it is there never changes.
                 DockPanel.create [
                     DockPanel.children [
-                        if Feed.acceptsActions note then
+                        if Feed.acceptsBookmark note then
                             Border.create [
                                 Border.dock Dock.Right
                                 Border.verticalAlignment VerticalAlignment.Top
@@ -369,9 +371,10 @@ module Thread =
                         WrapPanel.create [
                             WrapPanel.children [
                                 let canAct = Feed.acceptsActions note
-                                if canAct then countButton Feed.replyIcon focus.Replies "Reply" focus.Card.CanPublish "reply" (Feed.ReplyRequested note) feedDispatch
+                                let replying = Feed.replyName note
+                                if canAct then countButton Feed.replyIcon focus.Replies replying focus.Card.CanPublish (replying.ToLowerInvariant()) (Feed.ReplyRequested note) feedDispatch
                                 else countLabel Feed.replyIcon focus.Replies
-                                if canAct then countButton Feed.repostIcon focus.Reposts "Repost" focus.Card.CanPublish "repost" (Feed.RepostRequested note) feedDispatch
+                                if Feed.acceptsReposts note then countButton Feed.repostIcon focus.Reposts "Repost" focus.Card.CanPublish "repost" (Feed.RepostRequested note) feedDispatch
                                 else countLabel Feed.repostIcon focus.Reposts
                                 if canAct then Feed.reactButton note yours focus.Card.CanPublish pictures feedDispatch
                                 TextBlock.create (Attrs.caption @ [
@@ -444,10 +447,12 @@ module Thread =
                 Button.foreground (if selected then Colors.buttonText else Colors.normalText)
                 Button.onClick (fun _ -> dispatch (SelectTab tab))
             ]
+        // An article is commented on
+        let replies = if focus.Card.Event.Kind = Kind.Article then "Comments" else "Replies"
         WrapPanel.create [
             WrapPanel.margin (Thickness(0.0, 4.0, 0.0, 8.0))
             WrapPanel.children [
-                tab RepliesTab $"Replies ({focus.Replies})"
+                tab RepliesTab $"{replies} ({focus.Replies})"
                 tab ZapsTab $"Zaps ({focus.Zaps})"
                 tab RepostsTab $"Reposts ({focus.Reposts})"
                 tab ReactionsTab $"Reactions ({focus.ReactionCount})"

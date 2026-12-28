@@ -12,8 +12,8 @@ open Nostra
 open Nostra.Desktop.Store
 open Styles
 
-/// A list of notes shown in place of the feed, newest first: the notes an author posted, the
-/// notes tagged with a hashtag, or the notes a relay has. They are asked for a page at a time: the
+/// A list of notes shown in place of the feed, newest first: the notes an author posted, their
+/// articles, the notes tagged with a hashtag, or the notes a relay has. They are asked for a page at a time: the
 /// newest first, then older ones on request.
 module NoteList =
 
@@ -69,12 +69,19 @@ module NoteList =
     /// The time of the oldest note shown: older notes are asked for until then
     let oldest (model: Model) = shown model |> List.tryLast |> Option.map _.CreatedAt
 
-    // An author's list takes only their notes. Relays find a hashtag's notes by their tags,
-    // which a FeedEvent does not keep. A relay's notes are asked of it alone.
+    // An author's list takes only their notes, or their articles. Relays find a hashtag's notes
+    // by their tags, which a FeedEvent does not keep. A relay's notes are asked of it alone.
     let private belongs (source: NoteSource) (note: FeedEvent) =
         match source with
         | ByAuthor author -> AuthorId.equals note.Author author
+        | ArticlesBy author -> AuthorId.equals note.Author author && note.Article.IsSome
         | WithHashtag _ | OnRelay _ -> true
+
+    // What names a note in all its versions: an article's author and "d" tag, else its id
+    let private addressOf (note: FeedEvent) =
+        match note.Article with
+        | Some article -> $"{AuthorId.toHex note.Author}:{article.Identifier}"
+        | None -> EventId.toHex note.Id
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
@@ -86,7 +93,10 @@ module NoteList =
                 |> List.filter (fun note -> belongs model.Source note && not (known.Contains (EventId.toBytes note.Id)))
                 |> List.distinctBy (fun note -> EventId.toHex note.Id)
             if added.IsEmpty then model, NoOp
-            else { model with Notes = model.Notes @ added |> List.sortByDescending _.CreatedAt }, NoOp
+            else
+                // An article in its newest version: relays may keep older ones
+                let notes = model.Notes @ added |> List.sortByDescending _.CreatedAt |> List.distinctBy addressOf
+                { model with Notes = notes }, NoOp
         | LoadEnded source when isShowing source model ->
             // Fewer notes than a page until the time asked: no relay had a page to give
             let received = model.Notes |> List.filter (askedFor model) |> List.length
@@ -128,7 +138,7 @@ module NoteList =
         // What the mute list hides is left out, but for an author's own page their notes
         let feed =
             match model.Source with
-            | ByAuthor author -> { feed with Mutes = Mutes.except author feed.Mutes }
+            | ByAuthor author | ArticlesBy author -> { feed with Mutes = Mutes.except author feed.Mutes }
             | WithHashtag _ | OnRelay _ -> feed
         [ for note in notes do
               if not (Feed.isMuted feed note) then
@@ -151,16 +161,19 @@ module NoteList =
         | Loading, ByAuthor _ -> notice "Asking the relays they write to, and those the app reads, for their notes..."
         | Loading, WithHashtag tag -> notice $"Asking the relays the app reads for notes tagged #{tag}..."
         | NoNotes, ByAuthor _ -> notice "No note of theirs was found on the relays they write to, nor on those the app reads."
+        | Loading, ArticlesBy _ -> notice "Asking the relays they write to, and those the app reads, for their articles..."
+        | NoNotes, ArticlesBy _ -> notice "No article of theirs (NIP-23) was found on the relays they write to, nor on those the app reads."
         | NoNotes, WithHashtag tag ->
             notice $"None of the relays the app reads has a note tagged #{tag}. Relays find hashtags by the note's tags: a note that only writes it in its text is not found."
         | Loading, OnRelay relay -> notice $"Asking {Common.relayHost relay} for its notes..."
         | NoNotes, OnRelay relay -> notice $"{Common.relayHost relay} gave no notes: it has none, it keeps them from those who have not logged in, or it could not be reached."
+        | NoOlderNotes, ArticlesBy _ -> notice "No older articles were found."
         | NoOlderNotes, _ -> notice "No older notes were found."
         | MoreButton, _ ->
             Button.create (Attrs.secondaryButton @ [
                 Button.margin (Thickness(0.0, 12.0))
                 Button.horizontalAlignment HorizontalAlignment.Center
-                Button.content "Load older notes"
+                Button.content (match source with ArticlesBy _ -> "Load older articles" | ByAuthor _ | WithHashtag _ | OnRelay _ -> "Load older notes")
                 Button.onClick (fun _ -> dispatch LoadOlder)
             ])
 
@@ -194,20 +207,21 @@ module NoteList =
     /// What names the list, which also keys it
     let private keyOfSource = function
         | ByAuthor author -> AuthorId.toHex author
+        | ArticlesBy author -> "articles:" + AuthorId.toHex author
         | WithHashtag tag -> "#" + tag.ToLowerInvariant()
         | OnRelay relay -> "relay:" + RelayInformation.normalizeUrl relay
 
     /// The page. Its cards' context menus send the feed's messages.
     let view (store: DomainStore) (feed: Feed.Model) (model: Model) feedDispatch dispatch : IView =
+        let nameOf author =
+            Feed.profileOf store feed author
+            |> Option.bind (fun profile -> profile.DisplayName |> Option.orElse profile.Name)
+            |> Option.filter (String.IsNullOrWhiteSpace >> not)
+            |> Option.defaultWith (fun () -> (NostrService.formatAuthorId author)[..15] + "...")
         let title =
             match model.Source with
-            | ByAuthor author ->
-                let name =
-                    Feed.profileOf store feed author
-                    |> Option.bind (fun profile -> profile.DisplayName |> Option.orElse profile.Name)
-                    |> Option.filter (String.IsNullOrWhiteSpace >> not)
-                    |> Option.defaultWith (fun () -> (NostrService.formatAuthorId author)[..15] + "...")
-                $"Notes by {name}"
+            | ByAuthor author -> $"Notes by {nameOf author}"
+            | ArticlesBy author -> $"Articles by {nameOf author}"
             | WithHashtag tag -> $"Notes tagged #{tag}"
             | OnRelay relay -> $"Feed of {Common.relayName relay (DomainStore.relayDocument relay store)}"
         DockPanel.create [

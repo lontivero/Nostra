@@ -72,6 +72,37 @@ type ``Inline Markdown``() =
         |> should equal [ Paragraph [ Part (Content.ImagePart "https://example.com/cat", plain) ] ]
 
     [<Fact>]
+    let ``An image with a title is the image alone`` () =
+        Markdown.parse "![Havana rooftops](https://example.com/havana.jpg \"Havana rooftops\") and ![](<https://example.com/b.png> 'b')"
+        |> should equal [ Paragraph [
+            Part (Content.ImagePart "https://example.com/havana.jpg", plain); text " and "
+            Part (Content.ImagePart "https://example.com/b.png", plain) ] ]
+
+    [<Fact>]
+    let ``An image inside a link is the image`` () =
+        Markdown.parse "[![a cat](https://example.com/cat.png)](https://example.com/cats)"
+        |> should equal [ Paragraph [ Part (Content.ImagePart "https://example.com/cat.png", plain) ] ]
+
+    [<Fact>]
+    let ``A link with a title shows its own text`` () =
+        Markdown.parse "[the docs](https://example.com/docs \"Docs\")"
+        |> should equal [ Paragraph [ Link ("the docs", "https://example.com/docs", plain) ] ]
+
+    [<Fact>]
+    let ``A link's text made bold or italic is drawn so, without its marks`` () =
+        Markdown.parse "[*site*](https://a.com) [**bold**](https://b.com) [a *word*](https://c.com)"
+        |> should equal [ Paragraph [
+            Link ("site", "https://a.com", { plain with Italic = true }); text " "
+            Link ("bold", "https://b.com", { plain with Bold = true }); text " "
+            Link ("a *word*", "https://c.com", plain) ] ]
+
+    [<Fact>]
+    let ``A space written as an entity does not end emphasis`` () =
+        Markdown.parse "*More:&#x20;*[*site*](https://a.com) and 1&nbsp;km"
+        |> should equal [ Paragraph [
+            italic "More: "; Link ("site", "https://a.com", { plain with Italic = true }); text " and 1 km" ] ]
+
+    [<Fact>]
     let ``A video in an image's syntax is a video`` () =
         Markdown.parse "![a cat](https://example.com/cat.mp4)"
         |> should equal [ Paragraph [ Part (Content.VideoPart "https://example.com/cat.mp4", plain) ] ]
@@ -171,3 +202,35 @@ type ``Content parts``() =
         Markdown.parse "[site](https://a.com) `https://b.com` https://c.com #tag"
         |> Markdown.parts
         |> should equal [ Content.TextPart " "; Content.TextPart " "; Content.UrlPart "https://c.com"; Content.TextPart " "; Content.HashtagPart "tag" ]
+
+type ``Without HTML``() =
+
+    [<Fact>]
+    let ``A tag is left out and its text kept`` () =
+        Markdown.withoutHtml "a <span id=\"quote-1\">quoted</span> word and <a href=\"https://a.com\">a link</a>"
+        |> should equal "a quoted word and a link"
+
+    [<Fact>]
+    let ``A line break or a block's tag leaves a line break`` () =
+        Markdown.withoutHtml "one<br>two<br/>three<p>four</p>"
+        |> should equal "one\ntwo\nthree\nfour\n"
+
+    [<Fact>]
+    let ``Comments, scripts and styles are left out whole`` () =
+        Markdown.withoutHtml "a<!-- HEADER\nEND -->b<script>alert(1)</script>c<STYLE>p { color: red }</STYLE>d"
+        |> should equal "abcd"
+
+    [<Fact>]
+    let ``A picture's tag is a picture`` () =
+        Markdown.withoutHtml "<img src=\"https://example.com/a.png?x=1&amp;y=2\" alt=\"a [cat]\"/>"
+        |> should equal "![a  cat ](https://example.com/a.png?x=1&y=2)"
+
+    [<Fact>]
+    let ``Links in angle brackets and text that is no tag stay`` () =
+        let text = "<https://example.com> <Dānalinavihāra-nidāna> 1 < 2 > 0 <3"
+        Markdown.withoutHtml text |> should equal text
+
+    [<Fact>]
+    let ``Code keeps its HTML`` () =
+        Markdown.withoutHtml "use `<br>` here<br>\n```html\n<div>\n```\n<b>bold</b>"
+        |> should equal "use `<br>` here\n\n```html\n<div>\n```\nbold"
