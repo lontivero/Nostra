@@ -393,7 +393,8 @@ module NostrService =
         "thread-", "The thread shown: the note, its replies, reposts, reactions and zaps"
         "info-", "The note whose info is shown, to learn which relays have it"
         "author-", "The author whose page is shown"
-        "notes-", "A list of notes: an author's, a hashtag's or a relay's"
+        NdkClient.relayFeedPrefix + "-", "The notes this relay has, whoever posted them: the spam filter hides none of them"
+        "notes-", "A list of notes: an author's or a hashtag's"
         "lookup-", "What Search looks for"
         "search-", "What Search looks for in what notes and profiles say (NIP-50), on the search relays"
         "notifications-", "The account's notifications: replies, comments, quotes, mentions, reactions and zaps"
@@ -529,7 +530,9 @@ module NostrService =
                 | OnRelay _ -> filter
             |> fun filter -> match until with Some until -> Filter.until until filter | None -> filter
             |> Filter.limit count
-        let subscriptionId = newSubscriptionId "notes"
+        // A relay's feed is not judged by the spam filter (`NdkClient.isRelayFeedSubscription`)
+        let subscriptionId =
+            newSubscriptionId (match source with OnRelay _ -> NdkClient.relayFeedPrefix | ByAuthor _ | WithHashtag _ -> "notes")
         match source with
         | OnRelay relay -> NdkClient.subscribeOnly account subscriptionId [ relay ] [ filter ] ndk
         | ByAuthor _ | WithHashtag _ -> NdkClient.subscribeOn account subscriptionId relays [ filter ] ndk

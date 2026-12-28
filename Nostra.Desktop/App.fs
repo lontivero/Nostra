@@ -1313,12 +1313,13 @@ module App =
             List.contains event.Kind (noteListKinds source)
             && belongs event
             && until |> Option.forall (fun until -> event.CreatedAt <= until))
-        // What a list of an author asks for by author is not spam; the rest may have been stored
-        // before the spam filter, or before its web of trust
+        // What a list of an author asks for by author is not spam, and a relay's feed shows the
+        // relay as it is; a hashtag's notes may have been stored before the spam filter, or
+        // before its web of trust
         |> fun notes ->
             match source with
-            | ByAuthor _ -> notes
-            | WithHashtag _ | OnRelay _ -> NdkClient.accepted notes model.Ndk
+            | ByAuthor _ | OnRelay _ -> notes
+            | WithHashtag _ -> NdkClient.accepted notes model.Ndk
         |> List.truncate NoteList.pageSize
         |> List.map (fun event -> toFeedEvent (NdkClient.seenOn event.Id model.Ndk) event)
 
@@ -2856,11 +2857,17 @@ module App =
                 dispatch (NostrListReceived event)
         let onEvent relayUrl subscriptionId owner event =
             // Whatever subscription brought it: Ndk passes an event on once, with the first that
-            // did, and a reply in the feed or a thread is a notification as well
+            // did, and a reply in the feed or a thread is a notification as well. What Search or a
+            // relay's feed brought skipped the spam filter (`NdkClient.isUncurated`): it notifies
+            // only if the filter accepts it, as it would from any other subscription.
             if mayNotify event then
-                for account in NdkClient.accounts ndk do
-                    notificationOf [ relayUrl ] account event
-                    |> Option.iter (fun notification -> dispatch (NotificationReceived (account, notification)))
+                let notifications =
+                    NdkClient.accounts ndk
+                    |> List.choose (fun account -> notificationOf [ relayUrl ] account event |> Option.map (fun n -> account, n))
+                if not notifications.IsEmpty
+                   && (not (NdkClient.isUncurated subscriptionId) || not (NdkClient.accepted [ event ] ndk).IsEmpty) then
+                    for account, notification in notifications do
+                        dispatch (NotificationReceived (account, notification))
             // A private message, maybe (NIP-17): only the account it is for can tell
             if event.Kind = Kind.GiftWrap then
                 for account in NdkClient.accounts ndk do

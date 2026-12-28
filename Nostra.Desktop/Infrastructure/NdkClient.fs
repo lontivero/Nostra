@@ -70,6 +70,20 @@ module NdkClient =
     let isSearchSubscription (subscriptionId: SubscriptionId) =
         subscriptionId.StartsWith(searchPrefix + "-")
 
+    /// What the ids of a relay's feed start with ("Feed" on a relay's page: the notes the relay
+    /// has, whoever posted them). A list of notes, as its "notes-" says.
+    let relayFeedPrefix = "notes-relay"
+
+    /// A relay's feed, which shows what the relay sends as it is: the spam filter hides none of it
+    let isRelayFeedSubscription (subscriptionId: SubscriptionId) =
+        subscriptionId.StartsWith(relayFeedPrefix + "-")
+
+    /// The subscriptions whose events the spam filter does not judge as it judges the others'
+    /// (Search's, a relay's feed). Another use of their events, as a notification, judges them
+    /// with `accepted`.
+    let isUncurated (subscriptionId: SubscriptionId) =
+        isSearchSubscription subscriptionId || isRelayFeedSubscription subscriptionId
+
     /// The app's spam filter. Ndk does not judge the account's events or what a subscription asks
     /// for by id or author (the feed, an author's page). The account and the authors it follows
     /// are trusted. Other notes, and comments (NIP-22, which threads show as replies), are hidden
@@ -82,9 +96,12 @@ module NdkClient =
     ///   asks for their follow lists (`NostrService.fetchFollowLists`). A note hidden before
     ///   they arrive shows up when they do.
     ///   Not what Search finds (`isSearchSubscription`): a search is for what anyone said.
+    /// A relay's feed (`isRelayFeedSubscription`) is not judged at all: it shows the relay as it is.
     let spamFilter : SpamFilter.SpamFilter =
         let forNotes = SpamFilter.Rule.forKinds [ Kind.Text; Kind.Comment ]
         SpamFilter.ofRules [
+            // First, as the first verdict wins
+            fun context _ -> if isRelayFeedSubscription context.SubscriptionId then Some SpamFilter.Accept else None
             SpamFilter.Rule.trustFollows
             SpamFilter.Rule.notFromTheFuture (fun () -> DateTime.UtcNow) (TimeSpan.FromMinutes 15.0)
             |> forNotes
