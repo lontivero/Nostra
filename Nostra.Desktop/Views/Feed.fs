@@ -188,6 +188,12 @@ module Feed =
         OpenVideo: string -> unit
         OpenHashtag: string -> unit
         OpenAuthor: AuthorId -> string list -> unit
+        /// A link to what a NIP-19 code names (`Markdown.NostrLink`): the pointer came over it, or
+        /// it was clicked
+        LinkHovered: Content.ContentPart -> unit
+        OpenLinked: Content.ContentPart -> unit
+        /// The notes the content's links name that the row holds, by `quoteKey`, for their tips
+        Linked: Map<byte[], FeedEvent>
         Pictures: PictureSettings
         Media: Map<string, Map<string, string>>
         /// The pictures of the custom emoji (NIP-30) the content writes, by shortcode
@@ -199,16 +205,64 @@ module Feed =
     // Parsed content of each note, kept while its content string is alive: its Markdown blocks,
     // and the content parts in them
     let private parsedContent =
-        System.Runtime.CompilerServices.ConditionalWeakTable<string, Markdown.Block list * Content.ContentPart list>()
+        System.Runtime.CompilerServices.ConditionalWeakTable<string, Markdown.Block list * Content.ContentPart list * Content.ContentPart list>()
 
     let private parsed (content: string) =
         parsedContent.GetValue(content, fun content ->
             let blocks = Markdown.parse content
-            blocks, Markdown.parts blocks)
+            blocks, Markdown.parts blocks, Markdown.linked blocks)
 
-    let private contentBlocks (content: string) = fst (parsed content)
+    let private contentBlocks (content: string) = let blocks, _, _ = parsed content in blocks
 
-    let private contentParts (content: string) = snd (parsed content)
+    let private contentParts (content: string) = let _, parts, _ = parsed content in parts
+
+    /// What the links of a note's content name (`Markdown.NostrLink`): profiles, notes, events
+    /// by their address
+    let private contentLinks (content: string) = let _, _, linked = parsed content in linked
+
+    /// What a kind of event is, in words
+    let kindName (kind: Kind) =
+        match int kind with
+        | 0 -> "Profile"
+        | 1 -> "Note"
+        | 3 -> "Follow list"
+        | 4 -> "Direct message"
+        | 5 -> "Deletion"
+        | 6 -> "Repost"
+        | 7 -> "Reaction"
+        | 13 -> "Seal"
+        | 14 -> "Chat message"
+        | 15 -> "File message"
+        | 16 -> "Generic repost"
+        | 1059 -> "Gift wrap"
+        | 1111 -> "Comment"
+        | 9734 -> "Zap request"
+        | 9735 -> "Zap"
+        | 9802 -> "Highlight"
+        | 10000 -> "Mute list"
+        | 10001 -> "Pinned notes"
+        | 10002 -> "Relay list"
+        | 10003 -> "Bookmarks"
+        | 10007 -> "Search relays"
+        | 10050 -> "Message relays"
+        | 10063 -> "Media servers"
+        | 30023 -> "Article"
+        | _ when System.Enum.IsDefined kind -> $"{kind}"
+        | number -> $"Kind {number}"
+
+    /// The key under which the feed keeps an event quoted by its address (an naddr): the
+    /// address's text in UTF-8 (`Event.address`), longer than an event's id, so the two never meet
+    let addressKey (address: string) = System.Text.Encoding.UTF8.GetBytes address
+
+    /// Where the feed keeps what a part of a note quotes (`Model.EventCache`, `QuotedNotes`, a
+    /// row's `Events`): a note by its id, an event quoted by its address by `addressKey`. None for
+    /// the parts that quote nothing.
+    let quoteKey (part: Content.ContentPart) : byte[] option =
+        match part with
+        | Content.EventPart (eventId, _, _) -> Some (EventId.toBytes eventId)
+        | Content.AddressPart (kind, author, identifier, _) -> Some (addressKey (Event.address kind author identifier))
+        | _ -> None
+
 
     // A note's first links get a preview card, the others are shown as plain links:
     // a card per link made notes with many links thousands of pixels tall.
@@ -221,7 +275,7 @@ module Feed =
         |> List.truncate maxPreviewCards
 
     /// The links of a note's content that get a preview card
-    let previewUrlsOf (content: string) = previewCardUrls (snd (parsed content))
+    let previewUrlsOf (content: string) = previewCardUrls (contentParts content)
 
     let private plainLink (url: string) =
         TextBlock.create [
@@ -464,6 +518,64 @@ module Feed =
                 ])
         ]
 
+    // A note's first words, on one line, for a tip
+    let private firstWords (text: string) =
+        let line = System.Text.RegularExpressions.Regex.Replace(text, @"\s+", " ").Trim()
+        if line.Length <= 140 then line else line.Substring(0, 140).TrimEnd() + "…"
+
+    /// A link to what a NIP-19 code names (`Markdown.NostrLink`), drawn as its own text in the line
+    /// of the text around it, as a Markdown link is: a profile opens its page, a note or an
+    /// article its thread, another event its author's page. Its tip says what it names, with
+    /// the note's first words or the article's title once loaded: the note is asked for as the
+    /// pointer comes over it, so a click opens it at once. FuncUI keeps the handlers a control
+    /// was created with: they are replaced with the target.
+    let private inlineNostrLink
+        (profileCache: Map<byte[], UserProfile>)
+        (clicks: ContentClicks)
+        (label: string)
+        (target: Content.ContentPart)
+        (emphasis: Markdown.Emphasis) =
+        let nameOf (author: AuthorId) = (mentionText profileCache author).TrimStart '@'
+        let loaded = quoteKey target |> Option.bind (fun key -> clicks.Linked |> Map.tryFind key)
+        let tip =
+            match target, loaded with
+            | Content.MentionPart (author, _), _ -> $"{nameOf author}'s profile"
+            | Content.EventPart _, Some note -> $"{nameOf note.Author}: {firstWords note.Content}"
+            | Content.EventPart (_, _, Some author), None -> $"A note by {nameOf author}"
+            | Content.EventPart (_, _, None), None -> "A note"
+            | Content.AddressPart (Kind.Article, _, _, _), Some article ->
+                let title = article.Article |> Option.bind _.Title |> Option.defaultWith (fun () -> firstWords article.Content)
+                $"{nameOf article.Author}: {title}"
+            | Content.AddressPart (Kind.Article, author, _, _), None -> $"An article by {nameOf author}"
+            | Content.AddressPart (kind, author, _, _), _ -> $"{kindName kind} by {nameOf author}: opens their page"
+            | _ -> ""
+        let key =
+            match target with
+            | Content.MentionPart (author, _) -> AuthorId.toHex author
+            | _ -> quoteKey target |> Option.map System.Convert.ToHexString |> Option.defaultValue ""
+        InlineUIContainer.create [
+            InlineUIContainer.baselineAlignment BaselineAlignment.TextBottom
+            InlineUIContainer.child (
+                TextBlock.create [
+                    TextBlock.text label
+                    TextBlock.margin inLine
+                    TextBlock.foreground Colors.link
+                    if emphasis.Bold then TextBlock.fontWeight FontWeight.Bold
+                    if emphasis.Italic then TextBlock.fontStyle FontStyle.Italic
+                    TextBlock.cursor (new Cursor(StandardCursorType.Hand))
+                    ToolTip.tip tip
+                    TextBlock.onPointerEntered ((fun _ -> clicks.LinkHovered target), SubPatchOptions.OnChangeOf $"{clicks.Key} {key}")
+                    TextBlock.onPointerPressed (
+                        (fun e ->
+                            match e.Source with
+                            | :? Visual as source when e.GetCurrentPoint(source).Properties.IsLeftButtonPressed ->
+                                e.Handled <- true
+                                clicks.OpenLinked target
+                            | _ -> ()),
+                        SubPatchOptions.OnChangeOf $"{clicks.Key} {key}")
+                ])
+        ]
+
     /// Code in the text: a small rounded box in the line of the text around it. A run's
     /// background would fill the whole line height, edge to edge.
     let private inlineCode (code: string) =
@@ -537,24 +649,37 @@ module Feed =
                     [ inlineCode code ]
                 | Markdown.Link (label, url, emphasis) ->
                     [ inlineLink label url emphasis ]
+                | Markdown.NostrLink (label, target, emphasis) ->
+                    [ inlineNostrLink profileCache clicks label target emphasis ]
                 | Markdown.Part _ -> [])
             |> List.concat
         if runs.IsEmpty then None
         else Some (TextBlock.create (Attrs.wrappedText @ noteText @ style @ [ TextBlock.inlines runs ]))
 
-    /// A short card of a quoted note: its author and first lines, or that it has not arrived.
-    /// Drawn for a quote too deep to draw in full, and in the compose box for the notes it quotes.
-    let shortQuoteCard (profileOf: AuthorId -> UserProfile option) (quoted: FeedEvent option) (eventId: EventId) (lines: int) : Types.IView =
+    /// A short card of a quoted note: its author and first lines (an article's title), or that it
+    /// has not arrived. Drawn for a quote too deep to draw in full, for an event quoted by its
+    /// address whose kind no card draws, and in the compose box for the notes it quotes. `part`
+    /// is the quote, as the text writes it.
+    let shortQuoteCard (profileOf: AuthorId -> UserProfile option) (quoted: FeedEvent option) (part: Content.ContentPart) (lines: int) : Types.IView =
+        let nameOf (author: AuthorId) (known: string option) =
+            profileOf author
+            |> Option.bind (fun p -> p.DisplayName |> Option.orElse p.Name)
+            |> Option.orElse known
+            |> Option.defaultWith (fun () -> (NostrService.formatAuthorId author)[..15] + "...")
         let heading, text =
-            match quoted with
-            | Some quoted ->
-                let author =
-                    profileOf quoted.Author
-                    |> Option.bind (fun p -> p.DisplayName |> Option.orElse p.Name)
-                    |> Option.orElse quoted.AuthorName
-                    |> Option.defaultWith (fun () -> (NostrService.formatAuthorId quoted.Author)[..15] + "...")
-                author, quoted.Content
-            | None -> "Quoted note", "Not loaded yet: " + (Shareable.encodeNote eventId)[..20] + "..."
+            match quoted, part with
+            | Some quoted, _ ->
+                nameOf quoted.Author quoted.AuthorName,
+                quoted.Article |> Option.bind _.Title |> Option.defaultValue quoted.Content
+            // The naddr names its author: the card says whose it is
+            | None, Content.AddressPart (kind, author, identifier, relays) ->
+                let code = (Shareable.encodeNaddr (kind, author, identifier, relays))[..20] + "..."
+                let what = kindName kind
+                nameOf author None,
+                if kind = Kind.Article then $"{what} not loaded yet: {code}"
+                else $"{what}, which the app does not show in a note: {code}"
+            | None, Content.EventPart (eventId, _, _) -> "Quoted note", "Not loaded yet: " + (Shareable.encodeNote eventId)[..20] + "..."
+            | None, _ -> "Quoted note", ""
         Border.create (Attrs.quotedEvent @ [
             Border.margin (Thickness(0.0, 2.0))
             Border.child (
@@ -801,13 +926,13 @@ module Feed =
                 ]
 
             | Some PreviewNotAvailable | None -> plainLink url
-        | Content.EventPart (eventId, _relays, _author) ->
-            match eventCache |> Map.tryFind (EventId.toBytes eventId), quoteView with
+        | Content.EventPart _ | Content.AddressPart _ ->
+            match quoteKey part |> Option.bind (fun key -> Map.tryFind key eventCache), quoteView with
             | Some quoted, Some quoteView -> quoteView quoted
             | quoted, _ ->
                 // A quote too deep to draw in full, or one that has not arrived
                 let profileOf (author: AuthorId) = profileCache |> Map.tryFind (NostrService.authorIdToBytes author)
-                shortQuoteCard profileOf quoted eventId 3
+                shortQuoteCard profileOf quoted part 3
 
     /// Draws the parts of a note: text, hashtags and mentions in a row become one paragraph,
     /// images in a row (with only blank text between them) become one gallery, and only the
@@ -850,7 +975,8 @@ module Feed =
             | Markdown.Part (Content.TextPart text, _) when images.Count > 0 && System.String.IsNullOrWhiteSpace text -> ()
             | Markdown.Part ((Content.TextPart _ | Content.HashtagPart _ | Content.MentionPart _), _)
             | Markdown.Code _
-            | Markdown.Link _ ->
+            | Markdown.Link _
+            | Markdown.NostrLink _ ->
                 showImages ()
                 texts.Add item
             | Markdown.Part (Content.UrlPart url, _) when not (List.contains url cardUrls.Value) ->
@@ -864,11 +990,13 @@ module Feed =
         showText ()
         List.ofSeq views
 
+    /// A heading's text: bold, larger for the first three levels, which alone take the
+    /// headings' color; the others are the text's own color, as they are mostly labels
     let private headingStyle (level: int) : Types.IAttr<TextBlock> list =
         let size = match level with 1 -> 22.0 | 2 -> 19.0 | 3 -> 17.0 | _ -> 15.0
         [ TextBlock.fontSize size
           TextBlock.fontWeight FontWeight.Bold
-          TextBlock.foreground Colors.heading ]
+          if level <= 3 then TextBlock.foreground Colors.heading ]
 
     let private quoteStyle: Types.IAttr<TextBlock> list = [
         TextBlock.foreground Colors.normalText
@@ -1057,8 +1185,11 @@ module Feed =
         IsAtTop: bool
         // Each increment scrolls the feed to the top
         ScrollToTopRequests: int
+        // The notes loaded, by their id; and each article by its address too (`addressKey`), in
+        // the newest of its versions loaded (`withCached`): what an naddr names
         EventCache: Map<byte[], FeedEvent>
-        // Notes asked for because shown notes quote them. Each is asked for once, and is drawn
+        // Notes asked for because shown notes quote them, by `quoteKey`: a note by its id, an
+        // article quoted by its address by its address. Each is asked for once, and is drawn
         // inside the notes that quote it, not in the feed. The number is how deep it is drawn:
         // 1 for a note quoted by a shown note, 2 for a note quoted by a quoted note, up to
         // `maxQuoteDepth`; 0 for the note a shown repost shares, which its card draws as its own.
@@ -1097,6 +1228,9 @@ module Feed =
         // The authors the account shown follows, by key bytes: a mark on their pictures says so.
         // Home sets them with its own (`SetFollowed`); another account starts without any.
         Followed: Set<byte[]>
+        // What a click on a link waits for (`quoteKey`), and when it was clicked: it opens as it
+        // arrives, unless that took longer than `linkWait`
+        LinkOpening: (byte[] * System.DateTime) option
     }
 
     type Msg =
@@ -1143,8 +1277,13 @@ module Feed =
         | ReplyRequested of FeedEvent
         | RepostRequested of FeedEvent
         | QuoteRequested of FeedEvent
-        // Notes the compose box quotes, for their short cards
-        | QuotesWanted of EventId list
+        // A link to what a NIP-19 code names (`Markdown.NostrLink`): the pointer came over it, so
+        // what it names is asked for; or it was clicked, so it opens
+        | LinkHovered of Content.ContentPart
+        | LinkOpened of Content.ContentPart
+        // What the compose box quotes (`quoteKey`'s parts: notes, articles by their address), for
+        // their short cards
+        | QuotesWanted of Content.ContentPart list
         // Links the compose box's preview shows as cards (see previewUrlsOf)
         | PreviewsWanted of string list
         // Settings > Content changed
@@ -1170,6 +1309,9 @@ module Feed =
         | NoOp
         | RequestProfile of AuthorId
         | RequestEvents of EventId list
+        // Articles notes quote by their address (an naddr): their author, "d" tag and the relays
+        // the naddr names
+        | RequestArticles of (AuthorId * string * string list) list
         | RequestUrlPreview of string
         | StartReply of FeedEvent
         | RequestRepost of FeedEvent
@@ -1177,6 +1319,9 @@ module Feed =
         | StartQuote of FeedEvent
         // A note was clicked: it is shown alone, with its replies
         | OpenThread of FeedEvent
+        // A note or an article a click on a link waited for arrived: App opens its thread over
+        // the page shown then (`openInHome`)
+        | OpenLinked of FeedEvent
         // "View Author": the author's page is shown in place of the feed. A mention can name
         // relays where to look for them (an nprofile's)
         | OpenAuthor of AuthorId * relays: string list
@@ -1234,6 +1379,7 @@ module Feed =
         MuteBlocked = None
         BookmarksBlocked = None
         Followed = Set.empty
+        LinkOpening = None
     }
 
     /// The feed of another account: its notes and the note's info it shows are dropped. The notes,
@@ -1293,7 +1439,7 @@ module Feed =
     /// The note a repost (kind 6) shares, when `events` hold it. A repost's card draws it as its
     /// own (`noteCard`): its content, its buttons and its menu are the note's.
     let repostedNote (events: Map<byte[], FeedEvent>) (event: FeedEvent) =
-        if event.Kind <> Kind.Repost then None
+        if not (NostrService.isRepost event.Kind) then None
         else
             match contentParts event.Content with
             | [ Content.EventPart (reposted, _, _) ] -> events |> Map.tryFind (EventId.toBytes reposted)
@@ -1301,7 +1447,33 @@ module Feed =
 
     /// How much deeper than an event the notes it quotes are drawn: one level, except the note a
     /// repost shares, which its card draws as its own, at the repost's depth
-    let private quotesBelow (event: FeedEvent) = if event.Kind = Kind.Repost then 0 else 1
+    let private quotesBelow (event: FeedEvent) = if NostrService.isRepost event.Kind then 0 else 1
+
+    /// Whether a quote is asked for, to draw it: a note by its id, an article by its address. An
+    /// naddr of another kind (a list, a live event...) names what no card draws: its short card
+    /// says what it is.
+    let private drawsQuote (part: Content.ContentPart) =
+        match part with
+        | Content.EventPart _ -> true
+        | Content.AddressPart (kind, _, _, _) -> kind = Kind.Article
+        | _ -> false
+
+    /// Asks once for what `parts` quote that the cache does not hold, to draw at `depth`: notes
+    /// by their id, articles by their address. Recorded in QuotedNotes, which keeps them out of
+    /// the feed.
+    let private wantQuotes (depth: int) (parts: Content.ContentPart list) (model: Model) =
+        let wanted =
+            parts
+            |> List.filter drawsQuote
+            |> List.choose (fun part -> quoteKey part |> Option.map (fun key -> key, part))
+            |> List.distinctBy (fst >> System.Convert.ToHexString)
+            |> List.filter (fun (key, _) -> not (model.EventCache.ContainsKey key || model.QuotedNotes.ContainsKey key))
+        let notes = wanted |> List.choose (function _, Content.EventPart (eventId, _, _) -> Some eventId | _ -> None)
+        let articles =
+            wanted |> List.choose (function _, Content.AddressPart (_, author, identifier, relays) -> Some (author, identifier, relays) | _ -> None)
+        { model with QuotedNotes = wanted |> List.fold (fun quoted (key, _) -> Map.add key depth quoted) model.QuotedNotes },
+        [ if not notes.IsEmpty then RequestEvents notes
+          if not articles.IsEmpty then RequestArticles articles ]
 
     /// Asks for what a note shows, each the first time it is seen unless already loaded: the
     /// names of its author and of the people it mentions, previews of its links, and the notes
@@ -1309,17 +1481,10 @@ module Feed =
     /// for no quotes. Notes asked for as quotes are not shown in the feed.
     let private askForWhatItShows (quoteDepth: int option) (event: FeedEvent) (model: Model) =
         let parts = contentParts event.Content
-        let newQuotedNotes =
+        let model, quoteRequests =
             match quoteDepth with
-            | Some depth when depth <= maxQuoteDepth + 1 ->
-                parts
-                |> List.choose (function Content.EventPart (eventId, _, _) -> Some eventId | _ -> None)
-                |> List.distinctBy EventId.toBytes
-                |> List.filter (fun eventId ->
-                    let key = EventId.toBytes eventId
-                    not (model.EventCache.ContainsKey key || model.QuotedNotes.ContainsKey key))
-                |> List.map (fun eventId -> eventId, depth)
-            | _ -> []
+            | Some depth when depth <= maxQuoteDepth + 1 -> wantQuotes depth parts model
+            | _ -> model, []
         let newPreviewUrls =
             previewCardUrls parts
             |> List.filter (fun url -> not (model.UrlPreviewCache.ContainsKey url))
@@ -1327,14 +1492,27 @@ module Feed =
             askProfiles
                 (event.Author :: (parts |> List.choose (function Content.MentionPart (author, _) -> Some author | _ -> None)))
                 { model with
-                    QuotedNotes =
-                        newQuotedNotes
-                        |> List.fold (fun quoted (eventId, depth) -> Map.add (EventId.toBytes eventId) depth quoted) model.QuotedNotes
                     UrlPreviewCache = newPreviewUrls |> List.fold (fun cache url -> Map.add url PreviewPending cache) model.UrlPreviewCache }
         model,
         profileRequests
-        @ [ for url in newPreviewUrls do yield RequestUrlPreview url
-            if not newQuotedNotes.IsEmpty then yield RequestEvents (List.map fst newQuotedNotes) ]
+        @ [ for url in newPreviewUrls -> RequestUrlPreview url ]
+        @ quoteRequests
+
+    /// The cache with a note, by its id; and an article by its address too (`addressKey`), where
+    /// the newest of its versions stays, the one an naddr names: of two in the same second, the
+    /// lower id, as NIP-01 says
+    let private withCached (note: FeedEvent) (cache: Map<byte[], FeedEvent>) =
+        let cache = cache |> Map.add (EventId.toBytes note.Id) note
+        match FeedEvent.address note with
+        | None -> cache
+        | Some address ->
+            let key = addressKey address
+            let isNewer (newest: FeedEvent) =
+                note.CreatedAt > newest.CreatedAt
+                || (note.CreatedAt = newest.CreatedAt && EventId.toHex note.Id <= EventId.toHex newest.Id)
+            match cache |> Map.tryFind key with
+            | Some newest when not (isNewer newest) -> cache
+            | _ -> cache |> Map.add key note
 
     // A note as the cache keeps it: with its author's name, and the relays of an earlier copy
     let private toCache (event: FeedEvent) (model: Model) =
@@ -1359,6 +1537,20 @@ module Feed =
         | Some article -> BookmarkList.article event.Author article.Identifier
         | None -> BookmarkList.note event.Id
 
+    // How long a click on a link waits for what it names
+    let private linkWait = System.TimeSpan.FromSeconds 20.0
+
+    /// What opens now that a note is cached, when a click on a link waits for it (`LinkOpening`):
+    /// its thread, in the newest version the cache holds
+    let private openedOnArrival (note: FeedEvent) (model: Model) =
+        let keys = EventId.toBytes note.Id :: (FeedEvent.address note |> Option.map addressKey |> Option.toList)
+        match model.LinkOpening with
+        | Some (key, clickedAt) when keys |> List.exists ((=) key) ->
+            let opened = model.EventCache |> Map.tryFind key |> Option.defaultValue note
+            { model with LinkOpening = None },
+            (if System.DateTime.UtcNow - clickedAt <= linkWait then [ OpenLinked opened ] else [])
+        | _ -> model, []
+
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
         | EventReceived event ->
@@ -1369,7 +1561,11 @@ module Feed =
             // A note already shown is updated in place. Other notes are held while the feed is
             // scrolled down, and shown once it is back at the top.
             let isShown = model.Events |> List.exists (fun e -> EventId.toBytes e.Id = eventBytes)
-            let quotedAt = model.QuotedNotes |> Map.tryFind eventBytes
+            // Quoted by its id, or an article by its address
+            let quotedAt =
+                model.QuotedNotes
+                |> Map.tryFind eventBytes
+                |> Option.orElse (FeedEvent.address event |> Option.bind (fun address -> model.QuotedNotes |> Map.tryFind (addressKey address)))
             let isFeedNote = event.ReplyTo.IsNone && event.ReplyToAddress.IsNone && quotedAt.IsNone
             let updatedEvents, updatedHeldEvents =
                 if isShown || (isFeedNote && model.IsAtTop) then insertNote eventWithAuthor model.Events, model.HeldEvents
@@ -1387,9 +1583,10 @@ module Feed =
                     { model with
                         Events = updatedEvents
                         HeldEvents = updatedHeldEvents
-                        EventCache = model.EventCache |> Map.add eventBytes eventWithAuthor
+                        EventCache = model.EventCache |> withCached eventWithAuthor
                         Interactions = countReply event model.Interactions }
-            model, batch requests
+            let model, opened = openedOnArrival eventWithAuthor model
+            model, batch (requests @ opened)
 
         | ThreadNotesReceived notes ->
             notes
@@ -1398,9 +1595,10 @@ module Feed =
                 let model, more =
                     askForWhatItShows (Some (quotesBelow note)) cached
                         { model with
-                            EventCache = model.EventCache |> Map.add (EventId.toBytes note.Id) cached
+                            EventCache = model.EventCache |> withCached cached
                             Interactions = countReply note model.Interactions }
-                model, requests @ more) (model, [])
+                let model, opened = openedOnArrival cached model
+                model, requests @ more @ opened) (model, [])
             |> fun (model, requests) -> model, batch requests
 
         | RepostReceived repost ->
@@ -1472,6 +1670,34 @@ module Feed =
         | ViewAuthor author ->
             model, OpenAuthor (author, [])
 
+        // Asked for as the pointer comes over the link, with the profile of whom it names: a
+        // click then opens it at once, and its tip says what it is
+        | LinkHovered target ->
+            let authors =
+                match target with
+                | Content.MentionPart (author, _) | Content.EventPart (_, _, Some author) | Content.AddressPart (_, author, _, _) -> [ author ]
+                | _ -> []
+            let model, quoteRequests = wantQuotes (maxQuoteDepth + 1) [ target ] model
+            let model, profileRequests = askProfiles authors model
+            model, batch (profileRequests @ quoteRequests)
+
+        // A profile opens its page, as a mention does, and so does an event no card draws (a
+        // relay list, a live event...) open its author's. A note or an article opens its thread,
+        // at once when loaded, else as it arrives.
+        | LinkOpened target ->
+            match target with
+            | Content.MentionPart (author, relays) -> model, OpenAuthor (author, relays)
+            | Content.AddressPart (kind, author, _, relays) when kind <> Kind.Article -> model, OpenAuthor (author, relays)
+            | _ ->
+                match quoteKey target with
+                | None -> model, NoOp
+                | Some key ->
+                    match model.EventCache |> Map.tryFind key with
+                    | Some note -> { model with EventInfo = None; LinkOpening = None }, OpenThread note
+                    | None ->
+                        let model, requests = wantQuotes (maxQuoteDepth + 1) [ target ] model
+                        { model with LinkOpening = Some (key, System.DateTime.UtcNow) }, batch requests
+
         | ViewMention (author, relays) ->
             model, OpenAuthor (author, relays)
 
@@ -1537,19 +1763,9 @@ module Feed =
 
         // Asked for once, as quoted notes, which keeps them out of the feed. Drawn as short cards,
         // so the notes they quote are not asked for.
-        | QuotesWanted eventIds ->
-            let wanted =
-                eventIds
-                |> List.distinctBy EventId.toHex
-                |> List.filter (fun eventId ->
-                    let key = EventId.toBytes eventId
-                    not (model.EventCache.ContainsKey key || model.QuotedNotes.ContainsKey key))
-            if wanted.IsEmpty then model, NoOp
-            else
-                { model with
-                    QuotedNotes =
-                        wanted |> List.fold (fun quoted eventId -> Map.add (EventId.toBytes eventId) (maxQuoteDepth + 1) quoted) model.QuotedNotes },
-                RequestEvents wanted
+        | QuotesWanted parts ->
+            let model, requests = wantQuotes (maxQuoteDepth + 1) parts model
+            model, batch requests
 
         // Asked for once, as for a note that arrives
         | PreviewsWanted urls ->
@@ -1771,9 +1987,7 @@ module Feed =
 
         let quotesOf (note: FeedEvent) =
             contentParts note.Content
-            |> List.choose (function
-                | Content.EventPart (eventId, _, _) -> model.EventCache |> Map.tryFind (EventId.toBytes eventId)
-                | _ -> None)
+            |> List.choose (quoteKey >> Option.bind (fun key -> model.EventCache |> Map.tryFind key))
         // The notes this one quotes are drawn inside it, and so are the notes they quote, down
         // to maxQuoteDepth, so the row also carries what they show
         let quotedNotes =
@@ -1782,9 +1996,18 @@ module Feed =
                 else notes @ down (depth + 1) (List.collect quotesOf notes)
             down 1 (quotesOf event)
         let parts = contentParts event.Content @ (quotedNotes |> List.collect (fun quoted -> contentParts quoted.Content))
+        // What the links of the note and of its quotes name, for their tips: the notes loaded, and
+        // whom they name
+        let linked = contentLinks event.Content @ (quotedNotes |> List.collect (fun quoted -> contentLinks quoted.Content))
+        let linkedAuthors =
+            (linked
+             |> List.choose (function
+                 | Content.MentionPart (author, _) | Content.EventPart (_, _, Some author) | Content.AddressPart (_, author, _, _) -> Some author
+                 | _ -> None))
+            @ (linked |> List.choose (quoteKey >> Option.bind (fun key -> model.EventCache |> Map.tryFind key)) |> List.map _.Author)
         let mentioned =
-            parts
-            |> List.choose (function Content.MentionPart (author, _) -> Some (NostrService.authorIdToBytes author) | _ -> None)
+            (parts |> List.choose (function Content.MentionPart (author, _) -> Some author | _ -> None)) @ linkedAuthors
+            |> List.map NostrService.authorIdToBytes
             |> entries model.ProfileCache
             |> Map.map (fun _ profile -> withPictureShown model.Pictures.ProfilePictures profile)
 
@@ -1798,8 +2021,8 @@ module Feed =
                 | Some profile -> profiles |> Map.add (NostrService.authorIdToBytes quoted.Author) profile
                 | None -> profiles) mentioned
           Events =
-            parts
-            |> List.choose (function Content.EventPart (eventId, _, _) -> Some (EventId.toBytes eventId) | _ -> None)
+            parts @ linked
+            |> List.choose quoteKey
             |> entries model.EventCache
           Previews =
             parts
@@ -2254,13 +2477,13 @@ module Feed =
     /// `quoteDepth` is 0 for a note, 1 for a note it quotes, and so on. `bar`, when given, is
     /// drawn under the content in place of the buttons. A click on the card opens the note's thread.
     ///
-    /// A repost (kind 6) is one card with the note it shares, not a card around a quote: the
+    /// A repost (kind 6, or 16 for an article) is one card with the note it shares, not a card around a quote: the
     /// reposter's picture with the author's over it (`repostPictures`), the reposter's name and
     /// "reposted" over the author's name, then the note's content. Its buttons, its menu and a
     /// click act on the note. Until the note arrives, the reposter alone says it is on its way.
     let rec noteCard dispatch (row: FeedRow) (quoteDepth: int) (author: UserProfile option) (bar: Types.IView option) (event: FeedEvent) : Types.IView<Border> =
         let isQuote = quoteDepth > 0
-        let isRepost = event.Kind = Kind.Repost
+        let isRepost = NostrService.isRepost event.Kind
         let reposted = repostedNote row.Events event
         // What the card shows and acts on: the note a repost shares, or the event itself
         let note = reposted |> Option.defaultValue event
@@ -2285,6 +2508,9 @@ module Feed =
               OpenVideo = fun url -> dispatch (ViewVideo url)
               OpenHashtag = fun tag -> dispatch (ViewHashtag tag)
               OpenAuthor = fun author relays -> dispatch (ViewMention (author, relays))
+              LinkHovered = fun target -> dispatch (LinkHovered target)
+              OpenLinked = fun target -> dispatch (LinkOpened target)
+              Linked = row.Events
               Pictures = row.Pictures
               Media = note.Media
               Emoji = note.Emoji }
@@ -2321,7 +2547,9 @@ module Feed =
                                 if isRepost && reposted.IsNone then
                                     TextBlock.create (Attrs.wrappedText @ [
                                         TextBlock.foreground Colors.muted
-                                        TextBlock.text "The note it reposts has not arrived yet."
+                                        TextBlock.text (
+                                            if event.Kind = Kind.GenericRepost then "What it reposts has not arrived yet."
+                                            else "The note it reposts has not arrived yet.")
                                     ])
                                 else
                                     match note.Article with
@@ -2391,7 +2619,8 @@ module Feed =
             Root = None
             Article = None
             ReplyToAddress = None
-            RootAddress = None }
+            RootAddress = None
+            RepostedAddress = None }
         let row = feedRow store model written
         // The authors it mentions by name: the row has only those of the feed's cache
         let profiles =
@@ -2414,6 +2643,9 @@ module Feed =
               OpenVideo = fun url -> dispatch (ViewVideo url)
               OpenHashtag = fun tag -> dispatch (ViewHashtag tag)
               OpenAuthor = fun author relays -> dispatch (ViewMention (author, relays))
+              LinkHovered = fun target -> dispatch (LinkHovered target)
+              OpenLinked = fun target -> dispatch (LinkOpened target)
+              Linked = row.Events
               Pictures = model.Pictures
               Media = Map.empty
               Emoji = emoji }
@@ -2437,8 +2669,10 @@ module Feed =
             | Markdown.Part (Content.ImagePart _, _) -> "[picture]"
             | Markdown.Part (Content.VideoPart _, _) -> "[video]"
             | Markdown.Part (Content.EventPart _, _) -> "[quoted note]"
+            | Markdown.Part (Content.AddressPart (kind, _, _, _), _) -> $"[quoted {(kindName kind).ToLowerInvariant()}]"
             | Markdown.Code code -> code
-            | Markdown.Link (label, _, _) -> label
+            | Markdown.Link (label, _, _)
+            | Markdown.NostrLink (label, _, _) -> label
         let text =
             contentBlocks content
             |> List.map (function
@@ -2457,7 +2691,7 @@ module Feed =
     let wantedBy (contents: string list) : Msg list =
         let parts = contents |> List.collect contentParts
         let mentioned = parts |> List.choose (function Content.MentionPart (author, _) -> Some author | _ -> None)
-        let quoted = parts |> List.choose (function Content.EventPart (eventId, _, _) -> Some eventId | _ -> None)
+        let quoted = parts |> List.filter (quoteKey >> Option.isSome)
         let urls = contents |> List.collect previewUrlsOf
         [ if not mentioned.IsEmpty then ProfilesWanted mentioned
           if not quoted.IsEmpty then QuotesWanted quoted
@@ -2486,35 +2720,6 @@ module Feed =
             Button.content (if count = 1 then "↑ 1 new note" else $"↑ {count} new notes")
             Button.onClick (fun _ -> dispatch ShowNewNotes)
         ])
-
-    /// What a kind of event is, in words
-    let kindName (kind: Kind) =
-        match int kind with
-        | 0 -> "Profile"
-        | 1 -> "Note"
-        | 3 -> "Follow list"
-        | 4 -> "Direct message"
-        | 5 -> "Deletion"
-        | 6 -> "Repost"
-        | 7 -> "Reaction"
-        | 13 -> "Seal"
-        | 14 -> "Chat message"
-        | 15 -> "File message"
-        | 1059 -> "Gift wrap"
-        | 1111 -> "Comment"
-        | 9734 -> "Zap request"
-        | 9735 -> "Zap"
-        | 9802 -> "Highlight"
-        | 10000 -> "Mute list"
-        | 10001 -> "Pinned notes"
-        | 10002 -> "Relay list"
-        | 10003 -> "Bookmarks"
-        | 10007 -> "Search relays"
-        | 10050 -> "Message relays"
-        | 10063 -> "Media servers"
-        | 30023 -> "Article"
-        | _ when System.Enum.IsDefined kind -> $"{kind}"
-        | number -> $"Kind {number}"
 
     let view (store: DomainStore) (model: Model) dispatch =
         let rows =

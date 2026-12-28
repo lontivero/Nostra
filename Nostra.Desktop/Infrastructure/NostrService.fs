@@ -118,6 +118,10 @@ module NostrService =
     let isNote (event: Event) =
         event.Kind = Kind.Text || event.Kind = Kind.Repost
 
+    /// Whether a kind is a repost (NIP-18): of a text note (kind 6), or of another event, such
+    /// as an article (a generic repost, kind 16). A card draws either with what it shares.
+    let isRepost (kind: Kind) = kind = Kind.Repost || kind = Kind.GenericRepost
+
     /// Whether a note can show the event when it quotes it: a note, a highlight (NIP-84), a
     /// comment (NIP-22) or an article (NIP-23)
     let isQuotable (event: Event) =
@@ -138,6 +142,14 @@ module NostrService =
             Decode.fromString Event.Decode.event repost.Content
             |> Result.toOption
             |> Option.map _.Id)
+
+    /// The event a repost holds in its content (NIP-18 allows it), when it is the one its "e"
+    /// tag names and its signature holds: no relay need be asked for it
+    let repostedEventOf (repost: Event) : Event option =
+        match Decode.fromString Event.Decode.event repost.Content with
+        | Ok reposted when repostedNote repost |> Option.exists (fun id -> EventId.toHex id = EventId.toHex reposted.Id) && Event.verify reposted ->
+            Some reposted
+        | _ -> None
 
     let repostOf (repost: Event) : NoteRepost option =
         repostedNote repost
@@ -222,13 +234,13 @@ module NostrService =
 
     /// A feed item for a note, seen on the given relays. A repost's content is the reposted
     /// note in JSON, so its item shows a reference to that note instead, which the feed draws
-    /// as a quote. An article's is its Markdown without the HTML some put in it (NIP-23 allows none).
+    /// as a quote (a generic repost's too, of an article). An article's is its Markdown without the HTML some put in it (NIP-23 allows none).
     let toFeedEvent (relays: string list) (event: Event) : FeedEvent = {
         Id = event.Id
         Author = event.PubKey
         AuthorName = None
         Content =
-            if event.Kind = Kind.Repost then
+            if isRepost event.Kind then
                 repostedNote event
                 |> Option.map (fun eventId -> "nostr:" + Shareable.encodeNote eventId)
                 |> Option.defaultValue ""
@@ -253,7 +265,25 @@ module NostrService =
         Article = if event.Kind = Kind.Article then Some (Article.ofTags event.Tags) else None
         ReplyToAddress = if event.Kind = Kind.Comment then tagValue "a" event else None
         RootAddress = if event.Kind = Kind.Comment then tagValue "A" event else None
+        // Written as Event.address writes it, so that it matches the article's own
+        RepostedAddress =
+            if event.Kind = Kind.GenericRepost then
+                tagValue "a" event
+                |> Option.bind Event.parseAddress
+                |> Option.map (fun (kind, author, identifier) -> Event.address kind author identifier)
+            else None
     }
+
+    /// The event a generic repost (NIP-18, kind 16) of a list holds in its content, when its
+    /// signature holds (`repostedEventOf`), as a feed item: its card draws it without asking
+    /// relays for it. Seen on no relay yet.
+    let heldByGenericRepost (repost: FeedEvent) : FeedEvent option =
+        if repost.Kind <> Kind.GenericRepost then None
+        else
+            Decode.fromString Event.Decode.event repost.RawJson
+            |> Result.toOption
+            |> Option.bind repostedEventOf
+            |> Option.map (toFeedEvent [])
 
     /// The NIP-19 code other apps know an event by, which "Open with" puts after an application's
     /// URI: a profile's npub; a replaceable or addressable event's naddr, whose newest version
@@ -310,7 +340,8 @@ module NostrService =
         // Asked for by id, as a quote or a thread, and by author, for the list of their articles
         | Kind.Article ->
             NoteEvent (toFeedEvent [relayUrl] event)
-        | Kind.Repost ->
+        // A generic repost is asked for by the list of articles alone: of an article
+        | Kind.Repost | Kind.GenericRepost ->
             let item = toFeedEvent [relayUrl] event
             match repostOf event with
             | Some repost -> RepostEvent (item, repost)
@@ -406,7 +437,7 @@ module NostrService =
 
     /// Subscriptions that only fetch stored events. They are closed once every relay has
     /// answered, so Ndk neither keeps them open nor replays them to relays that connect later.
-    let private oneShotPrefixes = [ "metadata-"; "search-"; "profile-"; "fetch-"; "lookup-"; "notes-"; "follows-"; "notified-"; "bookmarked-"; "info-"; "message-relays-" ]
+    let private oneShotPrefixes = [ "metadata-"; "search-"; "profile-"; "fetch-"; "lookup-"; "notes-"; "follows-"; "notified-"; "bookmarked-"; "quoted-"; "info-"; "message-relays-" ]
 
     let isOneShot (subscriptionId: SubscriptionId) =
         oneShotPrefixes |> List.exists (fun (prefix: string) -> subscriptionId.StartsWith prefix)
@@ -424,7 +455,7 @@ module NostrService =
         "info-", "The note whose info is shown, to learn which relays have it"
         "author-", "The author whose page is shown"
         NdkClient.relayFeedPrefix + "-", "The notes this relay has, whoever posted them: the spam filter hides none of them"
-        "notes-", "A list of notes: an author's or a hashtag's"
+        "notes-", "A list of notes: an author's, a hashtag's, or the articles of the accounts followed"
         "lookup-", "What Search looks for"
         "search-", "What Search looks for in what notes and profiles say (NIP-50), on the search relays"
         "notifications-", "The account's notifications: replies, comments, quotes, mentions, reposts, reactions and zaps"
@@ -432,6 +463,7 @@ module NostrService =
         "message-relays-", "The relays the members of a room receive private messages on, to send them a message"
         "notified-", "The notes notifications are about"
         "bookmarked-", "The notes the account bookmarked"
+        "quoted-", "The articles notes quote by their address (naddr)"
         "reactions-", "The account's own reactions, and its deletions of them"
     ]
 
@@ -550,12 +582,19 @@ module NostrService =
 
     /// The kinds a list of notes shows: an author's has their reposts (NIP-18, kind 6) too, as the
     /// feed does; a hashtag's does not (a repost carries no hashtag), nor a relay's. A list of
-    /// articles has articles alone (NIP-23).
+    /// articles has articles alone (NIP-23); the articles of the accounts followed, their
+    /// generic reposts of articles too (kind 16).
     let noteListKinds (source: NoteSource) =
         match source with
         | ByAuthor _ -> [ Kind.Text; Kind.Repost ]
         | ArticlesBy _ -> [ Kind.Article ]
+        | FollowedArticles -> [ Kind.Article; Kind.GenericRepost ]
         | WithHashtag _ | OnRelay _ -> [ Kind.Text ]
+
+    /// Whether a generic repost (NIP-18) shares an article: its "k" tag says the kind
+    let repostsArticle (event: Event) =
+        event.Kind = Kind.GenericRepost
+        && event.Tags |> List.exists (function Tag ("k", kind :: _) -> kind = string (int Kind.Article) | _ -> false)
 
     /// Asks the relays once for the newest notes of a list, or for those posted until a time,
     /// `count` from each relay. `relays` are asked too, as for an author the ones they write to.
@@ -569,16 +608,37 @@ module NostrService =
                 match source with
                 | ByAuthor author | ArticlesBy author -> Filter.authors [ author ] filter
                 | WithHashtag hashtag -> Filter.tags [ Tag ("t", List.distinct [ hashtag.ToLowerInvariant(); hashtag ]) ] filter
-                | OnRelay _ -> filter
+                | OnRelay _ | FollowedArticles -> filter
             |> fun filter -> match until with Some until -> Filter.until until filter | None -> filter
             |> Filter.limit count
         // A relay's feed is not judged by the spam filter (`NdkClient.isRelayFeedSubscription`)
         let subscriptionId =
-            newSubscriptionId (match source with OnRelay _ -> NdkClient.relayFeedPrefix | ByAuthor _ | ArticlesBy _ | WithHashtag _ -> "notes")
+            newSubscriptionId (match source with OnRelay _ -> NdkClient.relayFeedPrefix | ByAuthor _ | ArticlesBy _ | WithHashtag _ | FollowedArticles -> "notes")
         match source with
         | OnRelay relay -> NdkClient.subscribeOnly account subscriptionId [ relay ] [ filter ] ndk
-        | ByAuthor _ | ArticlesBy _ | WithHashtag _ -> NdkClient.subscribeOn account subscriptionId relays [ filter ] ndk
+        | ByAuthor _ | ArticlesBy _ | WithHashtag _ | FollowedArticles -> NdkClient.subscribeOn account subscriptionId relays [ filter ] ndk
         subscriptionId
+
+    /// Asks once for the newest articles (NIP-23) of `authors`, or those published until a time,
+    /// and their generic reposts of articles (NIP-18, kind 16 with a "k" tag of 30023), `count` of
+    /// each from each relay: where the feed asks for their notes, the app's relays and the
+    /// account's. None without authors.
+    let subscribeFollowedArticles (ndk: NdkClient.NdkClient) (account: AuthorId option) (authors: AuthorId list) (until: DateTime option) (count: int) =
+        if authors.IsEmpty then None
+        else
+            let page filter =
+                (match until with Some until -> Filter.until until filter | None -> filter)
+                |> Filter.limit count
+            let subscriptionId = newSubscriptionId "notes"
+            NdkClient.subscribe account subscriptionId
+                [ Filter.all |> Filter.kinds [ Kind.Article ] |> Filter.authors authors |> page
+                  Filter.all
+                  |> Filter.kinds [ Kind.GenericRepost ]
+                  |> Filter.authors authors
+                  |> Filter.tags [ Tag ("k", [ string (int Kind.Article) ]) ]
+                  |> page ]
+                ndk
+            Some subscriptionId
 
     /// The subscription that looks for a note pasted in Search: what it brings is for Search only
     let isLookupSubscription (subscriptionId: SubscriptionId) =
@@ -837,9 +897,10 @@ module NostrService =
         opened |> List.choose id, opened |> List.filter Option.isNone |> List.length
 
     /// The subscriptions of notes wanted for the feed's cache, which draws them, and not for the
-    /// feed: the notes notifications are about, and the notes the account bookmarked
+    /// feed: the notes notifications are about, the notes the account bookmarked, and the articles
+    /// notes quote by their address
     let isCachedNotesSubscription (subscriptionId: SubscriptionId) =
-        subscriptionId.StartsWith "notified-" || subscriptionId.StartsWith "bookmarked-"
+        subscriptionId.StartsWith "notified-" || subscriptionId.StartsWith "bookmarked-" || subscriptionId.StartsWith "quoted-"
 
     // At most 100 notes in a subscription: an account's first run brings hundreds
     let private fetchNotesById (prefix: string) (ndk: NdkClient.NdkClient) (account: AuthorId option) (eventIds: EventId list) =
@@ -852,10 +913,9 @@ module NostrService =
     /// Asks once for the notes the account bookmarked (NIP-51), by id
     let fetchBookmarkedNotes ndk account eventIds = fetchNotesById "bookmarked" ndk account eventIds
 
-    /// Asks once for the articles the account bookmarked (NIP-51, NIP-23), each by its author and
-    /// "d" tag: one filter for each author's, 10 filters in a subscription, as relays limit them.
-    /// `relays` are asked too: the ones their authors write to.
-    let fetchBookmarkedArticles (ndk: NdkClient.NdkClient) (account: AuthorId option) (relays: string list) (articles: (AuthorId * string) list) =
+    // Articles (NIP-23), each by its author and "d" tag: one filter for each author's, 10 filters
+    // in a subscription, as relays limit them. `relays` are asked too.
+    let private fetchArticles (prefix: string) (ndk: NdkClient.NdkClient) (account: AuthorId option) (relays: string list) (articles: (AuthorId * string) list) =
         let filters =
             articles
             |> List.groupBy (fst >> AuthorId.toHex)
@@ -865,7 +925,15 @@ module NostrService =
                 |> Filter.authors [ fst ofAuthor.Head ]
                 |> Filter.tags [ Tag ("d", ofAuthor |> List.map snd |> List.distinct) ])
         for chunk in List.chunkBySize 10 filters do
-            NdkClient.subscribeOn account (newSubscriptionId "bookmarked") relays chunk ndk
+            NdkClient.subscribeOn account (newSubscriptionId prefix) relays chunk ndk
+
+    /// Asks once for the articles the account bookmarked (NIP-51), each by its address, also on
+    /// `relays`: the ones their authors write to
+    let fetchBookmarkedArticles ndk account relays articles = fetchArticles "bookmarked" ndk account relays articles
+
+    /// Asks once for the articles notes quote by their address (an naddr), also on `relays`: the
+    /// ones the naddrs name and their authors write to
+    let fetchQuotedArticles ndk account relays articles = fetchArticles "quoted" ndk account relays articles
 
     /// What the user publishes. Relay hints name a relay where the other note can be found, or "".
     /// `media` are the files uploaded for a note's text.
@@ -905,11 +973,11 @@ module NostrService =
             else event
         match publication with
         | NewNote (content, media) ->
-            Event.createNote content |> Content.withReferenceTags |> withMedia content media
+            Event.createNote content |> Markdown.withReferenceTags |> withMedia content media
         | Reply (parent, relayHint, content, media) when parent.Kind = Kind.Text ->
-            Event.createReplyEvent parent relayHint content |> Content.withReferenceTags |> withMedia content media
+            Event.createReplyEvent parent relayHint content |> Markdown.withReferenceTags |> withMedia content media
         | Reply (parent, relayHint, content, media) ->
-            Event.createComment parent relayHint content |> Content.withReferenceTags |> withMedia content media
+            Event.createComment parent relayHint content |> Markdown.withReferenceTags |> withMedia content media
         | Repost (note, relayHint) ->
             Event.createRepost note relayHint
         | MediaServerList (servers, createdAt) ->

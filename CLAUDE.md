@@ -8,7 +8,7 @@ records instead of classes, pipelines, Option/Result, companion modules next to 
 
 | Project | What it is | Depends on |
 |---|---|---|
-| `Nostra` | Protocol: keys, events, tags, filters (NIP-50 search: `Filter.search`), NIP-19 (`Shareable`, naddr included), NIP-13 proof of work (`Event.proofOfWork`, mined with `Event.withProofOfWork`), NIP-11 relay information (`RelayInformation`), NIP-02 follow lists (`FollowList`: who a list follows, and following or unfollowing an author while keeping its other tags), NIP-65 relay lists (`RelayList`: its relays and their use, changing one while keeping the other tags, and `parseUrl` for what a user types), lists of "relay" tags (`RelayTags`, NIP-51: the relays someone receives private messages on, kind 10050, or searches on, kind 10007 `Kind.SearchRelays`), profiles (`Profile`; `Profile.Fields` reads and changes the text fields of a kind 0's content, keeping its other fields as written, and the deprecated `displayName` and `username` with theirs), NIP-51 lists with private items (`Lists.fs`: `PrivateItems` encrypts a list's private tags for its author with NIP-44 and reads them, NIP-04 too; `MuteList`, kind 10000 `Kind.MuteList`, its authors, hashtags, words and threads; `BookmarkList`, kind 10003 `Kind.Bookmarks`, its notes and articles: `BookmarkList.Item`, a note by its id ("e"), an article by its address ("a"), every version), NIP-25 reactions (`Event.createReaction`, with an "a" tag for an event with an address) and NIP-09 deletion requests (`Event.createDeletionRequest`), NIP-22 comments (`Event.createComment`: "A"/"E", "K", "P" name the root, "a" and "e", "k", "p" the parent; a comment on a comment keeps its root), events' addresses (`Event.addressOf`, `Event.address`: "kind:pubkey:d", NIP-01, read with `Event.parseAddress`), NIP-30 custom emoji (`CustomEmoji`: `ofTags` the pictures of an event's "emoji" tags by shortcode, `split` a text where it writes one, `ofReaction`, `tag`), NIP-42 logins (`Event.createAuthentication`, kind 22242, sent with `RelayClient.authenticate` as `CMAuth`; a relay's challenge is `RMAuth`), private messages (see below), note content (`Content`, `Markdown`; `Markdown.withoutHtml`), NIP-23 articles (`Article`, kind 30023 `Kind.Article`: `ofTags` its "d" (`Identifier`), title, summary, picture and first publication, `text` its Markdown without HTML, `body` its blocks without the title heading and picture its head shows), relay client (it sends a User-Agent, `Client.userAgent`: nostr.wine refused a websocket without one, with 403), Blossom media servers (`Blossom`, see below) | none |
+| `Nostra` | Protocol: keys, events, tags, filters (NIP-50 search: `Filter.search`), NIP-19 (`Shareable`, naddr included), NIP-13 proof of work (`Event.proofOfWork`, mined with `Event.withProofOfWork`), NIP-11 relay information (`RelayInformation`), NIP-02 follow lists (`FollowList`: who a list follows, and following or unfollowing an author while keeping its other tags), NIP-65 relay lists (`RelayList`: its relays and their use, changing one while keeping the other tags, and `parseUrl` for what a user types), lists of "relay" tags (`RelayTags`, NIP-51: the relays someone receives private messages on, kind 10050, or searches on, kind 10007 `Kind.SearchRelays`), profiles (`Profile`; `Profile.Fields` reads and changes the text fields of a kind 0's content, keeping its other fields as written, and the deprecated `displayName` and `username` with theirs), NIP-51 lists with private items (`Lists.fs`: `PrivateItems` encrypts a list's private tags for its author with NIP-44 and reads them, NIP-04 too; `MuteList`, kind 10000 `Kind.MuteList`, its authors, hashtags, words and threads; `BookmarkList`, kind 10003 `Kind.Bookmarks`, its notes and articles: `BookmarkList.Item`, a note by its id ("e"), an article by its address ("a"), every version), NIP-25 reactions (`Event.createReaction`, with an "a" tag for an event with an address), NIP-18 generic reposts (`Kind.GenericRepost`, kind 16: of an event other than a text note, such as an article) and NIP-09 deletion requests (`Event.createDeletionRequest`), NIP-22 comments (`Event.createComment`: "A"/"E", "K", "P" name the root, "a" and "e", "k", "p" the parent; a comment on a comment keeps its root), events' addresses (`Event.addressOf`, `Event.address`: "kind:pubkey:d", NIP-01, read with `Event.parseAddress`), NIP-30 custom emoji (`CustomEmoji`: `ofTags` the pictures of an event's "emoji" tags by shortcode, `split` a text where it writes one, `ofReaction`, `tag`), NIP-42 logins (`Event.createAuthentication`, kind 22242, sent with `RelayClient.authenticate` as `CMAuth`; a relay's challenge is `RMAuth`), private messages (see below), note content (`Content`, `Markdown`; `Markdown.withoutHtml`; `Markdown.referenceTags` the tags a note needs for what its Markdown shows), NIP-23 articles (`Article`, kind 30023 `Kind.Article`: `ofTags` its "d" (`Identifier`), title, summary, picture and first publication, `text` its Markdown without HTML, `body` its blocks without the title heading and picture its head shows), relay client (it sends a User-Agent, `Client.userAgent`: nostr.wine refused a websocket without one, with 403), Blossom media servers (`Blossom`, see below) | none |
 | `Nostra.Ndk` | Relay pool, accounts, subscriptions, dedup, event store. One file: `Library.fs` | Nostra |
 | `Nostra.Desktop` | Avalonia + FuncUI Elmish client | Nostra, Nostra.Ndk |
 | `Nostra.Relay` | sqlite relay | Nostra |
@@ -270,7 +270,7 @@ wiring in `MainWindow`. Folders, in compile order:
 
 - `Domain/`: `Profile`, `Note`, cached variants, view models.
 - `Infrastructure/Types.fs`: `Account` (with `Account.parseKey` for nsec, npub or hex public key),
-  `FeedEvent` (with `Media`, what its "imeta" tags say of the files it links to: `Content.mediaOf`, and `Emoji`, the pictures of its custom emoji: `CustomEmoji.ofTags`, and `Hashtags` and `Root`, its "t" tags and its thread, which a mute list can hide, and `Article`, what an article's tags say, see Articles, and `ReplyToAddress` and `RootAddress`, the addresses a comment's "a" and "A" tags name; `FeedEvent.address` an article's own, `threadAddress` its thread's), `AppPage`, `NoteSource` (what a list of notes shows), the relay and stats types, `AccountList` (what Settings' lists of the account share: their search `Status`, `publicationTime`, `isNewer`), and what others did with a note:
+  `FeedEvent` (with `Media`, what its "imeta" tags say of the files it links to: `Content.mediaOf`, and `Emoji`, the pictures of its custom emoji: `CustomEmoji.ofTags`, and `Hashtags` and `Root`, its "t" tags and its thread, which a mute list can hide, and `Article`, what an article's tags say, see Articles, and `ReplyToAddress` and `RootAddress`, the addresses a comment's "a" and "A" tags name, and `RepostedAddress`, the address a generic repost's "a" tag names; `FeedEvent.address` an article's own, `threadAddress` its thread's, `listKey` what a list shows once), `AppPage`, `NoteSource` (what a list of notes shows), the relay and stats types, `AccountList` (what Settings' lists of the account share: their search `Status`, `publicationTime`, `isNewer`), and what others did with a note:
   `Reaction` (with the `Address` its "a" tag names), `Zap`, `NoteRepost`, collected per note in
   `NoteInteractions` (by the id they name, and by the address when they name one: `ofEvent` gives
   what was done with an article in any of its versions; `reactionsBy` an author,
@@ -340,10 +340,11 @@ wiring in `MainWindow`. Folders, in compile order:
   relays it names (up to 8), which Ndk connects for it, and `subscribeOnly` sends it to them alone.
 - `Infrastructure/NostrService.fs`: filters and subscriptions (`fetchAccountMetadata`,
   `subscribeMetadataOnly`, `subscribeEventsOnly`, `subscribeThread`, `subscribeSeenOn`,
-  `subscribeAuthorPage`, `subscribeNoteList`, `subscribeLookup`, `subscribeSearch`, `fetchProfiles`, `fetchEvents`, `fetchFollowLists`,
-  `subscribeNotifications`, `subscribeOwnReactions`, `fetchNotifiedNotes`, `fetchBookmarkedNotes`, `subscribeMessages`,
+  `subscribeAuthorPage`, `subscribeNoteList`, `subscribeFollowedArticles`, `subscribeLookup`, `subscribeSearch`, `fetchProfiles`, `fetchEvents`, `fetchFollowLists`,
+  `subscribeNotifications`, `subscribeOwnReactions`, `fetchNotifiedNotes`, `fetchBookmarkedNotes`, `fetchQuotedArticles`, `subscribeMessages`,
   `fetchMessageRelays`; `noteFilter`, `hasHashtag`, and for an naddr `addressFilter` and `isAt`),
-  private messages (`messageRelaysOf`, `isGiftWrapFor`, `openGiftWraps`),
+  private messages (`messageRelaysOf`, `isGiftWrapFor`, `openGiftWraps`), reposts (`isRepost`: kinds
+  6 and 16; `repostedEventOf`, the event a repost holds, its signature checked; `repostsArticle`),
   `subscriptionPurpose` (what one of the app's subscriptions is for, in words, by its id's prefix:
   a new kind of subscription needs a line there),
   `classifyEvent`, `notificationOf` (with `mayNotify`, its cheap check), NIP-10 `extractReplyTo`/`extractRoot`, reactions, reposts and zap receipts
@@ -356,11 +357,12 @@ wiring in `MainWindow`. Folders, in compile order:
     (jf.x.com/images/media-preview/<id>), asked for only when the post has a pic.x.com link. The
     embed has no profile picture: the card shows the author's initial.
 - `Views/`: one module per screen. `Navigation` is the sidebar and owns the account list and `CurrentAccount`.
-  A page chosen in its menu is `Choose` (`PageChosen`): shown from its start.
+  A page chosen in its menu is `Choose` (`PageChosen`): shown from its start, drawn anew even
+  when it waits hidden (`Choices` counts the choices of each page, in its key; see Pages over the feed).
   Its menu's icons are emoji, except the notifications bell and the messages envelope, paths
   (`bellIcon`, `envelopeIcon`) so that they take a color.
   `History` holds the pages shown before the current one, the latest first (at most `historyLimit`, 20).
-  The other pages (Notifications, Messages, Bookmarks, Search, Settings) have a "← Back" button left of their
+  The other pages (Articles, Notifications, Messages, Bookmarks, Search, Settings) have a "← Back" button left of their
   title (`Common.backButton`, `Common.headerWithBack`) that sends `GoBack`, to Home when the history
   is empty. Home, the feed, has none: its pages have their own.
   `Home` contains `Feed`, the compose box, the thread (`Thread.fs`), an author's page (`Author.fs`) and
@@ -417,7 +419,8 @@ wiring in `MainWindow`. Folders, in compile order:
   account's emoji once it reacted, see Reactions), and so is the bookmark at its bottom right
   (`Feed.bookmarkButton`, filled once bookmarked; also on the right of a thread's counts row; see
   Mute list and bookmarks).
-  - A repost (kind 6) is one card with the note it shares (`Feed.repostedNote`), as Amethyst
+  - A repost (kind 6, or a generic repost of an article, kind 16: `NostrService.isRepost`) is one
+    card with the note it shares (`Feed.repostedNote`), as Amethyst
     draws a boost, not a card around a quote. The reposter's picture has the note author's,
     smaller, over its bottom right corner, in a ring of `Colors.contentBackground`
     (`repostPictures`). The column stays as wide as a note's, so the text lines up. The header has
@@ -443,15 +446,30 @@ wiring in `MainWindow`. Folders, in compile order:
     bold, italic, code, links and HTML entities), and the text in it by `Content.parseContent`
     (mentions, hashtags, links, images, videos, quoted notes). Plain text reads the same. `Feed`
     caches both per note (`contentBlocks`, `contentParts`). A NIP-19 code (npub, nprofile, note,
-    nevent) is read with "nostr:" before it (NIP-27) or bare, as many write it; in a link it stays
-    part of the link. A bare one gives a published note its tags too (`Content.referenceTags`).
+    nevent, naddr) is read with "nostr:" before it (NIP-27) or bare, as many write it; in a link it stays
+    part of the link. A bare one gives a published note its tags too (`Markdown.referenceTags`).
+  - A Markdown link to a NIP-19 code (`[↗](nostr:nevent1...)`, or the code bare) is a link, not a
+    mention nor a quote (`Markdown.NostrLink`): articles cite their sources so, and one weekly
+    digest had 223 such arrows to 212 notes by 109 authors (embedded, as habla.coracle.social
+    does, the notes buried the text). `Feed.inlineNostrLink` draws its label as a Markdown link
+    is drawn. A click (`Feed.LinkOpened`) opens a profile's page, a note's or an article's
+    thread, and another event's author's page. The note is asked for as the pointer comes over
+    it (`LinkHovered`, as a quote at the short cards' depth), so the click opens it at once;
+    clicked before it is loaded, it opens as it arrives (`LinkOpening`, within `linkWait`, 20 s,
+    `OpenLinked`: App opens it over the page shown then). Nothing is asked for as the note that
+    links shows. Its tip says what it names: the note's first words or the article's title
+    once loaded (a row's `Events` carry them: `contentLinks`, `Markdown.linked`). Published, a
+    link to a profile gives a "p" tag and a link to a note nothing (`Markdown.referenceTags`,
+    which reads the note as Markdown: code tags nothing either). The compose box's quote cards
+    leave links out too.
     A link or picture may have a title after its address (`![alt](url "title")`, not shown) or its
     address in angle brackets; a picture inside a link (`[![alt](picture)](link)`) is the picture.
     A link whose whole text is bold or italic (`[*site*](url)`) is drawn so. A space written as an
     entity (`&#x20;`) is no space to emphasis, as CommonMark reads it (a stand-in until emphasis
-    is read: `withSpaces`), so `*More:&#x20;*` is italic. Headings are drawn in their own color
-    (`Colors.heading`, `Feed.headingStyle`): njump.me's pink, lighter on the app's grey. In white
-    they did not stand out from an article's text.
+    is read: `withSpaces`), so `*More:&#x20;*` is italic. Headings of the first three levels (#,
+    ##, ###) are drawn in their own color (`Colors.heading`, `Feed.headingStyle`): njump.me's
+    pink, lighter on the app's grey. In white they did not stand out from an article's text.
+    The others are bold in the text's color.
   - Articles (NIP-23, kind 30023): `FeedEvent.Article` holds what the tags say (`Article.ofTags`),
     and an article's `Content` is its Markdown without HTML (`Article.text`, `Markdown.withoutHtml`:
     tags out, their text kept, `<br>` and block tags a line break, `<img>` a Markdown picture,
@@ -469,9 +487,9 @@ wiring in `MainWindow`. Folders, in compile order:
     where it is shown alone, with a bar of the page's in place of its buttons (a thread's note,
     Event Info: `noteCard`'s `bar`); in a list or a quote it shows its head alone, its picture at
     most 300 high, as a note's, and a click opens its thread. Articles reach the app through
-    Search (an nevent or naddr opens as a thread), an author's "Articles" (see Lists of notes) and
-    quotes by nevent (`isQuotable`): the feed does not ask for them, `classifyEvent` passes them on
-    as notes, and an naddr in a note is still text. They take a comment (the Reply button, called
+    Search (an nevent or naddr opens as a thread), an author's "Articles" (see Lists of notes),
+    the Articles page (see below) and quotes, by nevent (`isQuotable`) or naddr (see Quoted notes):
+    the feed does not ask for them, and `classifyEvent` passes them on as notes. They take a comment (the Reply button, called
     Comment: `Feed.replyName`), a reaction and a bookmark, by its address (see Mute list and
     bookmarks), but no Repost or Quote (`acceptsReposts`).
     An article is edited by publishing a new version with the same "d" tag: comments and
@@ -491,6 +509,18 @@ wiring in `MainWindow`. Folders, in compile order:
     `Feed.Model.QuotedNotes` maps each quoted note to its depth: a quoted note asks for its own
     quotes one level deeper. A repost's note is drawn at the repost's level, so its depth is 0
     (`quotesBelow`). Highlights (kind 9802) and articles can be quoted too (`isQuotable`).
+  - An naddr quotes an event by its address (`Content.AddressPart`): the newest of its versions.
+    The feed's cache keeps each article under its address too (`Feed.addressKey`: the address's
+    text in UTF-8, longer than an id), in the newest version it holds (`withCached`), so a quote
+    shows an edited article as it is now. `Feed.quoteKey` is where the feed keeps what a part
+    quotes, by id or by address (`EventCache`, `QuotedNotes`, a row's `Events`). An article quoted
+    so is asked for by its author and "d" (`Feed.RequestArticles`, App's `cacheArticles`:
+    Ndk's newest version, else `fetchQuotedArticles`, ids prefixed "quoted-", for the cache only,
+    on the relays the naddr names and those its author writes to). An naddr of another kind (a
+    relay list, a live event...) is not asked for: its short card names the kind and its author.
+    Publishing gives it a "q" tag of the address with its relay, and a "p" tag of its author
+    (`Markdown.referenceTags`, as NIP-18 allows). A note that quotes the account's article so
+    notifies it as a mention: `quotedNoteOf` reads a "q" tag's event id only.
   - The compose box is hidden until the round accent-colored "+" button in the feed's bottom-left
     corner opens it (`ComposerOpen`). It then sits at the top of the feed. Without the secret key
     the button is disabled, and so are Attach and Send.
@@ -516,7 +546,7 @@ wiring in `MainWindow`. Folders, in compile order:
     first. The arrows move the choice, Tab or Enter (or a click) put the author's
     `nostr:nprofile` (with 2 of their write relays, from App's `writeRelaysOf`) in place of the
     "@word", Escape closes the list for that "@". Publishing makes a "p" tag of each mention
-    (`Content.referenceTags`).
+    (`Markdown.referenceTags`).
   - `Mentions.watch` follows the text, the caret and the focus, and sends `Home.MentionTyped`
     when the "@word" at the caret changes; it places the popup by the "@" (`PlacementRect`,
     from the `TextPresenter`'s layout): under it when the list fits there or there is more room
@@ -530,9 +560,9 @@ wiring in `MainWindow`. Folders, in compile order:
     box's `Tag`. The items are not focusable and act on the press, so the box keeps the focus.
   - Quote (`Feed.StartQuote`) adds the note's nevent (`Feed.quoteReference`, with its author, kind
     and 2 relays) under the text, after an empty line where the caret starts. Publishing turns each
-    note the text quotes into a "q" tag and a "p" tag for its author (`Content.referenceTags`).
-  - Under the text, a short card (`Feed.shortQuoteCard`) for each note the text quotes, pasted ones
-    too, with an × that takes it out of the text (`RemoveQuote`). Those not loaded are asked for
+    note the text quotes into a "q" tag and a "p" tag for its author (`Markdown.referenceTags`).
+  - Under the text, a short card (`Feed.shortQuoteCard`; an article's title) for each note the text
+    quotes, or article by naddr, pasted ones too, with an × that takes it out of the text (`RemoveQuote`). Those not loaded are asked for
     (`Feed.QuotesWanted`), as quoted notes: they stay out of the feed.
   - `ComposerHeight` is the height of its text: the box grows around it with the reply banner and
     the quote cards. The bar along its bottom edge resizes the text. During the drag the text's `Height` is set
@@ -569,7 +599,8 @@ button (`Feed.InspectEvent`, see Event Info).
   as a reply.
 - The thread reuses the feed's cards: `Feed.feedRow` and `Feed.noteCard` (its `bar` replaces the
   buttons). Its counts row has the replies and reposts beside the feed's icons for them
-  (`Feed.replyIcon`, `Feed.repostIcon`), which act as its buttons, the react button, and a click on
+  (`Feed.replyIcon`, `Feed.repostIcon`), which act as its buttons, the feed's Quote (no count:
+  quotes are not counted), the react button, and a click on
   an emoji's chip reacts with it (see Reactions). There is no
   zapping yet.
 
@@ -591,6 +622,11 @@ which stay hidden where they were, and Back takes it away. A thread can open ove
   show in place of a page under it (`onTopMayChange`): a notification's note opens in a thread of
   its own even over a thread, which Back would otherwise go through first. A reply or a quote opens
   the compose box, with nothing to go back from.
+- The page it came from waits, drawn but hidden (App's `contentView`, a place for each page among
+  its children, `pages`), so its lists keep their scroll when Back goes back there, as the feed
+  does under a thread. The other pages are drawn only while shown. Hidden, its text box loses the
+  focus (Avalonia takes it). `ReturnTo` and `GoBackTo` are one run of messages, drawn once: the
+  page is never left out between them.
 - Hidden pages are drawn too, after the feed and in the order they were opened: FuncUI matches
   children by position, so this keeps their controls, and their scroll positions, when one closes.
 
@@ -760,6 +796,28 @@ them ("Feed" on its page). Its `NoteSource` says which (`ByAuthor`, `ArticlesBy`
   were found" (`NoOlder`).
 - A hashtag or a mention in a note is an `InlineUIContainer` (`Feed.inlineHashtag`,
   `Feed.inlineMention`), like a Markdown link: a `Run` cannot be clicked.
+
+**Articles page** (`ArticlesPage`, "Articles" in the sidebar, after Home; `NoteList.articlesView`).
+The articles (NIP-23) the authors the account follows published, and those they reposted, newest
+first: a list of notes (`NoteList.Model`, App's `Model.Articles`) of the source `FollowedArticles`,
+with the sidebar pages' header. What its cards open goes to Home through `FromArticles`.
+- Asked of the relays the home feed reads (`subscribeFollowedArticles`, ids prefixed "notes-", by
+  the authors of the account's follow list, `Account.Following`): their articles, and their generic
+  reposts (NIP-18, kind 16) with a "k" tag of 30023, a page of each. Clients repost an article so
+  (kind 6 is for text notes): 29 of 29 on nos.lol and relay.primal.net had "e", "p" and "k", 28
+  an "a", and 23 held the article in their content.
+- A generic repost is drawn as a repost (`NostrService.isRepost`): "X reposted", then the article's
+  head. The article it holds, when its signature holds, goes to the feed's cache before the repost
+  (`heldByGenericRepost`, in App's `notesFound`); otherwise it is asked for by id, as a quote.
+- Each article once (`FeedEvent.listKey`: its address, or the address its repost names): the
+  newest of its versions and its reposts, so an article reposted after it was published shows as
+  the repost. A repost without an "a" tag is told apart by its id.
+- The page has a load of its own (`ArticlesLoad`, besides Home's `NotesLoad`); `toNoteList` gives a
+  list's messages to the page that shows its source. It asks for the newest each time it shows
+  (Navigation's `PageChanged`), keeping the older ones loaded, and again when the account's follow
+  list arrives while it shows (at startup, after a switch). `leaveAccount` resets it. Its stored
+  notes (`storedNotesOf`) are the followed authors' articles and reposts of articles.
+- Generic reposts are read nowhere else: the feed and threads ask for kind 6 only.
 
 **Image viewer** (`ImageViewer.fs`). A click on a picture of a note (alone or in a gallery, in any
 note card) sends `Feed.ViewImage` with the note's pictures, and Home puts an `ImagePage` on top.
@@ -1162,7 +1220,8 @@ reactions (only when the last "p" tag is the
 account, as NIP-25 says: reactions copy the reacted note's other "p" tags), zaps (the receipt's "p"
 is who was paid; a zap of the profile has no note) and NIP-04 direct messages (kind 4), which the
 app does not read: the card points to Messages. Private messages (NIP-17) are not notifications:
-they have a page of their own (see Private messages). Generic reposts (kind 16) are read nowhere.
+they have a page of their own (see Private messages). Generic reposts (kind 16, as of
+an article) are not notifications: only the Articles page reads them.
 The spam filter does not judge reposts, reactions or zaps (its rules are for notes and comments):
 those of authors the account does not follow notify too.
 - `showAccount` opens `subscribeNotifications` (ids prefixed "notifications-", a limit for each

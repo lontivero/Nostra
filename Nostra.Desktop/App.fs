@@ -71,6 +71,8 @@ module App =
         Notifications: Notifications.Model
         Messages: Messages.Model
         Bookmarks: Bookmarks.Model
+        // The Articles page: the articles of the authors the account follows (`FollowedArticles`)
+        Articles: NoteList.Model
         Search: Search.Model
         Settings: Settings.Model
         Stats: ConnectionStats
@@ -133,8 +135,10 @@ module App =
         Lookup: Lookup option
         // The search of words (NIP-50) whose results Search shows, while the relays answer
         WordsSearch: SubscriptionId option
-        // The notes a list of notes asked for
+        // The notes a list of notes asked for: Home's topmost, an author's, a hashtag's or a relay's
         NotesLoad: NotesLoad option
+        // The articles the Articles page asked for
+        ArticlesLoad: NotesLoad option
         // Relays a code pasted in Search named, by the hex of the note's id or the author's
         // public key: the thread or author page that shows it asks them too, as Ndk connects
         // them for it
@@ -167,6 +171,9 @@ module App =
         | BookmarksMsg of Bookmarks.Msg
         // A note card of the Bookmarks page sent this: what it opens shows in Home
         | FromBookmarks of Feed.Msg
+        | ArticlesMsg of NoteList.Msg
+        // A card of the Articles page sent this: what it opens shows in Home
+        | FromArticles of Feed.Msg
         | SearchMsg of Search.Msg
         | SettingsMsg of Settings.Msg
         | StoreMsg of StoreMsg                  // Domain store updates
@@ -316,6 +323,7 @@ module App =
           Notifications = Notifications.init None
           Messages = Messages.init None None
           Bookmarks = Bookmarks.init ()
+          Articles = NoteList.init FollowedArticles
           Search = Search.init ()
           Settings = Settings.init settings.Pictures config.SharedRelays config.Applications
           Stats = { EventsReceived = 0; EventsStored = 0; RelaysConnected = 0; ActiveSubscriptions = 0 }
@@ -347,6 +355,7 @@ module App =
           Lookup = None
           WordsSearch = None
           NotesLoad = None
+          ArticlesLoad = None
           RelayHints = Map.empty
           RelayStatuses = Map.empty },
         Cmd.none
@@ -596,8 +605,12 @@ module App =
         model.AuthorSubscription |> Option.iter (fun (_, subscription) -> NdkClient.unsubscribe subscription model.Ndk)
         model.Lookup |> Option.iter (fun lookup -> NdkClient.unsubscribe lookup.Subscription model.Ndk)
         model.NotesLoad |> Option.iter (fun load -> NdkClient.unsubscribe load.Subscription model.Ndk)
+        model.ArticlesLoad |> Option.iter (fun load -> NdkClient.unsubscribe load.Subscription model.Ndk)
         { model with
             Home = Home.forAnotherAccount model.Home
+            // The articles of whom the new account follows are asked for when the page shows
+            Articles = NoteList.init FollowedArticles
+            ArticlesLoad = None
             Notifications = Notifications.init None
             // Ndk closed the subscription of its gift wraps with the account. Sent messages still
             // waiting for relays are dropped with the page that shows them.
@@ -707,13 +720,20 @@ module App =
                 | _, BookmarksPage -> Cmd.ofMsg (BookmarksMsg Bookmarks.Opened)
                 | BookmarksPage, _ -> Cmd.ofMsg (BookmarksMsg Bookmarks.Left)
                 | _ -> Cmd.none
+            // The Articles page asks for the newest articles each time it shows, and keeps the
+            // older ones it loaded
+            let articlesCmd =
+                match previousPage, page with
+                | ArticlesPage, ArticlesPage -> Cmd.none
+                | _, ArticlesPage -> Cmd.ofMsg (NotesWanted (FollowedArticles, None))
+                | _ -> Cmd.none
             let model, cmd =
                 match previousPage, page with
                 | NotificationsPage, NotificationsPage -> model, Cmd.none
                 | _, NotificationsPage -> updateNotifications (currentAccount model) (Notifications.Opened DateTime.UtcNow) model
                 | NotificationsPage, _ -> updateNotifications (currentAccount model) (Notifications.Left DateTime.UtcNow) model
                 | _ -> model, Cmd.none
-            model, Cmd.batch [ cmd; messagesCmd; bookmarksCmd ]
+            model, Cmd.batch [ cmd; messagesCmd; bookmarksCmd; articlesCmd ]
         | Navigation.AccountSwitched (previous, current) ->
             // On the notifications page, the account left saw what came while it was shown, and
             // the account shown now sees its own
@@ -1059,6 +1079,47 @@ module App =
         | _ ->
             model, [], Cmd.ofMsg (SetStatusMessage "Cannot send the message: add the account's secret key in Settings > Account")
 
+    /// What a feed message opens, as one of Home's pages over what Home showed, and Home shown.
+    /// Sent from another page, Back on it goes back to that page.
+    let private openInHome (model: Model) (feedMsg: Feed.Msg) =
+        match model.Navigation.CurrentPage with
+        | HomePage -> Cmd.ofMsg (HomeMsg (Home.FeedMsg feedMsg))
+        | page -> Cmd.ofMsg (HomeMsg (Home.OpenFrom (page, feedMsg)))
+
+    /// Articles wanted for the feed's cache, by their addresses (NIP-23), each with the relays named
+    /// with it (an naddr's), as `cacheNotes` wants notes: the newest version of each that Ndk holds
+    /// goes there at once, and `fetch` asks the relays for the others, those named and those their
+    /// authors write to too. Those the cache has a version of are not wanted again.
+    let private cacheArticles fetch (articles: (string * string list) list) (model: Model) =
+        let wanted =
+            articles
+            |> List.distinctBy fst
+            |> List.filter (fun (address, _) -> not (model.Home.Feed.EventCache.ContainsKey (Feed.addressKey address)))
+        if wanted.IsEmpty then Cmd.none
+        else
+            let wantedAddresses = wanted |> List.map fst |> Set.ofList
+            let held =
+                NdkClient.events model.Ndk
+                |> List.filter (fun event -> event.Kind = Kind.Article && Event.addressOf event |> Option.exists wantedAddresses.Contains)
+                |> List.groupBy Event.addressOf
+                |> List.map (snd >> List.maxBy _.CreatedAt)
+            let heldAddresses = held |> List.choose Event.addressOf |> Set.ofList
+            let missing =
+                wanted
+                |> List.filter (fst >> heldAddresses.Contains >> not)
+                |> List.choose (fun (address, relays) ->
+                    Event.parseAddress address |> Option.map (fun (_, author, identifier) -> author, identifier, relays))
+            if not missing.IsEmpty then
+                let relays =
+                    missing
+                    |> List.collect (fun (author, _, named) -> named @ writeRelaysOf (Some author) model)
+                    |> List.distinct
+                fetch model.Ndk (currentAccount model) relays (missing |> List.map (fun (author, identifier, _) -> author, identifier))
+            if held.IsEmpty then Cmd.none
+            else
+                let articles = held |> List.map (fun event -> toFeedEvent (NdkClient.seenOn event.Id model.Ndk) event)
+                Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ThreadNotesReceived articles)))
+
     let rec private handleHomeExternal (model: Model) (extMsg: Home.ExternalMsg) =
         match extMsg with
         | Home.NoOp -> Cmd.none
@@ -1095,6 +1156,12 @@ module App =
                 Cmd.ofMsg (StoredProfileLoaded (author, profile))
             | None ->
                 Cmd.ofMsg (QueueProfileFetches [author])
+        // Over the page shown, which may be another than the one the link was clicked on
+        | Home.OpenLinked note -> openInHome model (Feed.ViewThread note)
+        // Articles quoted by their address (an naddr), for the feed's cache, which draws them
+        | Home.RequestArticles articles ->
+            let addressed = articles |> List.map (fun (author, identifier, relays) -> Event.address Kind.Article author identifier, relays)
+            cacheArticles fetchQuotedArticles addressed model
         | Home.RequestEvents eventIds ->
             // Notes Ndk holds are shown directly; only the others are fetched
             let wanted = eventIds |> List.map EventId.toBytes |> Set.ofList
@@ -1244,13 +1311,6 @@ module App =
         |> Option.map (fun owner -> handleHomeExternal model (Home.RequestProfile owner))
         |> Option.defaultValue Cmd.none
 
-    /// What a feed message opens, as one of Home's pages over what Home showed, and Home shown.
-    /// Sent from another page, Back on it goes back to that page.
-    let private openInHome (model: Model) (feedMsg: Feed.Msg) =
-        match model.Navigation.CurrentPage with
-        | HomePage -> Cmd.ofMsg (HomeMsg (Home.FeedMsg feedMsg))
-        | page -> Cmd.ofMsg (HomeMsg (Home.OpenFrom (page, feedMsg)))
-
     /// An event Ndk holds, shown as one of Home's pages (see openInHome): `show` gives the feed
     /// message that opens it, as Event Info or as a list. Nothing happens for an event Ndk does
     /// not hold.
@@ -1304,9 +1364,18 @@ module App =
     /// not pass on again what it already received, for the feed or a thread, so the list reads
     /// it from here. Of the kinds the list shows (`noteListKinds`): an author's reposts too.
     let private storedNotesOf (source: NoteSource) (until: DateTime option) (model: Model) =
+        let followed =
+            lazy (
+                Navigation.currentAccount model.Navigation
+                |> Option.map (fun account -> account.Following |> List.map authorIdToBytes |> Set.ofList)
+                |> Option.defaultValue Set.empty)
         let belongs (event: Event) =
             match source with
             | ByAuthor author | ArticlesBy author -> AuthorId.equals event.PubKey author
+            // Their articles, and their reposts of articles
+            | FollowedArticles ->
+                followed.Value.Contains (authorIdToBytes event.PubKey)
+                && (event.Kind = Kind.Article || repostsArticle event)
             | WithHashtag hashtag -> hasHashtag hashtag event
             // Ndk records every relay that sent an event, even when it passed the event on once only
             | OnRelay relay ->
@@ -1322,19 +1391,28 @@ module App =
         // before its web of trust
         |> fun notes ->
             match source with
-            | ByAuthor _ | ArticlesBy _ | OnRelay _ -> notes
+            | ByAuthor _ | ArticlesBy _ | OnRelay _ | FollowedArticles -> notes
             | WithHashtag _ -> NdkClient.accepted notes model.Ndk
         |> List.truncate NoteList.pageSize
         |> List.map (fun event -> toFeedEvent (NdkClient.seenOn event.Id model.Ndk) event)
 
     /// Notes for a list of notes. The feed caches them, as it does a thread's, so its cards can
     /// show them.
+    /// A list's message, for the page that shows it: the Articles page, or Home's topmost list
+    let private toNoteList (source: NoteSource) (msg: NoteList.Msg) =
+        match source with
+        | FollowedArticles -> ArticlesMsg msg
+        | ByAuthor _ | ArticlesBy _ | WithHashtag _ | OnRelay _ -> HomeMsg (Home.NotesMsg msg)
+
     let private notesFound (source: NoteSource) (notes: FeedEvent list) =
         if notes.IsEmpty then Cmd.none
         else
+            // The articles generic reposts hold (NIP-18), cached first: their cards then need no relay
+            let held = notes |> List.choose heldByGenericRepost
             Cmd.batch [
+                if not held.IsEmpty then Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ThreadNotesReceived held)))
                 Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ThreadNotesReceived notes)))
-                Cmd.ofMsg (HomeMsg (Home.NotesMsg (NoteList.NotesFound (source, notes))))
+                Cmd.ofMsg (toNoteList source (NoteList.NotesFound (source, notes)))
             ]
 
     let private handleSearchExternal (extMsg: Search.ExternalMsg) (model: Model) =
@@ -1790,35 +1868,6 @@ module App =
                 let notes = held |> List.map (fun event -> toFeedEvent (NdkClient.seenOn event.Id model.Ndk) event)
                 Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ThreadNotesReceived notes)))
 
-    /// Articles wanted for the feed's cache, by their addresses (NIP-23), as `cacheNotes` wants
-    /// notes: the newest version of each that Ndk holds goes there at once, and the relays are
-    /// asked for the others, those their authors write to too. Those the cache has a version of
-    /// are not wanted again.
-    let private cacheArticles (addresses: string list) (model: Model) =
-        let cached = model.Home.Feed.EventCache |> Map.values |> Seq.choose FeedEvent.address |> Set.ofSeq
-        let wanted = addresses |> List.distinct |> List.filter (cached.Contains >> not) |> Set.ofList
-        if wanted.IsEmpty then Cmd.none
-        else
-            let held =
-                NdkClient.events model.Ndk
-                |> List.filter (fun event -> event.Kind = Kind.Article && Event.addressOf event |> Option.exists wanted.Contains)
-                |> List.groupBy Event.addressOf
-                |> List.map (snd >> List.maxBy _.CreatedAt)
-            let heldAddresses = held |> List.choose Event.addressOf |> Set.ofList
-            let missing =
-                wanted
-                |> Set.toList
-                |> List.filter (heldAddresses.Contains >> not)
-                |> List.choose Event.parseAddress
-                |> List.map (fun (_, author, identifier) -> author, identifier)
-            if not missing.IsEmpty then
-                let relays = missing |> List.collect (fun (author, _) -> writeRelaysOf (Some author) model) |> List.distinct
-                fetchBookmarkedArticles model.Ndk (currentAccount model) relays missing
-            if held.IsEmpty then Cmd.none
-            else
-                let articles = held |> List.map (fun event -> toFeedEvent (NdkClient.seenOn event.Id model.Ndk) event)
-                Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ThreadNotesReceived articles)))
-
     /// What the Bookmarks page asks for
     let private handleBookmarksExternal (model: Model) (extMsg: Bookmarks.ExternalMsg) =
         match extMsg with
@@ -1828,7 +1877,7 @@ module App =
         | Bookmarks.NotesWanted items ->
             let notes = items |> List.choose (function BookmarkList.Item.Note id -> EventId.parse id |> Result.toOption | BookmarkList.Item.Article _ -> None)
             let articles = items |> List.choose (function BookmarkList.Item.Article address -> Some address | BookmarkList.Item.Note _ -> None)
-            Cmd.batch [ cacheNotes fetchBookmarkedNotes notes model; cacheArticles articles model ]
+            Cmd.batch [ cacheNotes fetchBookmarkedNotes notes model; cacheArticles fetchBookmarkedArticles (articles |> List.map (fun address -> address, [])) model ]
         | Bookmarks.InspectList -> inspectAccountList model Kind.Bookmarks
 
     let private updateModel (msg: Msg) (model: Model) : Model * Cmd<Msg> =
@@ -1979,6 +2028,19 @@ module App =
 
         | FromBookmarks feedMsg ->
             // What a note card opens is one of Home's pages: a thread, an author's page, a picture...
+            model, openInHome model feedMsg
+
+        | ArticlesMsg subMsg ->
+            let articles, extMsg = NoteList.update subMsg model.Articles
+            let model = { model with Articles = articles }
+            match extMsg with
+            | NoteList.NoOp -> model, Cmd.none
+            | NoteList.Load (source, until) -> model, Cmd.ofMsg (NotesWanted (source, until))
+            // The page's Back is the sidebar pages' (`goBack`)
+            | NoteList.Close -> model, Cmd.none
+
+        | FromArticles feedMsg ->
+            // What an article's card opens is one of Home's pages: its thread, its author's page...
             model, openInHome model feedMsg
 
         | SearchMsg subMsg ->
@@ -2273,7 +2335,12 @@ module App =
                     Navigation = newNav
                     PendingMetadataSubscriptions = pendingSubscriptions
                     FollowListsAsked = followListsAsked },
-                Cmd.batch (followCmds @ storedProfileCmds @ storedNoteCmds @ [eventsCmd])
+                // The Articles page shown asks again, of whom the account follows now: at startup
+                // and after a switch of account, the list arrives after the page asked
+                let articlesCmd =
+                    if model.Navigation.CurrentPage = ArticlesPage then Cmd.ofMsg (NotesWanted (FollowedArticles, None))
+                    else Cmd.none
+                Cmd.batch (followCmds @ storedProfileCmds @ storedNoteCmds @ [eventsCmd; articlesCmd])
             | _ -> model, Cmd.none
 
         | NostrRelayListReceived (author, relays) ->
@@ -2500,6 +2567,21 @@ module App =
             // What a note's card opens is one of Home's pages, from which Back comes back here
             model, openInHome model feedMsg
 
+        | NotesWanted (FollowedArticles, until) ->
+            model.ArticlesLoad |> Option.iter (fun load -> NdkClient.unsubscribe load.Subscription model.Ndk)
+            let follows = Navigation.currentAccount model.Navigation |> Option.map _.Following |> Option.defaultValue []
+            match subscribeFollowedArticles model.Ndk (currentAccount model) follows until NoteList.pageSize with
+            | Some subscription ->
+                { model with ArticlesLoad = Some { Source = FollowedArticles; Subscription = subscription; Until = until } },
+                Cmd.batch [
+                    notesFound FollowedArticles (storedNotesOf FollowedArticles until model)
+                    // Relays that never answer would leave the page waiting
+                    UICmd.ofAsyncPerform (fun () -> Async.Sleep 10000) () (fun () -> NotesLoadEnded subscription)
+                ]
+            // Following no one: no article to ask for
+            | None ->
+                { model with ArticlesLoad = None }, Cmd.ofMsg (ArticlesMsg (NoteList.LoadEnded FollowedArticles))
+
         | NotesWanted (source, until) ->
             model.NotesLoad |> Option.iter (fun load -> NdkClient.unsubscribe load.Subscription model.Ndk)
             // An author's notes and articles are on the relays they write to, and on those a
@@ -2507,7 +2589,7 @@ module App =
             let relays =
                 match source with
                 | ByAuthor author | ArticlesBy author -> hintsFor (AuthorId.toHex author) model @ writeRelaysOf (Some author) model |> List.distinct
-                | WithHashtag _ -> []
+                | WithHashtag _ | FollowedArticles -> []
                 // Asked of that relay alone
                 | OnRelay relay -> [ relay ]
             let subscription =
@@ -2520,21 +2602,25 @@ module App =
             ]
 
         | ListedNoteReceived (subscription, note) ->
-            match model.NotesLoad with
-            | Some load when load.Subscription = subscription -> model, notesFound load.Source [ note ]
-            | _ -> model, Cmd.none
+            match [ model.NotesLoad; model.ArticlesLoad ] |> List.tryPick (Option.filter (fun load -> load.Subscription = subscription)) with
+            | Some load -> model, notesFound load.Source [ note ]
+            | None -> model, Cmd.none
 
         | NotesLoadEnded subscription ->
-            match model.NotesLoad with
-            | Some load when load.Subscription = subscription ->
+            match [ model.NotesLoad; model.ArticlesLoad ] |> List.tryPick (Option.filter (fun load -> load.Subscription = subscription)) with
+            | Some load ->
                 NdkClient.unsubscribe subscription model.Ndk
-                { model with NotesLoad = None },
+                let model =
+                    match load.Source with
+                    | FollowedArticles -> { model with ArticlesLoad = None }
+                    | ByAuthor _ | ArticlesBy _ | WithHashtag _ | OnRelay _ -> { model with NotesLoad = None }
+                model,
                 Cmd.batch [
                     // What Ndk received meanwhile for something else is not passed on again
                     notesFound load.Source (storedNotesOf load.Source load.Until model)
-                    Cmd.ofMsg (HomeMsg (Home.NotesMsg (NoteList.LoadEnded load.Source)))
+                    Cmd.ofMsg (toNoteList load.Source (NoteList.LoadEnded load.Source))
                 ]
-            | _ -> model, Cmd.none
+            | None -> model, Cmd.none
 
         | NotesClosed ->
             model.NotesLoad |> Option.iter (fun load -> NdkClient.unsubscribe load.Subscription model.Ndk)
@@ -2827,9 +2913,10 @@ module App =
             | Some [] -> Some "You have no relays for private messages (kind 10050): no one could answer you, and your other clients would not have what you send. Add them in Settings > Relays."
             | Some _ -> None
 
-    let private contentView (model: Model) dispatch =
+    /// A page of the content area (see contentView)
+    let private pageView (page: AppPage) (model: Model) dispatch =
         let goBack () = dispatch (NavigationMsg Navigation.GoBack)
-        match model.Navigation.CurrentPage with
+        match page with
         // Without an account there is no feed, but a page Search opened is shown
         | HomePage when model.Navigation.CurrentAccount.IsNone && not (Home.showsPage model.Home) ->
             welcomeView model.Navigation dispatch
@@ -2849,6 +2936,9 @@ module App =
             let relaysMissing = RelayTagList.known model.Settings.MessageRelays = Some []
             Messages.view model.Store model.Home.Feed (follows model) (whyCannotMessage model) relaysMissing model.Messages goBack (FromMessages >> dispatch) (MessagesMsg >> dispatch)
 
+        | ArticlesPage ->
+            NoteList.articlesView model.Store model.Home.Feed (currentAccount model) model.Articles goBack (FromArticles >> dispatch) (ArticlesMsg >> dispatch)
+
         | BookmarksPage ->
             let canPublish = Navigation.currentAccount model.Navigation |> Option.exists _.SecretKey.IsSome
             Bookmarks.view model.Store model.Home.Feed (currentAccount model) canPublish model.Bookmarks goBack (FromBookmarks >> dispatch) (BookmarksMsg >> dispatch)
@@ -2862,6 +2952,34 @@ module App =
 
         | SettingsPage ->
             Settings.view model.Settings (Navigation.currentAccount model.Navigation) model.AccountsFile model.Store model.Home.Feed model.Home.FollowedAuthors (fun relay -> NdkClient.statusIn model.RelayStatuses relay |> Option.defaultValue RelayDisconnected) goBack (SettingsMsg >> dispatch)
+
+    /// Every page, each in its place among the content area's children: FuncUI matches them by
+    /// position, and a page in another's place would be built anew
+    let private pages = [ HomePage; ArticlesPage; NotificationsPage; MessagesPage; BookmarksPage; SearchPage; SettingsPage ]
+
+    /// The page shown. A page that one of Home's pages was opened from (a note of Notifications,
+    /// Search or Articles...) waits under it, drawn but hidden, until Back goes back there: it
+    /// keeps its controls, and the scroll of its lists, as the feed does under a thread. The
+    /// others are drawn only while shown. Home's `ReturnTo` and Navigation's `GoBackTo` are one
+    /// run of messages, drawn once: the page is never left out between them. A page chosen in
+    /// the sidebar is drawn anew (its key counts the choices), from its start.
+    let private contentView (model: Model) dispatch =
+        let current = model.Navigation.CurrentPage
+        let waiting = model.Home.Returns |> List.map snd
+        let keyOf page = $"{page}:{Map.tryFind page model.Navigation.Choices |> Option.defaultValue 0}"
+        Grid.create [
+            Grid.children [
+                for page in pages do
+                    let shown = page = current
+                    Border.create [
+                        Border.isVisible shown
+                        Border.child (
+                            if shown || List.contains page waiting then
+                                Some (Border.create [ Border.child (pageView page model dispatch) ] |> View.withKey (keyOf page) :> Avalonia.FuncUI.Types.IView)
+                            else None)
+                    ]
+            ]
+        ]
 
     let view (model: Model) dispatch =
         DockPanel.create [

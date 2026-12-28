@@ -60,6 +60,8 @@ module Account =
 // Navigation
 type AppPage =
     | HomePage
+    /// The articles (NIP-23) of the authors the account follows, and those they repost
+    | ArticlesPage
     | NotificationsPage
     /// Private messages (NIP-17)
     | MessagesPage
@@ -120,6 +122,9 @@ type FeedEvent = {
     /// For a comment in the thread of an event with an address, that address (its "A" tag): the
     /// thread asks for every comment in it
     RootAddress: string option
+    /// For a generic repost (NIP-18, kind 16) of an event with an address, such as an article,
+    /// that address (its "a" tag, its key lowercase): a list of articles shows each once
+    RepostedAddress: string option
 }
 
 module FeedEvent =
@@ -133,6 +138,11 @@ module FeedEvent =
     /// root of a comment under one
     let threadAddress (note: FeedEvent) =
         note.RootAddress |> Option.orElse (address note)
+
+    /// What a list that shows each article once knows a note by: an article's address, or the
+    /// address of the article a repost shares, else its id
+    let listKey (note: FeedEvent) =
+        address note |> Option.orElse note.RepostedAddress |> Option.defaultValue (EventId.toHex note.Id)
 
 /// An application that shows what a NIP-19 code names, by its address: the code goes after its
 /// URI, so ("njump.me", "https://njump.me/") opens https://njump.me/nevent1... in the browser.
@@ -176,6 +186,9 @@ type NoteSource =
     | WithHashtag of string
     /// The notes a relay has, whoever posted them: asked of that relay alone
     | OnRelay of string
+    /// The articles the authors the account follows published or reposted (NIP-23, NIP-18):
+    /// each article once, in its newest version or its newest repost
+    | FollowedArticles
 
 module NoteSource =
     let same (a: NoteSource) (b: NoteSource) =
@@ -184,6 +197,7 @@ module NoteSource =
         | ArticlesBy x, ArticlesBy y -> AuthorId.equals x y
         | WithHashtag x, WithHashtag y -> String.Equals(x, y, StringComparison.OrdinalIgnoreCase)
         | OnRelay x, OnRelay y -> RelayInformation.normalizeUrl x = RelayInformation.normalizeUrl y
+        | FollowedArticles, FollowedArticles -> true
         | _ -> false
 
 /// A reaction (NIP-25) to a note: an emoji, or "+" and "-" for a like and a dislike, or a custom

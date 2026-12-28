@@ -25,6 +25,9 @@ module Navigation =
         CurrentPage: AppPage
         // The pages shown before the current one, the latest first: Back goes to the first
         History: AppPage list
+        // How many times each page was chosen in the menu while another was shown. A page
+        // chosen is drawn anew, from its start, even one kept hidden (see App's contentView).
+        Choices: Map<AppPage, int>
         // In the order they were added
         Accounts: Account list
         // The public key of the account the app shows: one of Accounts, or the one visited
@@ -75,6 +78,7 @@ module Navigation =
     let init () = {
         CurrentPage = HomePage
         History = []
+        Choices = Map.empty
         Accounts = []
         CurrentAccount = None
         Visit = None
@@ -196,6 +200,9 @@ module Navigation =
                 History = model.CurrentPage :: model.History |> List.truncate historyLimit
                 ShowAccountSwitcher = false }, PageChanged page
         | Choose page ->
+            let model =
+                if page = model.CurrentPage then model
+                else { model with Choices = model.Choices.Change(page, fun n -> Some (Option.defaultValue 0 n + 1)) }
             match update (NavigateTo page) model with
             | chosen, PageChanged page -> chosen, PageChosen page
             | chosen, other -> chosen, other
@@ -678,6 +685,7 @@ module Navigation =
                     StackPanel.margin (Thickness(0.0, 10.0, 0.0, 0.0))
                     StackPanel.children [
                         menuItem model.CurrentPage HomePage "🏠" "Home" dispatch
+                        menuItem model.CurrentPage ArticlesPage "📰" "Articles" dispatch
                         notificationsItem model.CurrentPage unread dispatch
                         messagesItem model.CurrentPage unreadMessages dispatch
                         menuItem model.CurrentPage BookmarksPage "🔖" "Bookmarks" dispatch

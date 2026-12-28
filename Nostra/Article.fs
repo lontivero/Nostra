@@ -50,7 +50,8 @@ module Article =
             | Markdown.Part (Content.TextPart text, _) -> text
             | Markdown.Part (Content.HashtagPart hashtag, _) -> "#" + hashtag
             | Markdown.Code code -> code
-            | Markdown.Link (label, _, _) -> label
+            | Markdown.Link (label, _, _)
+            | Markdown.NostrLink (label, _, _) -> label
             | Markdown.Part _ -> "")
         |> String.concat ""
 

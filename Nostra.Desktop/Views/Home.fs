@@ -104,8 +104,8 @@ module Home =
         | SendNote
         // Clears and closes the compose box
         | CancelCompose
-        // Takes a quoted note out of the text
-        | RemoveQuote of EventId
+        // Takes a quoted note (or an article quoted by its address) out of the text
+        | RemoveQuote of Content.ContentPart
         // Turns the reply back into a note, keeping its text
         | CancelReply
         // A note or reply that could not be published goes back into the compose box, which opens
@@ -144,6 +144,11 @@ module Home =
         | ChangeBookmark of BookmarkList.Item * bookmarked: bool
         | RequestProfile of AuthorId
         | RequestEvents of EventId list
+        // Articles notes quote by their address: their author, "d" tag and the relays the naddr names
+        | RequestArticles of (AuthorId * string * string list) list
+        // A note or an article a click on a link waited for arrived: its thread opens over the
+        // page shown
+        | OpenLinked of FeedEvent
         // With the proof of work the compose box gave it, if it changed it
         | PublishNote of string * media: Blossom.BlobDescriptor list * proofOfWork: int option
         | PublishReply of parent: FeedEvent * content: string * media: Blossom.BlobDescriptor list * proofOfWork: int option
@@ -202,6 +207,8 @@ module Home =
         | Feed.NoOp -> NoOp
         | Feed.RequestProfile author -> RequestProfile author
         | Feed.RequestEvents eventIds -> RequestEvents eventIds
+        | Feed.RequestArticles articles -> RequestArticles articles
+        | Feed.OpenLinked note -> OpenLinked note
         | Feed.RequestUrlPreview url -> RequestUrlPreview url
         | Feed.StartReply parent -> PrepareReply parent
         | Feed.StartQuote _ -> NoOp
@@ -361,11 +368,13 @@ module Home =
     let forAnotherAccount (model: Model) =
         { init () with Feed = Feed.forAnotherAccount model.Feed; ComposerPreview = model.ComposerPreview }
 
-    /// The notes a text quotes, each once, in the order it quotes them
+    /// What a text quotes, each once, in the order it quotes them: notes, and events by their
+    /// address (naddr). Read as a note is, as Markdown: a link to a note cites it, and quotes nothing.
     let private quotedIn (text: string) =
-        Content.parseContent text
-        |> List.choose (function Content.EventPart (eventId, _, _) -> Some eventId | _ -> None)
-        |> List.distinctBy EventId.toHex
+        Markdown.parts (Markdown.parse text)
+        |> List.choose (fun part -> Feed.quoteKey part |> Option.map (fun key -> key, part))
+        |> List.distinctBy (fst >> System.Convert.ToHexString)
+        |> List.map snd
 
     /// The links of a text that get a preview card and are typed to their end: something
     /// follows them, a space or a new line. A link being typed is not fetched at each letter.
@@ -374,18 +383,21 @@ module Home =
         |> List.filter (fun url -> System.Text.RegularExpressions.Regex.IsMatch(text, System.Text.RegularExpressions.Regex.Escape url + @"\s"))
 
     let private quotes (eventId: EventId) (text: string) =
-        quotedIn text |> List.exists (fun quoted -> EventId.toHex quoted = EventId.toHex eventId)
+        let key = EventId.toBytes eventId
+        quotedIn text |> List.exists (fun quoted -> Feed.quoteKey quoted = Some key)
 
-    // A reference to a note in a text (NIP-21), with the blank lines or the spaces before it
+    // A reference to a note in a text (NIP-21), with the blank lines or the spaces before it. Not
+    // where a link goes ("[↗](nostr:...)"): the link stays.
     let private noteReference =
-        System.Text.RegularExpressions.Regex(@"(?:(?:\r?\n)+|[ \t]+)?\bnostr:(?:note|nevent)1\w+\b", System.Text.RegularExpressions.RegexOptions.Compiled)
+        System.Text.RegularExpressions.Regex(@"(?:(?:\r?\n)+|[ \t]+)?(?<!\]\()\bnostr:(?:note|nevent|naddr)1\w+\b", System.Text.RegularExpressions.RegexOptions.Compiled)
 
-    /// The text without its references to a note
-    let private withoutQuote (eventId: EventId) (text: string) =
+    /// The text without its references to what it quotes (`quotedIn`'s part)
+    let private withoutQuote (quote: Content.ContentPart) (text: string) =
+        let key = Feed.quoteKey quote
         noteReference.Replace(text, fun reference ->
-            match Shareable.decode (reference.Value.TrimStart().Substring "nostr:".Length) with
-            | Some (Note quoted)
-            | Some (NEvent (quoted, _, _, _)) when EventId.toHex quoted = EventId.toHex eventId -> ""
+            let written = Content.parseContent (reference.Value.Trim())
+            match written with
+            | [ part ] when key.IsSome && Feed.quoteKey part = key -> ""
             | _ -> reference.Value)
 
     let rec update (msg: Msg) (model: Model) : Model * ExternalMsg =
@@ -610,8 +622,8 @@ module Home =
                 else model.Feed, Feed.NoOp
             { model with ComposerPreview = shown; Feed = feed }, fromFeed extMsg
 
-        | RemoveQuote eventId ->
-            { model with ComposeText = withoutQuote eventId model.ComposeText }, NoOp
+        | RemoveQuote quote ->
+            { model with ComposeText = withoutQuote quote model.ComposeText }, NoOp
 
         | SendNote ->
             // Without the blank lines around it, as a quote leaves above itself
@@ -867,9 +879,10 @@ module Home =
             )
         ]
 
-    /// A note the compose box's text quotes: its short card, and a button that takes it out of the text
-    let private quotePreview (store: DomainStore) (model: Model) dispatch (eventId: EventId) : IView =
-        let quoted = model.Feed.EventCache |> Map.tryFind (EventId.toBytes eventId)
+    /// A note the compose box's text quotes (or an event, by its address): its short card, and a
+    /// button that takes it out of the text
+    let private quotePreview (store: DomainStore) (model: Model) dispatch (quote: Content.ContentPart) : IView =
+        let quoted = Feed.quoteKey quote |> Option.bind (fun key -> model.Feed.EventCache |> Map.tryFind key)
         DockPanel.create [
             DockPanel.children [
                 Button.create [
@@ -879,9 +892,12 @@ module Home =
                     Button.padding (Thickness(6.0, 0.0))
                     Button.content "x"
                     ToolTip.tip "Do not quote it"
-                    Button.onClick (fun _ -> dispatch (RemoveQuote eventId))
+                    // The cards shift as one is taken out: the handler follows the quote
+                    Button.onClick (
+                        (fun _ -> dispatch (RemoveQuote quote)),
+                        SubPatchOptions.OnChangeOf (Feed.quoteKey quote |> Option.map System.Convert.ToHexString))
                 ]
-                Feed.shortQuoteCard (Feed.profileOf store model.Feed) quoted eventId 2
+                Feed.shortQuoteCard (Feed.profileOf store model.Feed) quoted quote 2
             ]
         ]
 
@@ -965,7 +981,8 @@ module Home =
                     Root = None
                     Article = None
                     ReplyToAddress = None
-                    RootAddress = None }
+                    RootAddress = None
+                    RepostedAddress = None }
                 let row = Feed.feedRow store model.Feed draft
                 // The authors it mentions by name: the row has only those of the feed's cache,
                 // and a mention can be chosen among the store's
@@ -1192,7 +1209,7 @@ module Home =
                                     StackPanel.spacing 4.0
                                     StackPanel.margin (Thickness(0.0, 6.0, 0.0, 0.0))
                                     StackPanel.isVisible (not quoted.IsEmpty)
-                                    StackPanel.children [ for eventId in quoted -> quotePreview store model dispatch eventId ]
+                                    StackPanel.children [ for quote in quoted -> quotePreview store model dispatch quote ]
                                 ]
                                 // The files pasted that are uploading, or were not uploaded. Always there too.
                                 StackPanel.create [
