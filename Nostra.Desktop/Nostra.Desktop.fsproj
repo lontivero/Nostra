@@ -46,6 +46,7 @@
         <Compile Include="Infrastructure\NotificationsStore.fs" />
         <Compile Include="Infrastructure\MessagesStore.fs" />
         <Compile Include="Infrastructure\DomainStore.fs" />
+        <Compile Include="Infrastructure\RelayTraffic.fs" />
         <Compile Include="Infrastructure\NdkClient.fs" />
         <Compile Include="Infrastructure\NostrService.fs" />
         <Compile Include="Infrastructure\PictureCache.fs" />
@@ -65,7 +66,9 @@
         <Compile Include="Views\ListPage.fs" />
         <Compile Include="Views\Thread.fs" />
         <Compile Include="Views\Author.fs" />
+        <Compile Include="Views\SubscriptionViews.fs" />
         <Compile Include="Views\RelayPage.fs" />
+        <Compile Include="Views\TrafficPanel.fs" />
         <Compile Include="Views\NoteList.fs" />
         <Compile Include="Views\ImageViewer.fs" />
         <Compile Include="Views\VideoPlayer.fs" />

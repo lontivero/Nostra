@@ -52,6 +52,8 @@ module NdkClient =
         /// The account of each subscription the app made, None for the app's own. Kept once the
         /// subscription is closed: relays may still send its events for a while.
         Owners: ConcurrentDictionary<SubscriptionId, AuthorId option>
+        /// What goes between the app and its relays, for the relay traffic panel
+        Traffic: RelayTraffic.Recorder
     }
 
     let private tryUri (url: string) =
@@ -114,14 +116,16 @@ module NdkClient =
         ]
 
     /// A library that keeps its pictures in `cacheDir` and its events in `eventStore`, and
-    /// judges what relays send with `spamFilter`
+    /// judges what relays send with `spamFilter`. What goes between it and its relays is recorded
+    /// (`Traffic`).
     let createWith (connector: RelayPool.ConnectToRelay) (cacheDir: string) (eventStore: EventStore.EventStore) : NdkClient =
         // Library.create takes the all-EOSE and CLOSED handlers up front, before the app can dispatch.
         let allEoseHandler = ref (fun (_: SubscriptionId) -> ())
         let subscriptionClosedHandler = ref (fun (_: string) (_: SubscriptionId) (_: string) -> ())
+        let traffic = RelayTraffic.create ()
         let library =
             Library.create
-                connector
+                (RelayTraffic.recording traffic connector)
                 cacheDir
                 eventStore
                 (fun subscriptionId -> allEoseHandler.Value subscriptionId)
@@ -133,7 +137,8 @@ module NdkClient =
           Images = ImageCache.create cacheDir
           AllEoseHandler = allEoseHandler
           SubscriptionClosedHandler = subscriptionClosedHandler
-          Owners = ConcurrentDictionary () }
+          Owners = ConcurrentDictionary ()
+          Traffic = traffic }
 
     /// The app's library. Ndk stores every event it receives from relays and reloads them at startup.
     let create () : NdkClient =

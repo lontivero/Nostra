@@ -171,6 +171,8 @@ module App =
         ThreadSubscription: SubscriptionId option
         // What is asked of the notes on screen, which their cards count
         Counts: Counts
+        // The relay traffic panel, at the bottom of the window (`TrafficPanel`)
+        Traffic: TrafficPanel.Model
         // The subscription of the note whose info is shown, for the relays that have it
         EventInfoSubscription: SubscriptionId option
         // The subscription of the author whose page is shown, for their profile, follows and relay list
@@ -267,6 +269,8 @@ module App =
         | ThreadClosed
         // The notes on screen changed (`WatchedNotes`): their cards count what was done with them
         | NotesWatched of Set<string>
+        // The relay traffic panel's messages
+        | TrafficMsg of TrafficPanel.Msg
         // Every relay answered the subscription of what was done with them
         | CountsAnswered of SubscriptionId
         // What it brought, and whom it was for: a note, a repost, a reaction or a zap
@@ -399,6 +403,7 @@ module App =
           MessageWraps = Map.empty
           ThreadSubscription = None
           Counts = Counts.empty
+          Traffic = TrafficPanel.init ()
           EventInfoSubscription = None
           AuthorSubscription = None
           Lookup = None
@@ -741,6 +746,7 @@ module App =
     let private handleNavigationExternal (previousPage: AppPage) (extMsg: Navigation.ExternalMsg) (model: Model) =
         match extMsg with
         | Navigation.NoOp -> model, Cmd.none
+        | Navigation.RelayTrafficToggled -> model, Cmd.ofMsg (TrafficMsg TrafficPanel.Toggle)
         | Navigation.LookUpAccount address ->
             model,
             UICmd.ofAsyncPerform lookupNip05 address (fun found -> NavigationMsg (Navigation.AccountAddressResolved (address, found)))
@@ -2488,6 +2494,20 @@ module App =
             model.ThreadSubscription |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
             { model with ThreadSubscription = None }, Cmd.none
 
+        | TrafficMsg subMsg ->
+            let traffic, extMsg = TrafficPanel.update subMsg model.Traffic
+            let model = { model with Traffic = traffic }
+            match extMsg with
+            | TrafficPanel.NoOp -> model, Cmd.none
+            | TrafficPanel.ClearLog ->
+                RelayTraffic.clear model.Ndk.Traffic
+                model, Cmd.none
+            | TrafficPanel.ShowRelay relay -> model, openInHome model (Feed.ViewRelay relay)
+            // The event as the relay sent it or the app sent it: Ndk may not hold it (the spam
+            // filter hid it, or nothing kept it)
+            | TrafficPanel.InspectEvent event ->
+                model, openInHome model (Feed.ViewEventInfo (toFeedEvent (NdkClient.seenOn event.Id model.Ndk) event))
+
         | NotesWatched notes when notes = model.Counts.Asked -> model, Cmd.none
 
         | NotesWatched notes ->
@@ -3096,16 +3116,28 @@ module App =
                     if model.Navigation.CurrentPage = NotificationsPage then 0 else Notifications.unread model.Home.Feed.Mutes model.Notifications
                 // Messages count the unread of the account's chats, the page shown or not
                 let unreadMessages = Messages.unread (follows model) model.Messages
-                Navigation.view model.Navigation model.Stats (model.Settings.Pictures.ProfilePictures <> DoNotDisplay) unread unreadMessages (NavigationMsg >> dispatch)
+                Navigation.view model.Navigation model.Stats (model.Settings.Pictures.ProfilePictures <> DoNotDisplay) unread unreadMessages model.Traffic.Open (NavigationMsg >> dispatch)
 
-                // Main content area, under the bar of a visit. The bar comes after the content,
-                // so the content keeps its place among the children when the bar comes and goes.
+                // Main content area, under the bar of a visit and over the relay traffic panel.
+                // The bar comes last, so the content and the panel keep their places among the
+                // children when it comes and goes; the panel's place is there, empty while closed.
                 Grid.create [
-                    Grid.rowDefinitions "Auto,*"
+                    Grid.rowDefinitions "Auto,*,Auto"
                     Grid.children [
                         Border.create [
                             Grid.row 1
                             Border.child (contentView model dispatch)
+                        ]
+                        Border.create [
+                            Grid.row 2
+                            if model.Traffic.Open then
+                                // Whom a subscription the app made is for
+                                let ownerOf (subscription: SubscriptionId) =
+                                    match model.Ndk.Owners.TryGetValue subscription with
+                                    | true, Some account -> Some $"For {SubscriptionViews.authorName model.Store account}"
+                                    | true, None -> Some "For the app"
+                                    | _ -> None
+                                Border.child (TrafficPanel.view model.Store model.RelayStatuses ownerOf model.Traffic (TrafficMsg >> dispatch))
                         ]
                         match Navigation.visitBar model.Navigation (NavigationMsg >> dispatch) with
                         | Some bar -> Border.create [ Grid.row 0; Border.child bar ]
@@ -3299,8 +3331,26 @@ type MainWindow() as this =
                 watcher
             // The notes on screen, whose counts the app asks for: heard on the UI thread
             let watchedNotes dispatch = WatchedNotes.listen (App.NotesWatched >> dispatch)
+            // The relay traffic, read while its panel is open and not paused: the recorder is
+            // looked at a few times a second, on the UI thread, and read when it changed
+            let relayTraffic dispatch =
+                let read = ref -1L
+                let readAgain () =
+                    if RelayTraffic.version model.Ndk.Traffic <> read.Value then
+                        let version, entries = RelayTraffic.read model.Ndk.Traffic
+                        read.Value <- version
+                        dispatch (App.TrafficMsg (TrafficPanel.Read (version, entries)))
+                let timer = DispatcherTimer(Interval = TimeSpan.FromMilliseconds 300.0)
+                timer.Tick.Add(fun _ -> readAgain ())
+                timer.Start()
+                // Not while Elmish starts the subscription
+                Dispatcher.UIThread.Post(fun () -> if timer.IsEnabled then readAgain ())
+                { new IDisposable with
+                    member _.Dispose () = timer.Stop() }
             [ ["nostr"], sub
-              ["watched-notes"], watchedNotes ]
+              ["watched-notes"], watchedNotes
+              if TrafficPanel.isReading model.Traffic then
+                  ["relay-traffic"], relayTraffic ]
 
         Elmish.Program.mkProgram init App.update App.view
         |> Elmish.Program.withSubscription nostrSubscription

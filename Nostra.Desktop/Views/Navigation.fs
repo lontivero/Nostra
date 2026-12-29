@@ -64,6 +64,8 @@ module Navigation =
         | VisitAccount of AuthorId
         // Goes back to the account shown before the visit
         | EndVisit
+        // The relays' summary was clicked: the relay traffic panel opens or closes
+        | ToggleRelayTraffic
 
     type ExternalMsg =
         | NoOp
@@ -74,6 +76,8 @@ module Navigation =
         | AccountSwitched of previous: AuthorId option * current: AuthorId option
         // The key a NIP-05 address names is wanted, to add its account: App answers `AccountAddressResolved`
         | LookUpAccount of address: string
+        // The relay traffic panel opens or closes (`TrafficPanel`)
+        | RelayTrafficToggled
 
     let init () = {
         CurrentPage = HomePage
@@ -219,6 +223,7 @@ module Navigation =
             showAccount key { model with ShowAccountSwitcher = false }
         | CloseAccountSwitcher ->
             { model with ShowAccountSwitcher = false }, NoOp
+        | ToggleRelayTraffic -> model, RelayTrafficToggled
         // Typing again forgets the address looked up. A box drawn again hears the text it is
         // given, which changes nothing.
         | UpdateNewAccountInput text when text = model.NewAccountInput -> model, NoOp
@@ -555,7 +560,8 @@ module Navigation =
 
     /// `showsPictures`: whether profile pictures are shown (Settings > Content). `unread`: how
     /// many notifications are new, and `unreadMessages` how many private messages are unread.
-    let view (model: Model) (stats: ConnectionStats) (showsPictures: bool) (unread: int) (unreadMessages: int) dispatch =
+    /// `trafficShown`: whether the relay traffic panel is open, which the relays' summary toggles.
+    let view (model: Model) (stats: ConnectionStats) (showsPictures: bool) (unread: int) (unreadMessages: int) (trafficShown: bool) dispatch =
         DockPanel.create [
             DockPanel.dock Dock.Left
             DockPanel.width Dimensions.sidebarWidth
@@ -572,12 +578,20 @@ module Navigation =
                 if model.ShowAccountSwitcher then
                     accountSwitcher model showsPictures dispatch
 
-                // Stats panel above account
-                Border.create [
-                    Border.dock Dock.Bottom
-                    Border.padding Spacing.small
-                    Border.background Colors.statusPanelBackground
-                    Border.child (
+                // Stats panel above account: a click opens or closes the relay traffic panel, and
+                // it is lit while the panel is open
+                Button.create [
+                    Button.dock Dock.Bottom
+                    Button.horizontalAlignment HorizontalAlignment.Stretch
+                    Button.horizontalContentAlignment HorizontalAlignment.Left
+                    Button.padding Spacing.small
+                    Button.cornerRadius (CornerRadius 0.0)
+                    Button.background (if trafficShown then Colors.selectedBackground else Colors.statusPanelBackground)
+                    ToolTip.tip (
+                        if trafficShown then "Hide the relay traffic"
+                        else "Show the relay traffic: what the app sends to its relays and what they answer, as it goes")
+                    Button.onClick (fun _ -> dispatch ToggleRelayTraffic)
+                    Button.content (
                         StackPanel.create [
                             StackPanel.orientation Orientation.Vertical
                             StackPanel.spacing 3.0
