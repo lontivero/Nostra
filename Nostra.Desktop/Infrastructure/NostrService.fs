@@ -200,11 +200,12 @@ module NostrService =
             else None
     }
 
-    /// The event a generic repost (NIP-18, kind 16) of a list holds in its content, when its
-    /// signature holds (`repostedEventOf`), as a feed item: its card draws it without asking
-    /// relays for it. Seen on no relay yet.
-    let heldByGenericRepost (repost: FeedEvent) : FeedEvent option =
-        if repost.Kind <> Kind.GenericRepost then None
+    /// The event a repost (NIP-18: of a text note, kind 6, or a generic repost, kind 16) holds in
+    /// its content, when it is the one the repost names and its signature holds
+    /// (`repostedEventOf`), as a feed item: its card draws it without asking relays for it. Seen
+    /// on no relay yet.
+    let heldByRepost (repost: FeedEvent) : FeedEvent option =
+        if not (isRepost repost.Kind) then None
         else
             Decode.fromString Event.Decode.event repost.RawJson
             |> Result.toOption

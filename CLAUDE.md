@@ -480,7 +480,11 @@ wiring in `MainWindow`. Folders, in compile order:
     two lines: the reposter's name, "reposted" in green and the repost's age, then the author's
     name and the note's age. Then come the note's content and buttons. Its menu, a click and
     `FeedRow.YourReaction` are the note's. Until the note arrives, the reposter's line says it is
-    on its way. The card is keyed by the note it shows (`View.withKey`): it kept the handlers of
+    on its way. The note a repost holds in its content (NIP-18: a kind 6 does as a rule), when
+    it is the one the repost names and its signature holds (`NostrService.heldByRepost`), is
+    cached by the feed as the repost arrives (`Feed.withHeldNote`, from `EventReceived` and
+    `ThreadNotesReceived`, so in every list), and not asked of relays: a post a bridge (Mostr)
+    brought from the fediverse is on the bridge's relays only. The card is keyed by the note it shows (`View.withKey`): it kept the handlers of
     its first render, and a click opened the repost's thread.
   - Settings' tabs (`Settings.SettingsTab`, declared in their order): Account, which Settings opens
     on, Relays, Follows, Muted (see Mute list and bookmarks), Media, Content and Appearance (empty yet).
@@ -876,8 +880,8 @@ with the sidebar pages' header. What its cards open goes to Home through `FromAr
   (kind 6 is for text notes): 29 of 29 on nos.lol and relay.primal.net had "e", "p" and "k", 28
   an "a", and 23 held the article in their content.
 - A generic repost is drawn as a repost (`NostrService.isRepost`): "X reposted", then the article's
-  head. The article it holds, when its signature holds, goes to the feed's cache before the repost
-  (`heldByGenericRepost`, in App's `notesFound`); otherwise it is asked for by id, as a quote.
+  head. The article it holds, when its signature holds, goes to the feed's cache with the repost
+  (`Feed.withHeldNote`, as for any repost); otherwise it is asked for by id, as a quote.
 - Each article once (`FeedEvent.listKey`: its address, or the address its repost names): the
   newest of its versions and its reposts, so an article reposted after it was published shows as
   the repost. A repost without an "a" tag is told apart by its id.

@@ -1402,10 +1402,8 @@ module App =
     let private notesFound (source: NoteSource) (notes: FeedEvent list) =
         if notes.IsEmpty then Cmd.none
         else
-            // The articles generic reposts hold (NIP-18), cached first: their cards then need no relay
-            let held = notes |> List.choose heldByGenericRepost
+            // The feed caches what their reposts hold (`Feed.withHeldNote`)
             Cmd.batch [
-                if not held.IsEmpty then Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ThreadNotesReceived held)))
                 Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ThreadNotesReceived notes)))
                 Cmd.ofMsg (toNoteList source (NoteList.NotesFound (source, notes)))
             ]
