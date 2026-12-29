@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
         <RootNamespace>Nostra.Core</RootNamespace>
@@ -17,6 +17,8 @@
         <Compile Include="EncryptedPayload.fs" />
         <Compile Include="GiftWrap.fs" />
         <Compile Include="Bech32.fs" />
+        <Compile Include="Bolt11.fs" />
+        <Compile Include="Bolt12.fs" />
         <Compile Include="Content.fs" />
         <Compile Include="Markdown.fs" />
         <Compile Include="Article.fs" />

@@ -8,7 +8,7 @@ records instead of classes, pipelines, Option/Result, companion modules next to 
 
 | Project | What it is | Depends on |
 |---|---|---|
-| `Nostra` | Protocol: keys, events, tags, filters (NIP-50 search: `Filter.search`), NIP-19 (`Shareable`, naddr included), NIP-13 proof of work (`Event.proofOfWork`, mined with `Event.withProofOfWork`), NIP-11 relay information (`RelayInformation`), NIP-02 follow lists (`FollowList`: who a list follows, and following or unfollowing an author while keeping its other tags), NIP-65 relay lists (`RelayList`: its relays and their use, changing one while keeping the other tags, and `parseUrl` for what a user types), lists of "relay" tags (`RelayTags`, NIP-51: the relays someone receives private messages on, kind 10050, or searches on, kind 10007 `Kind.SearchRelays`), profiles (`Profile`; `Profile.Fields` reads and changes the text fields of a kind 0's content, keeping its other fields as written, and the deprecated `displayName` and `username` with theirs), NIP-51 lists with private items (`Lists.fs`: `PrivateItems` encrypts a list's private tags for its author with NIP-44 and reads them, NIP-04 too; `MuteList`, kind 10000 `Kind.MuteList`, its authors, hashtags, words and threads; `BookmarkList`, kind 10003 `Kind.Bookmarks`, its notes and articles: `BookmarkList.Item`, a note by its id ("e"), an article by its address ("a"), every version), NIP-25 reactions (`Event.createReaction`, with an "a" tag for an event with an address), NIP-18 generic reposts (`Kind.GenericRepost`, kind 16: of an event other than a text note, such as an article) and NIP-09 deletion requests (`Event.createDeletionRequest`), NIP-22 comments (`Event.createComment`: "A"/"E", "K", "P" name the root, "a" and "e", "k", "p" the parent; a comment on a comment keeps its root), events' addresses (`Event.addressOf`, `Event.address`: "kind:pubkey:d", NIP-01, read with `Event.parseAddress`), NIP-30 custom emoji (`CustomEmoji`: `ofTags` the pictures of an event's "emoji" tags by shortcode, `split` a text where it writes one, `ofReaction`, `tag`), NIP-42 logins (`Event.createAuthentication`, kind 22242, sent with `RelayClient.authenticate` as `CMAuth`; a relay's challenge is `RMAuth`), private messages (see below), note content (`Content`, `Markdown`; `Markdown.withoutHtml`; `Markdown.referenceTags` the tags a note needs for what its Markdown shows), NIP-23 articles (`Article`, kind 30023 `Kind.Article`: `ofTags` its "d" (`Identifier`), title, summary, picture and first publication, `text` its Markdown without HTML, `body` its blocks without the title heading and picture its head shows), relay client (it sends a User-Agent, `Client.userAgent`: nostr.wine refused a websocket without one, with 403), Blossom media servers (`Blossom`, see below) | none |
+| `Nostra` | Protocol: keys, events, tags, filters (NIP-50 search: `Filter.search`), NIP-19 (`Shareable`, naddr included), NIP-13 proof of work (`Event.proofOfWork`, mined with `Event.withProofOfWork`), NIP-11 relay information (`RelayInformation`), NIP-02 follow lists (`FollowList`: who a list follows, and following or unfollowing an author while keeping its other tags), NIP-65 relay lists (`RelayList`: its relays and their use, changing one while keeping the other tags, and `parseUrl` for what a user types), lists of "relay" tags (`RelayTags`, NIP-51: the relays someone receives private messages on, kind 10050, or searches on, kind 10007 `Kind.SearchRelays`), profiles (`Profile`; `Profile.Fields` reads and changes the text fields of a kind 0's content, keeping its other fields as written, and the deprecated `displayName` and `username` with theirs), NIP-51 lists with private items (`Lists.fs`: `PrivateItems` encrypts a list's private tags for its author with NIP-44 and reads them, NIP-04 too; `MuteList`, kind 10000 `Kind.MuteList`, its authors, hashtags, words and threads; `BookmarkList`, kind 10003 `Kind.Bookmarks`, its notes and articles: `BookmarkList.Item`, a note by its id ("e"), an article by its address ("a"), every version), NIP-25 reactions (`Event.createReaction`, with an "a" tag for an event with an address), NIP-18 generic reposts (`Kind.GenericRepost`, kind 16: of an event other than a text note, such as an article) and NIP-09 deletion requests (`Event.createDeletionRequest`), NIP-22 comments (`Event.createComment`: "A"/"E", "K", "P" name the root, "a" and "e", "k", "p" the parent; a comment on a comment keeps its root), events' addresses (`Event.addressOf`, `Event.address`: "kind:pubkey:d", NIP-01, read with `Event.parseAddress`), NIP-30 custom emoji (`CustomEmoji`: `ofTags` the pictures of an event's "emoji" tags by shortcode, `split` a text where it writes one, `ofReaction`, `tag`), NIP-42 logins (`Event.createAuthentication`, kind 22242, sent with `RelayClient.authenticate` as `CMAuth`; a relay's challenge is `RMAuth`), private messages (see below), note content (`Content`, `Markdown`; `Markdown.withoutHtml`; `Markdown.referenceTags` the tags a note needs for what its Markdown shows), NIP-23 articles (`Article`, kind 30023 `Kind.Article`: `ofTags` its "d" (`Identifier`), title, summary, picture and first publication, `text` its Markdown without HTML, `body` its blocks without the title heading and picture its head shows), relay client (it sends a User-Agent, `Client.userAgent`: nostr.wine refused a websocket without one, with 403), Blossom media servers (`Blossom`, see below), Lightning invoices and offers (`Bolt11`, `Bolt12`, see below) | none |
 | `Nostra.Ndk` | Relay pool, accounts, subscriptions, dedup, event store. One file: `Library.fs` | Nostra |
 | `Nostra.Desktop` | Avalonia + FuncUI Elmish client | Nostra, Nostra.Ndk |
 | `Nostra.Relay` | sqlite relay | Nostra |
@@ -106,6 +106,40 @@ Blossom servers keep files ("blobs") by their SHA-256 (specs: github.com/hzrd149
 - `imetaTag`: the NIP-92 tag a note gives a file it links to ("url", "m", "x", "size", then the
   server's BUD-08 "nip94" fields such as "dim" and "blurhash").
 - Tests: `BlossomTests.fs`, against fake servers on localhost (`HttpListener`).
+
+## Lightning invoices and offers (`Nostra/Bolt11.fs`, `Nostra/Bolt12.fs`)
+
+BOLT11 (github.com/lightning/bolts, 11-payment-encoding.md): a bech32 string, its prefix "ln", the
+network ("bc", "tb", "tbs", "bcrt") and the amount with its multiplier ("lnbc21210n": 21,210
+nano-bitcoin, 2,121 sats), then its date, tagged fields and the payee's signature.
+- `Bolt11.parse` reads one, with "lightning:" before it or not, in either case (not mixed), into an
+  `Invoice`: amount in millisats (None: the payer chooses), date, `ExpiresAt` ("x", an hour by
+  default), description ("d"; None when empty or only its hash, "h"), payment hash and payee.
+  It refuses what a wallet must: a wrong checksum, amount ("p" not whole millisats) or signature
+  (checked against "n", low-S, or recovered), not exactly one "p" and one "s", not one "d" or
+  "h", fixed-length fields of another length, a description that is not UTF-8. Feature bits
+  ("9") are left to the wallet: a list of known features would refuse newer wallets' invoices.
+- The prefix's "1" is not the separator: bech32's is the last "1" (`Bech32.decode` takes the first,
+  right for NIP-19 only).
+- `Bolt11.uri` is what a QR code holds: "LIGHTNING:" and the invoice in uppercase (the alphanumeric
+  mode, fewer modules).
+- Tests: `Bolt11Tests.fs`, with the spec's vectors (`TestData/bolt11-invoice-test.json`).
+
+BOLT12 offers (`Nostra/Bolt12.fs`, 12-offer-encoding.md): a code to pay any number of times; the
+wallet asks the issuer for an invoice of its own each time. "lno1" and a TLV stream in bech32's
+letters, without a checksum, which "+" and the spaces after it may split. Invoices and invoice
+requests ("lni", "lnr") travel between wallets, not in notes: they are not read.
+- `Bolt12.parse` reads an `Offer`: `Amount` (`Millisats`, or `InCurrency` in the currency's smallest
+  unit, which the issuer converts), description, issuer, `ExpiresAt` (None: it does not expire),
+  `QuantityMax`, network (from its chains; None for one the app does not know). It refuses what a
+  wallet must not answer: fields out of order or outside 1-79 and 1000000000-1999999999, unknown
+  even fields, fields cut short, text that is not UTF-8, keys that are no points (the issuer's,
+  the blinded paths'), an amount of zero or without a description, a currency without an amount,
+  no issuer key and no path, empty chains, bech32 padding over 4 bits. Feature bits are left to
+  the wallet, as for BOLT11.
+- `Bolt12.qrText`: the offer in uppercase, as the spec advises for QR codes, without "lightning:".
+- Tests: `Bolt12Tests.fs`, with the spec's vectors (`TestData/bolt12-offers-test.json`,
+  `bolt12-format-string-test.json`).
 
 ## Private messages (`EncryptedPayload.fs`, `GiftWrap.fs`, `PrivateMessage.fs`)
 
@@ -444,7 +478,9 @@ wiring in `MainWindow`. Folders, in compile order:
     "Articles" (see Profile).
   - A note's content is read by `Markdown.parse` (headings, quotes, code, rules, nested list items,
     bold, italic, code, links and HTML entities), and the text in it by `Content.parseContent`
-    (mentions, hashtags, links, images, videos, quoted notes). Plain text reads the same. `Feed`
+    (mentions, hashtags, links, images, videos, quoted notes, Lightning invoices and offers:
+    `InvoicePart`, `OfferPart`, those `Bolt11.parse` and `Bolt12.parse` read; another stays text).
+    Plain text reads the same. `Feed`
     caches both per note (`contentBlocks`, `contentParts`). A NIP-19 code (npub, nprofile, note,
     nevent, naddr) is read with "nostr:" before it (NIP-27) or bare, as many write it; in a link it stays
     part of the link. A bare one gives a published note its tags too (`Markdown.referenceTags`).
@@ -495,6 +531,20 @@ wiring in `MainWindow`. Folders, in compile order:
     An article is edited by publishing a new version with the same "d" tag: comments and
     reactions name its address ("a") besides the version's id, and count for every version (see
     Threads). Event Info draws them as a note.
+  - A Lightning invoice (`Content.InvoicePart`) is a card (`LightningInvoice.card`, a `Component`
+    keyed by the invoice): "Lightning Invoice" (and its network when not Bitcoin's), the amount in
+    sats ("Any amount" when the payer chooses), its description, and until when it can be paid.
+    "Pay" shows its QR code (`Bolt11.uri`) and a copy button, and turns to "Hide". The app pays
+    nothing itself. Expired, it says so in the error color and Pay is disabled with the reason; a
+    timer (`DispatcherTimer.RunOnce`, set as the card is made) turns it so as it expires on
+    screen, hiding the QR code. A press on the card is its own: it opens no thread. Plain text
+    says "[lightning invoice: 2,121 sats]". Zap receipts' amounts are still read from the prefix
+    alone (`NostrService.bolt11Sats`).
+    A Lightning offer (`Content.OfferPart`) has the same card (`LightningInvoice.offerCard`, both
+    made by its private `view`): "Lightning Offer", its amount ("each" when one payment buys
+    several; in another currency, "100.00 USD" with a line saying the wallet converts it), its
+    description, "From" its issuer, and its expiry only when it has one. Its QR code holds
+    `Bolt12.qrText`, and the hint says the wallet must pay BOLT12 offers: not every one does.
   - Custom emoji (NIP-30): a ":shortcode:" the note's "emoji" tags name is drawn as its picture,
     20 high, in the line (`Feed.inlineEmoji`, cut out of the text runs by `CustomEmoji.split` as
     they are drawn, not parsed: the parse is cached by content alone). Notes, comments, quotes and

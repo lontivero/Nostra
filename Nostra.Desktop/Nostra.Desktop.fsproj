@@ -56,6 +56,7 @@
         <!-- Views layer - UI components -->
         <Compile Include="Views\Styles.fs" />
         <Compile Include="Views\Common.fs" />
+        <Compile Include="Views\LightningInvoice.fs" />
         <Compile Include="Views\VirtualList.fs" />
         <Compile Include="Views\Feed.fs" />
         <Compile Include="Views\EventLists.fs" />

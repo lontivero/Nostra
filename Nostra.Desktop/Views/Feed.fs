@@ -719,6 +719,8 @@ module Feed =
         | Content.ImagePart url when click.Pictures.NotePictures = DoNotDisplay -> plainLink url
         | Content.ImagePart url -> singleImage click url
         | Content.VideoPart url -> videoCard click url
+        | Content.InvoicePart invoice -> LightningInvoice.card invoice
+        | Content.OfferPart offer -> LightningInvoice.offerCard offer
         | Content.UrlPart url ->
             // Previews are requested when the note arrives (see update), never while drawing
             match urlPreviewCache |> Map.tryFind url with
@@ -2653,7 +2655,7 @@ module Feed =
 
     /// Content written as a note's, as one line of plain text, for a list that shows how it
     /// starts: without its Markdown, with a mention as the author's name, and a quoted note, a
-    /// picture or a video in words
+    /// picture, a video or a Lightning invoice or offer in words
     let plainText (store: DomainStore) (model: Model) (content: string) =
         let ofInline (item: Markdown.Inline) =
             match item with
@@ -2668,6 +2670,8 @@ module Feed =
             | Markdown.Part (Content.UrlPart url, _) -> url
             | Markdown.Part (Content.ImagePart _, _) -> "[picture]"
             | Markdown.Part (Content.VideoPart _, _) -> "[video]"
+            | Markdown.Part (Content.InvoicePart invoice, _) -> $"[{LightningInvoice.summary invoice}]"
+            | Markdown.Part (Content.OfferPart offer, _) -> $"[{LightningInvoice.offerSummary offer}]"
             | Markdown.Part (Content.EventPart _, _) -> "[quoted note]"
             | Markdown.Part (Content.AddressPart (kind, _, _, _), _) -> $"[quoted {(kindName kind).ToLowerInvariant()}]"
             | Markdown.Code code -> code

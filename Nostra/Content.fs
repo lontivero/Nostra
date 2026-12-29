@@ -7,7 +7,16 @@ module Content =
   // a sentence leaves out the sentence's period while a link ending in "/" keeps it.
   // A NIP-19 code is read with "nostr:" before it (NIP-27) or without: many write it bare. In a
   // link it stays part of the link, which matches first.
-  let private contentRegex = Regex(@"\b(?:nostr:)?(?<nip27>(?:note|npub|naddr|nevent|nprofile)1\w+)\b|#(?<hashtag>\w+)\b|\b(?<reference>https?:\/\/\S*[^\s.,;:!?'"")\]}>])", RegexOptions.Compiled)
+  // A Lightning invoice (BOLT11) is read with "lightning:" before it or without, in either case:
+  // its prefix ("lnbc" and the amount), "1", then its data, in bech32's letters.
+  // A Lightning offer (BOLT12) too: "lno1" and its data, which "+" and spaces may split.
+  let private contentRegex =
+      Regex(
+          @"\b(?:nostr:)?(?<nip27>(?:note|npub|naddr|nevent|nprofile)1\w+)\b"
+          + @"|\b(?i:lightning:)?(?<invoice>(?i:ln(?:bcrt|bc|tbs|tb)[0-9]*[munp]?1[02-9ac-hj-np-z]{100,}))\b"
+          + @"|\b(?i:lightning:)?(?<offer>(?i:lno1[02-9ac-hj-np-z]+(?:\+\s*[02-9ac-hj-np-z]+)*))\b"
+          + @"|#(?<hashtag>\w+)\b|\b(?<reference>https?:\/\/\S*[^\s.,;:!?'"")\]}>])",
+          RegexOptions.Compiled)
   let private imageExtensions = [| ".jpg"; ".jpeg"; ".png"; ".gif"; ".webp" |]
   let private videoExtensions = [| ".mp4"; ".webm"; ".mov"; ".m4v"; ".mkv"; ".ogv" |]
 
@@ -34,6 +43,10 @@ module Content =
       /// An event by its address (an naddr): the newest of its versions, as its kind, author and
       /// "d" tag name it (NIP-01's "kind:pubkey:d", `Event.address`)
       | AddressPart of kind: Kind * author: AuthorId * identifier: string * relays: string list
+      /// A Lightning invoice (BOLT11) that reads right (`Bolt11.parse`)
+      | InvoicePart of Bolt11.Invoice
+      /// A Lightning offer (BOLT12) that reads right (`Bolt12.parse`)
+      | OfferPart of Bolt12.Offer
 
   let parseContent (content: string) : ContentPart list =
       if isNull content || content.Length = 0 then
@@ -53,6 +66,8 @@ module Content =
                       parts.Add(TextPart text)
 
               let nip27Group = m.Groups["nip27"]
+              let invoiceGroup = m.Groups["invoice"]
+              let offerGroup = m.Groups["offer"]
               let hashtagGroup = m.Groups["hashtag"]
               let referenceGroup = m.Groups["reference"]
 
@@ -64,6 +79,14 @@ module Content =
                   | Some (NEvent(eventId, relays, author, _)) -> parts.Add(EventPart(eventId, relays, author))
                   | Some (NAddr(kind, author, identifier, relays)) -> parts.Add(AddressPart(kind, author, identifier, relays))
                   | _ -> parts.Add(TextPart m.Value)
+              elif invoiceGroup.Success then
+                  match Bolt11.parse invoiceGroup.Value with
+                  | Some invoice -> parts.Add(InvoicePart invoice)
+                  | None -> parts.Add(TextPart m.Value)
+              elif offerGroup.Success then
+                  match Bolt12.parse offerGroup.Value with
+                  | Some offer -> parts.Add(OfferPart offer)
+                  | None -> parts.Add(TextPart m.Value)
               elif hashtagGroup.Success then
                   parts.Add(HashtagPart hashtagGroup.Value)
               elif referenceGroup.Success then
@@ -133,7 +156,7 @@ module Content =
               [ Tag ("q", Event.address kind author identifier :: (relays |> List.truncate 1))
                 Tag.authorTag author ]
           | HashtagPart hashtag -> [ Tag ("t", [ hashtag.ToLowerInvariant() ]) ]
-          | TextPart _ | ImagePart _ | VideoPart _ | UrlPart _ -> [])
+          | TextPart _ | ImagePart _ | VideoPart _ | UrlPart _ | InvoicePart _ | OfferPart _ -> [])
       |> List.distinct
 
   /// The tags of what a text references, read as plain text (see tagsOf). A note is read as
