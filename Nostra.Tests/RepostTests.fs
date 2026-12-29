@@ -71,6 +71,15 @@ type ``Reposts (NIP-18)``() =
         Repost.heldEvent repost |> Option.map (fun held -> EventId.toHex held.Id) |> should equal (Some (EventId.toHex article.Id))
 
     [<Fact>]
+    let ``A repost of kind 6 that names an article by its address alone shares that address`` () =
+        let article = Event.create Kind.Article [ Tag ("d", [ "my-article" ]) ] "# Title" |> Event.sign author
+        let repost =
+            Event.create Kind.Repost [ Tag ("a", [ $"30023:{hexOf author}:my-article" ]); Tag ("p", [ hexOf author ]) ] ""
+            |> Event.sign reposter
+        Repost.sharedEvent repost |> should equal (None: EventId option)
+        Repost.sharedAddress repost |> should equal (Event.addressOf article)
+
+    [<Fact>]
     let ``A note is no repost`` () =
         let text = note "just a note"
         Repost.isKind text.Kind |> should equal false

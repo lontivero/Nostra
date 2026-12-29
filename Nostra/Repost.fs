@@ -57,10 +57,11 @@ module Repost =
                     | _ -> None
                 | _ -> None)
 
-    /// The address of the event a generic repost shares (an article's): its "a" tag, written as
-    /// `Event.address` writes it, so that it matches the event's own (`Event.addressOf`)
+    /// The address of the event a repost shares, when it has one (an article's): its "a" tag,
+    /// written as `Event.address` writes it, so that it matches the event's own
+    /// (`Event.addressOf`). A generic repost names an article so; some kind 6 do too, alone.
     let sharedAddress (repost: Event) : string option =
-        if repost.Kind <> Kind.GenericRepost then None
+        if not (isKind repost.Kind) then None
         else
             repost.Tags
             |> List.tryPick (function Tag ("a", address :: _) -> Event.parseAddress address | _ -> None)

@@ -21,11 +21,20 @@ module Zap =
         Comment: string
         /// The event zapped, its last "e" tag. None for a zap of a profile.
         Event: EventId option
+        /// The address of the event zapped, when it has one (an article's): the receipt's "a" tag,
+        /// else its request's, written as `Event.address` writes it. Some name the event by it alone.
+        Address: string option
     }
 
     // The first value of a receipt's first tag with this name
     let private tagValue (name: string) (event: Event) =
         event.Tags |> List.tryPick (function Tag (key, value :: _) when key = name -> Some value | _ -> None)
+
+    // An event's "a" tag, written as `Event.address` writes it
+    let private addressOf (event: Event) =
+        event.Tags
+        |> List.tryPick (function Tag ("a", address :: _) -> Event.parseAddress address | _ -> None)
+        |> Option.map (fun (kind, author, identifier) -> Event.address kind author identifier)
 
     /// What a zap receipt says: the zap request it carries in its "description" tag, the invoice
     /// paid in its "bolt11" tag, and the event it names
@@ -43,4 +52,5 @@ module Zap =
         { Sender = request |> Option.map _.PubKey
           AmountMillisats = tagValue "bolt11" receipt |> Option.bind Bolt11.amountMillisats |> Option.orElse asked
           Comment = request |> Option.map _.Content |> Option.defaultValue ""
-          Event = Tag.findEvents receipt.Tags |> List.tryLast }
+          Event = Tag.findEvents receipt.Tags |> List.tryLast
+          Address = addressOf receipt |> Option.orElse (request |> Option.bind addressOf) }

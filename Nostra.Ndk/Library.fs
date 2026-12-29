@@ -810,6 +810,41 @@ module State =
         let writeRelays (user: UserMetadata) =
             user.Relays |> List.choose (function uri, (ReadWrite | WriteOnly) -> Some uri | _ -> None)
 
+    /// The part of a subscription the outbox model (NIP-65) sends to a relay besides its owner's
+    /// and the ones it names (`Outbox.readRoutes`)
+    type Route = {
+        Uri: Uri
+        /// What it asks there: each filter's index and the values of it (authors, event ids,
+        /// addresses, users) whose events are there. Routes compare by it: filters do not, as
+        /// public keys compare by reference.
+        Values: Set<int * string>
+        /// The filters it asks there: those of the subscription's filters with values there, each
+        /// asking for those values only
+        Filters: SubscriptionFilter list
+    }
+
+    /// Where a subscription goes besides its owner's relays, and what is kept of what it brings
+    type SubscriptionOptions = {
+        /// Relays it goes to besides its owner's (see RelayReason.Named), connected for it while
+        /// it is open if nothing else needs them: the relay hints of a NIP-19 entity, for example
+        Relays: Uri list
+        /// Whether it also goes where the outbox model (NIP-65) says the events it asks for are,
+        /// each relay with its part of the filters (`Outbox.readRoutes`): an author's events on
+        /// their write relays, what names an event on its author's read relays and the relays it
+        /// was seen on, what tags a user on theirs. Routed again as relay lists and the events it
+        /// names arrive; Ndk asks the application's relays for the relay lists it lacks.
+        Outbox: bool
+        /// Whether the events it brings first are written to the event store. Those of the
+        /// accounts, those that tag one and those of the authors they follow are written
+        /// whatever it says. Not: what strangers did with the notes on screen, which Ndk holds
+        /// while it runs and would fill the store.
+        Stored: bool
+    }
+
+    module SubscriptionOptions =
+        /// Its owner's relays, no others, and what it brings stored
+        let defaults = { Relays = []; Outbox = false; Stored = true }
+
     /// A subscription, who it is for, and the relays it names
     type Subscription = {
         Owner: SubscriptionOwner
@@ -817,7 +852,27 @@ module State =
         /// Relays it goes to besides its owner's (see RelayReason.Named): connected for it while
         /// it is open
         Relays: Uri list
+        /// None: it goes to its owner's relays and the ones it names. Some: also where the outbox
+        /// model (NIP-65) says the events it asks for are (`Outbox.readRoutes`), given the relays
+        /// each event it names by id was seen on, by the id's hex
+        Outbox: Map<string, Uri list> option
+        /// The relays the outbox model adds, by relay key, each with the part of the filters
+        /// whose events are there: connected for it while it is open, as the ones it names. Made
+        /// again as relay lists, and the events it names, arrive.
+        Routes: Map<string, Route>
+        /// Whether the events it brings first are written to the store (`SubscriptionOptions.Stored`)
+        Stored: bool
     }
+
+    module Subscription =
+        /// A subscription that goes where its owner's go, and to these relays
+        let create (owner: SubscriptionOwner) (relays: Uri list) (filters: SubscriptionFilter list) =
+            { Owner = owner; Filters = filters; Relays = relays; Outbox = None; Routes = Map.empty; Stored = true }
+
+        /// Whether it names this relay (`Relays`), and gets it whole there
+        let names (uri: Uri) (subscription: Subscription) =
+            let key = relayKey uri
+            subscription.Relays |> List.exists (fun named -> relayKey named = key)
 
     /// Signs events for an account, as `Event.sign` does with its secret key: what Ndk logs in with
     /// on the relays that ask for a login (NIP-42)
@@ -879,9 +934,27 @@ module State =
         | Application | NamedRelaysOnly -> false
 
     /// Whether a relay open for these reasons gets this subscription: as one of its owner's
-    /// relays, or as a relay it names
+    /// relays, or as a relay it names or the outbox model adds
     let receivesSubscription (subId: SubscriptionId) (subscription: Subscription) (reasons: Set<RelayReason>) =
         receives subscription.Owner reasons || reasons.Contains (Named subId)
+
+    /// The filters a relay open for these reasons gets of a subscription: all of them as one of
+    /// its owner's relays or a relay it names, the part the outbox model routes there, or none.
+    /// None too for a relay open for the subscription that it no longer names nor routes to, until
+    /// `reconcile` takes that reason away. The same list as long as the subscription and its
+    /// routes stay: what a relay got can be told from what it gets by reference.
+    let filtersOn (subId: SubscriptionId) (uri: Uri) (reasons: Set<RelayReason>) (subscription: Subscription) =
+        if receives subscription.Owner reasons then
+            subscription.Filters
+        elif reasons.Contains (Named subId) then
+            if Subscription.names uri subscription then
+                subscription.Filters
+            else
+                match subscription.Routes |> Map.tryFind (relayKey uri) with
+                | Some route -> route.Filters
+                | None -> []
+        else
+            []
 
     type LibraryState = {
         /// Every relay connection, whatever it is open for
@@ -925,6 +998,9 @@ module State =
         /// The logins on each connected relay, by relay key: none until a relay refuses something
         /// for want of one, or sends its challenge
         Authentication: Map<string, RelayAuthentication>
+        /// The authors whose relay list (NIP-65) Ndk asked relays for, by public key bytes, to
+        /// route a subscription by the outbox model (`Outbox.readRoutes`): each is asked once
+        RelayListsAsked: Set<byte[]>
     }
 
     let emptyListeners: Listeners = {
@@ -954,6 +1030,7 @@ module State =
         FollowersAmongFollows = Map.empty
         Signers = Map.empty
         Authentication = Map.empty
+        RelayListsAsked = Set.empty
     }
 
     /// Get or create user metadata for an author
@@ -1068,7 +1145,8 @@ module State =
         let named =
             state.Subscriptions
             |> Map.fold (fun wanted subId subscription ->
-                subscription.Relays
+                let routed = subscription.Routes |> Map.values |> Seq.map _.Uri |> Seq.toList
+                subscription.Relays @ routed
                 |> List.filter isWebSocket
                 |> List.fold (add (Named subId)) wanted) listed
         let waitingForLogin =
@@ -1194,8 +1272,11 @@ module State =
         Id: SubscriptionId
         Subscription: Subscription
         /// It goes there only because it names the relay (`RelayReason.Named`), as a relay hint,
-        /// and not as one of its owner's relays
+        /// or the outbox model routes it there, and not as one of its owner's relays
         Named: bool
+        /// The filters the relay got (`filtersOn`): the subscription's, or the part the outbox
+        /// model routes there
+        Filters: SubscriptionFilter list
         Progress: SubscriptionProgress
     }
 
@@ -1216,6 +1297,7 @@ module State =
                     { Id = subId
                       Subscription = subscription
                       Named = not (receives subscription.Owner relay.Reasons)
+                      Filters = filtersOn subId relay.Uri relay.Reasons subscription
                       Progress =
                         match closed with
                         | Some reason -> Closed reason
@@ -1250,6 +1332,129 @@ module Outbox =
         relaysOf UserMetadata.writeRelays event.PubKey
         @ (taggedAuthors |> List.collect (relaysOf UserMetadata.readRelays))
         |> List.distinctBy RelayPool.relayKey
+
+    /// How many relays of a user's list the outbox model asks, in the list's order: NIP-65 advises
+    /// 2 to 4, and some lists name dozens
+    let relaysPerUser = 4
+
+    /// How many relays the outbox model adds to one subscription at most
+    let maxRoutedRelays = 20
+
+    /// Where the outbox model sends a subscription (`readRoutes`)
+    type ReadRoutes = {
+        /// The relays, by relay key, each with the part of the filters whose events are there
+        Routes: Map<string, Route>
+        /// The users whose relay list the routes need, which Ndk does not hold
+        Unknown: AuthorId list
+    }
+
+    /// The tags that name the events an event answers, quotes or reacts to (NIP-10, NIP-22,
+    /// NIP-18, NIP-25), and those that name addressable events by their address
+    let private eventTags = [ "e"; "E"; "q" ]
+    let private addressTags = [ "a"; "A" ]
+
+    /// The filter asking only for these values of a tag condition (see `Filter.tagConditions`)
+    let private restrictTag (name: string) (kept: Set<string>) (filter: SubscriptionFilter) =
+        { filter with
+            Events = if name = "e" then filter.Events |> List.filter (EventId.toHex >> kept.Contains) else filter.Events
+            PubKeys = if name = "p" then filter.PubKeys |> List.filter (AuthorId.toHex >> kept.Contains) else filter.PubKeys
+            Tags =
+                filter.Tags
+                |> List.map (fun (Tag (tagName, values) as tag) ->
+                    if tagName = name then Tag (tagName, values |> List.filter kept.Contains) else tag) }
+
+    /// What tells where the events a filter asks for are: each value it names, with the user whose
+    /// relays have them and which of their relays, and the relays it was seen on; and the filter
+    /// asking for some of those values only. By its authors, their write relays. Otherwise by
+    /// the events it names in a tag, the read relays of their authors (what answers an event
+    /// tags its author, and goes to their inbox) and the relays they were seen on; by the
+    /// addresses, the read relays of their authors; by the users it tags ("p"), their read
+    /// relays. None for a filter that names none of them, as one by ids: its events could be anywhere.
+    let private routable (authorOf: string -> AuthorId option) (seenOn: Map<string, Uri list>) (filter: SubscriptionFilter) =
+        let conditions = Filter.tagConditions filter
+        let firstOf names = names |> List.tryPick (fun name -> conditions |> List.tryFind (fst >> (=) name))
+        let seen value = seenOn |> Map.tryFind value |> Option.defaultValue []
+        if not filter.Authors.IsEmpty then
+            let values = [ for author in filter.Authors -> AuthorId.toHex author, Some author, UserMetadata.writeRelays, [] ]
+            Some (values, fun (kept: Set<string>) -> { filter with Authors = filter.Authors |> List.filter (AuthorId.toHex >> kept.Contains) })
+        else
+            let byTag (name, values: string list) (userOf: string -> AuthorId option) (seen: string -> Uri list) =
+                Some ([ for value in values -> value, userOf value, UserMetadata.readRelays, seen value ], fun kept -> restrictTag name kept filter)
+            match firstOf eventTags, firstOf addressTags, firstOf [ "p" ] with
+            | Some condition, _, _ -> byTag condition authorOf seen
+            | None, Some condition, _ ->
+                byTag condition (Event.parseAddress >> Option.map (fun (_, author, _) -> author)) (fun _ -> [])
+            | None, None, Some condition -> byTag condition (AuthorId.parse >> Result.toOption) (fun _ -> [])
+            | None, None, None -> None
+
+    /// Where the outbox model (NIP-65) says the events these filters ask for are, besides the
+    /// relays the subscription goes to anyway, and the part of the filters each relay gets
+    /// (`routable`). `authorOf` finds the author of an event by its id's hex, among the events
+    /// Ndk holds; `seenOn` gives the relays an event was seen on, by its id's hex. Every relay
+    /// of a value, as its events may be on any of them, up to `relaysPerUser` of a user's
+    /// relays and `maxRoutedRelays` relays in all: beyond that, those with the most values the
+    /// ones chosen before lack come first. A user without a relay list in `users` adds only
+    /// where their events were seen, and is listed in `Unknown`.
+    let readRoutes (users: Map<byte[], UserMetadata>) (authorOf: string -> AuthorId option) (seenOn: Map<string, Uri list>) (filters: SubscriptionFilter list) : ReadRoutes =
+        let listOf (author: AuthorId) =
+            users |> Map.tryFind (AuthorId.toBytes author) |> Option.filter (fun user -> user.RelaysFrom.IsSome)
+        let routes = filters |> List.mapi (fun index filter -> index, routable authorOf seenOn filter)
+        let wanted =
+            [ for index, route in routes do
+                match route with
+                | Some (values, _) ->
+                    for value, user, select, seen in values do
+                        let listed =
+                            user
+                            |> Option.bind listOf
+                            |> Option.map (select >> List.filter RelayPool.isWebSocket >> List.truncate relaysPerUser)
+                            |> Option.defaultValue []
+                        for uri in listed @ (seen |> List.filter RelayPool.isWebSocket) do
+                            RelayPool.relayKey uri, uri, (index, value)
+                | None -> () ]
+        let candidates =
+            wanted
+            |> List.groupBy (fun (key, _, _) -> key)
+            |> List.map (fun (key, entries) ->
+                let _, uri, _ = entries.Head
+                key, (uri, entries |> List.map (fun (_, _, value) -> value) |> Set.ofList))
+            |> Map.ofList
+        // Every relay while they fit: a value's events may be on any of its relays. Beyond
+        // `maxRoutedRelays`, the relays with values the others lack come first.
+        let rec choose (chosen: string list) (covered: Set<int * string>) (left: Map<string, Uri * Set<int * string>>) =
+            let best =
+                left
+                |> Map.toList
+                |> List.sortBy (fun (key, (_, values)) -> -(Set.count (Set.difference values covered)), -values.Count, key)
+                |> List.tryHead
+            match best with
+            | Some (key, _) when chosen.Length < maxRoutedRelays ->
+                choose (key :: chosen) (Set.union covered (snd left[key])) (Map.remove key left)
+            | _ -> chosen
+        let routesByRelay =
+            choose [] Set.empty candidates
+            |> List.map (fun key ->
+                let uri, values = candidates[key]
+                let filtersThere =
+                    routes
+                    |> List.choose (fun (index, route) ->
+                        route
+                        |> Option.bind (fun (_, restrict) ->
+                            let kept = values |> Set.filter (fst >> (=) index) |> Set.map snd
+                            if kept.IsEmpty then None else Some (restrict kept)))
+                key, { Uri = uri; Values = values; Filters = filtersThere })
+            |> Map.ofList
+        let unknown =
+            [ for _, route in routes do
+                match route with
+                | Some (values, _) ->
+                    for _, user, _, _ in values do
+                        match user with
+                        | Some author when (listOf author).IsNone -> author
+                        | _ -> ()
+                | None -> () ]
+            |> List.distinctBy AuthorId.toHex
+        { Routes = routesByRelay; Unknown = unknown }
 
 
 // ============================================================================
@@ -1301,6 +1506,10 @@ module Msg =
         /// Like Subscribe, and also on these relays, connected for it until it is closed (see
         /// RelayReason.Named). A relay hint of a NIP-19 entity, for example.
         | SubscribeOn of RelayPool.SubscriptionOwner * SubscriptionId * Uri list * SubscriptionFilter list
+        /// Like Subscribe, with options (`SubscriptionOptions`): relays it names, the outbox
+        /// model, whether what it brings is stored. `seenOn` gives the relays each event its
+        /// filters name by id was seen on, by the id's hex, which the outbox model routes to.
+        | SubscribeWith of RelayPool.SubscriptionOwner * SubscriptionId * SubscriptionOptions * SubscriptionFilter list * seenOn: Map<string, Uri list>
         | Unsubscribe of SubscriptionId
 
         // Publishing
@@ -1418,13 +1627,17 @@ module Update =
     /// takes connections and drops them at once is not tried again every second.
     let steadyAfter = TimeSpan.FromSeconds 30.0
 
-    /// The subscriptions a connected relay starts or stops getting when the reasons it is open
-    /// change from `before` to `after`
-    let private subscriptionChanges (client: RelayClient) (before: Set<RelayReason>) (after: Set<RelayReason>) (state: LibraryState) =
+    /// The subscriptions a connected relay starts or stops getting, or gets other filters of,
+    /// when the reasons it is open change from `before` to `after`: a relay routed part of a
+    /// subscription by the outbox model gets all of it once its owner's subscriptions go there
+    let private subscriptionChanges (uri: Uri) (client: RelayClient) (before: Set<RelayReason>) (after: Set<RelayReason>) (state: LibraryState) =
         [ for KeyValue (subId, subscription) in state.Subscriptions do
-            match receivesSubscription subId subscription before, receivesSubscription subId subscription after with
-            | false, true -> SubscribeOnRelayEffect (client, subId, subscription.Filters)
-            | true, false -> UnsubscribeOnRelayEffect (client, subId)
+            let got = filtersOn subId uri before subscription
+            let gets = filtersOn subId uri after subscription
+            match got.IsEmpty, gets.IsEmpty with
+            | true, false -> SubscribeOnRelayEffect (client, subId, gets)
+            | false, true -> UnsubscribeOnRelayEffect (client, subId)
+            | false, false when not (obj.ReferenceEquals (got, gets)) -> SubscribeOnRelayEffect (client, subId, gets)
             | _ -> () ]
 
     /// Closes subscriptions on the connected relays that got them
@@ -1436,19 +1649,20 @@ module Update =
                     UnsubscribeOnRelayEffect (client, subId)
                 | _ -> () ]
 
-    /// Subscribes on the connected relays the owner's subscriptions go to. The relays it names
-    /// get it once `reconcile` has connected them, or given them the reason. A subscription with
-    /// the same id is replaced: it is closed on the relays the new one does not go to.
-    let private subscribe (owner: SubscriptionOwner) (subId: SubscriptionId) (relays: Uri list) (filters: SubscriptionFilter list) (state: LibraryState) =
+    /// Sends a subscription to the connected relays that get it, each the filters it gets
+    /// (`filtersOn`). The relays it names or routes to get it once `reconcile` has connected
+    /// them, or given them the reason. A subscription with the same id is replaced: it is closed
+    /// on the relays the new one does not go to.
+    let private send (subId: SubscriptionId) (subscription: Subscription) (state: LibraryState) =
         let previous = state.Subscriptions |> Map.tryFind subId
-        let subscription = { Owner = owner; Filters = filters; Relays = relays }
         let effects =
             [ for relay in state.RelayPool.Relays.Values do
                 match relay.Status, relay.Client with
                 | Connected, Some client ->
-                    if receivesSubscription subId subscription relay.Reasons then
+                    let filters = filtersOn subId relay.Uri relay.Reasons subscription
+                    if not filters.IsEmpty then
                         SubscribeOnRelayEffect (client, subId, filters)
-                    elif previous |> Option.exists (fun old -> receivesSubscription subId old relay.Reasons) then
+                    elif previous |> Option.exists (fun old -> not (filtersOn subId relay.Uri relay.Reasons old).IsEmpty) then
                         UnsubscribeOnRelayEffect (client, subId)
                 | _ -> () ]
         // Sent again: what relays said of the one it replaces is forgotten, and so is what waited
@@ -1463,6 +1677,104 @@ module Update =
             ClosedByRelay = Map.remove subId state.ClosedByRelay
             Authentication = if Map.isEmpty state.Authentication then state.Authentication else state.Authentication |> Map.map (fun _ auth -> forgetLogins auth) },
         effects
+
+    /// The id of the subscription Ndk asks the application's relays with for the relay lists
+    /// (NIP-65) the outbox model needs
+    let relayListsSubscription : SubscriptionId = "ndk-relay-lists"
+
+    /// Where the outbox model routes a subscription, from what Ndk holds now. None for one that
+    /// does not go by it.
+    let private routesOf (subscription: Subscription) (state: LibraryState) =
+        subscription.Outbox
+        |> Option.map (fun seenOn ->
+            let authorOf hex =
+                EventId.parse hex
+                |> Result.toOption
+                |> Option.bind (fun id -> EventIndex.tryFind id state.Events)
+                |> Option.map _.PubKey
+            Outbox.readRoutes state.Users authorOf seenOn subscription.Filters)
+
+    /// Asks the application's relays for the relay lists of these users that Ndk has not asked
+    /// for yet (`relayListsSubscription`, closed once every relay answered it). Asked again
+    /// while it is open, it asks for the lists it asked for that have not arrived too.
+    let private askRelayLists (users: AuthorId list) (state: LibraryState) =
+        let fresh = users |> List.filter (fun user -> not (state.RelayListsAsked.Contains (AuthorId.toBytes user)))
+        if fresh.IsEmpty then
+            state, []
+        else
+            let waiting =
+                state.Subscriptions
+                |> Map.tryFind relayListsSubscription
+                |> Option.map (fun subscription -> subscription.Filters |> List.collect _.Authors)
+                |> Option.defaultValue []
+                |> List.filter (fun user -> (getOrCreateUser user state).RelaysFrom.IsNone)
+            let asked = fresh |> List.fold (fun asked user -> Set.add (AuthorId.toBytes user) asked) state.RelayListsAsked
+            let filter = Filter.all |> Filter.kinds [ Kind.RelayList ] |> Filter.authors (waiting @ fresh)
+            send relayListsSubscription (Subscription.create Application [] [ filter ]) { state with RelayListsAsked = asked }
+
+    /// Closes the request for relay lists once every relay answered it
+    let private closeAnsweredRelayLists (state: LibraryState) =
+        match state.Subscriptions |> Map.tryFind relayListsSubscription with
+        | Some subscription when allRelaysReceivedEose relayListsSubscription state ->
+            { state with Subscriptions = Map.remove relayListsSubscription state.Subscriptions },
+            closeSubscriptions (Map.ofList [ relayListsSubscription, subscription ]) state
+        | _ -> state, []
+
+    /// Subscribes, as `send` does, with these options. One that goes by the outbox model also
+    /// goes where `Outbox.readRoutes` says, given the relays each event it names by id was seen
+    /// on (`seenOn`, by the id's hex), and Ndk asks for the relay lists that needs and it lacks.
+    let private subscribe (owner: SubscriptionOwner) (subId: SubscriptionId) (options: SubscriptionOptions) (seenOn: Map<string, Uri list>) (filters: SubscriptionFilter list) (state: LibraryState) =
+        let subscription =
+            { Subscription.create owner options.Relays filters with
+                Outbox = if options.Outbox then Some seenOn else None
+                Stored = options.Stored }
+        match routesOf subscription state with
+        | Some routes ->
+            let sent, effects = send subId { subscription with Routes = routes.Routes } state
+            let asked, more = askRelayLists routes.Unknown sent
+            asked, effects @ more
+        | None ->
+            send subId subscription state
+
+    /// Whether an event may change where the outbox model routes a subscription: the relay list
+    /// Ndk keeps of its author, or an event such a subscription names in a tag, whose author's
+    /// relays have what answers it
+    let private mayReroute (event: Event) (state: LibraryState) =
+        (event.Kind = Kind.RelayList && holdsUserMetadata event state)
+        || (state.Subscriptions
+            |> Map.exists (fun _ subscription ->
+                subscription.Outbox.IsSome
+                && (let id = EventId.toHex event.Id
+                    subscription.Filters
+                    |> List.exists (fun filter ->
+                        Filter.tagConditions filter
+                        |> List.exists (fun (name, values) -> (name = "e" || name = "E" || name = "q") && List.contains id values)))))
+
+    /// Routes again the subscriptions that go by the outbox model, from what Ndk holds now. The
+    /// connected relays whose part changed get it again (a REQ with the same id replaces it),
+    /// those that get none now are closed, and the relays it routes to now get it once
+    /// `reconcile` has connected them. What relays answered before stays recorded.
+    let private reroute (state: LibraryState) =
+        let valuesOf (routes: Map<string, Route>) = routes |> Map.map (fun _ route -> route.Values)
+        state.Subscriptions
+        |> Map.fold (fun (s: LibraryState, effects) subId subscription ->
+            match routesOf subscription s with
+            | Some routes when valuesOf routes.Routes <> valuesOf subscription.Routes ->
+                let rerouted = { subscription with Routes = routes.Routes }
+                let changes =
+                    [ for relay in s.RelayPool.Relays.Values do
+                        match relay.Status, relay.Client with
+                        | Connected, Some client ->
+                            let got = filtersOn subId relay.Uri relay.Reasons subscription
+                            let gets = filtersOn subId relay.Uri relay.Reasons rerouted
+                            match got.IsEmpty, gets.IsEmpty with
+                            | false, true -> UnsubscribeOnRelayEffect (client, subId)
+                            | _, false when not (obj.ReferenceEquals (got, gets)) -> SubscribeOnRelayEffect (client, subId, gets)
+                            | _ -> ()
+                        | _ -> () ]
+                let asked, more = askRelayLists routes.Unknown { s with Subscriptions = Map.add subId rerouted s.Subscriptions }
+                asked, effects @ changes @ more
+            | _ -> s, effects) (state, [])
 
     /// Sends an event on a connected relay, which then has `okTimeout` to answer it
     let private sendOn (uri: Uri) (client: RelayClient) (event: Event) (state: LibraryState) =
@@ -1621,6 +1933,13 @@ module Update =
         | Some relay, Some subscription -> getsNow subId subscription relay
         | _ -> false
 
+    /// The filters a relay gets of a subscription (`filtersOn`): its own part when the outbox
+    /// model routes it there
+    let private filtersOnRelay (uri: Uri) (subId: SubscriptionId) (state: LibraryState) =
+        match tryGetRelay uri state.RelayPool, state.Subscriptions |> Map.tryFind subId with
+        | Some relay, Some subscription -> filtersOn subId relay.Uri relay.Reasons subscription
+        | _ -> []
+
     /// What a relay refused for want of a login
     type private Refused =
         | RefusedSubscription of SubscriptionId * string
@@ -1638,7 +1957,7 @@ module Update =
             login.WaitingSubscriptions
             |> List.rev
             |> List.choose (fun (subId, _) ->
-                if relayGets uri subId state then Some (subId, state.Subscriptions[subId].Filters) else None)
+                if relayGets uri subId state then Some (subId, filtersOnRelay uri subId state) else None)
         let auth = authenticationOf uri state
         let resent =
             { auth with
@@ -1709,7 +2028,7 @@ module Update =
             | Some Authenticated when not (auth.ResentSubscriptions.Contains subId) ->
                 // Sent before the login, and answered after the relay took it
                 withAuthentication uri { auth with ResentSubscriptions = Set.add subId auth.ResentSubscriptions } state,
-                [ SubscribeOnRelayEffect (client, subId, subscription.Filters) ]
+                [ SubscribeOnRelayEffect (client, subId, filtersOnRelay uri subId state) ]
             | Some Authenticated | Some (AuthenticationFailed _) ->
                 closedBy uri subId message state
         | None ->
@@ -1801,7 +2120,7 @@ module Update =
                 | _ when reasons = relay.Reasons ->
                     pool, effects
                 | Connected, Some client ->
-                    let subscriptionEffects = subscriptionChanges client relay.Reasons reasons state
+                    let subscriptionEffects = subscriptionChanges relay.Uri client relay.Reasons reasons state
                     setReasons relay.Uri reasons pool, effects @ subscriptionEffects
                 | _ ->
                     setReasons relay.Uri reasons pool, effects) (state.RelayPool, [])
@@ -1879,6 +2198,20 @@ module Update =
         let others = state.Hidden |> List.filter (fun h -> EventId.toBytes h.Event.Id <> id)
         { state with Hidden = hidden :: others |> List.truncate SpamFilter.hiddenLimit }
 
+    /// Whether an event a relay sent for a subscription is written to the store: always, unless
+    /// the subscription's are not stored (`SubscriptionOptions.Stored`). Then only an account's,
+    /// one that tags an account ("p"), or one of an author the accounts follow: what the feed and
+    /// the notifications read from the store.
+    let private isStored (subId: SubscriptionId) (event: Event) (state: LibraryState) =
+        match state.Subscriptions |> Map.tryFind subId with
+        | Some subscription when not subscription.Stored ->
+            let author = AuthorId.toBytes event.PubKey
+            let accounts = state.Accounts |> List.map AuthorId.toHex
+            isAccount event.PubKey state
+            || event.Tags |> List.exists (function Tag ("p", key :: _) -> List.contains key accounts | _ -> false)
+            || state.Accounts |> List.exists (fun account -> (getOrCreateUser account state).Follows |> List.exists ((=) author))
+        | _ -> true
+
     /// Keeps an event a relay sent, records what it says of its author and passes it on
     let private receive (uri: Uri) (subId: SubscriptionId) (event: Event) (state: LibraryState) =
         let newEvents = EventIndex.add event state.Events
@@ -1899,13 +2232,20 @@ module Update =
             | _ -> None
 
         let notifyEffect = NotifyEventListeners (uri, subId, event, state.Listeners.OnEvent)
-        // Only persist events from real relays (not from cache reload)
+        // Only persist events from real relays (not from cache reload), and of a subscription
+        // whose events are not stored only what concerns the accounts
         let persistEffect =
-            if isWebSocket uri then Some (PersistEvent event)
+            if isWebSocket uri && (isStored subId event state) then Some (PersistEvent event)
             else None
         let effects =
             notifyEffect :: (imageFetchEffect |> Option.toList) @ (persistEffect |> Option.toList)
-        newState, effects
+        // Where the outbox model routes subscriptions may change with it: it is a relay list,
+        // or its author has what answers it
+        if mayReroute event newState then
+            let rerouted, routeEffects = reroute newState
+            rerouted, effects @ routeEffects
+        else
+            newState, effects
 
     let private step (msg: Msg) (state: LibraryState) : LibraryState * Effect list =
         match msg with
@@ -1930,7 +2270,7 @@ module Update =
                         RelayPool = updateRelayStatus uri Connected (Some client) state.RelayPool
                         Authentication = Map.remove (relayKey uri) state.Authentication }
                 // The subscriptions its reasons call for: none when it is open only to publish
-                let subscriptionEffects = subscriptionChanges client Set.empty relay.Reasons state
+                let subscriptionEffects = subscriptionChanges uri client Set.empty relay.Reasons state
                 let finalState, publishEffects = publishPending uri client connected
                 // A relay that failed before forgets it once this connection lasts
                 let steady =
@@ -2085,10 +2425,13 @@ module Update =
 
         // ---- Subscriptions ----
         | Subscribe (owner, subId, filters) ->
-            subscribe owner subId [] filters state
+            subscribe owner subId SubscriptionOptions.defaults Map.empty filters state
 
         | SubscribeOn (owner, subId, relays, filters) ->
-            subscribe owner subId relays filters state
+            subscribe owner subId { SubscriptionOptions.defaults with Relays = relays } Map.empty filters state
+
+        | SubscribeWith (owner, subId, options, filters, seenOn) ->
+            subscribe owner subId options seenOn filters state
 
         | Unsubscribe subId ->
             let closed = state.Subscriptions |> Map.filter (fun id _ -> id = subId)
@@ -2233,7 +2576,7 @@ module Update =
                     |> Filter.kinds [Kind.Metadata; Kind.RelayList]
                     |> Filter.authors authors
 
-                subscribe (Account account) "profiles" [] [metadataFilter] state
+                subscribe (Account account) "profiles" SubscriptionOptions.defaults Map.empty [metadataFilter] state
 
         // Phase 2: After user-events EOSE, fetch metadata for authors we don't have yet
         | FetchUnknownAuthorProfiles ->
@@ -2257,7 +2600,7 @@ module Update =
                     |> Filter.kinds [Kind.Metadata; Kind.RelayList]
                     |> Filter.authors authors
 
-                subscribe Application "profiles" [] [metadataFilter] state
+                subscribe Application "profiles" SubscriptionOptions.defaults Map.empty [metadataFilter] state
 
         // Phase 3: Fetch replies, referenced events, reposts, and reactions
         | FetchRelatedEvents ->
@@ -2304,7 +2647,7 @@ module Update =
                     [repliesFilter; referencedFilter; profilesFilter]
                     |> List.choose id
 
-                subscribe Application "related" [] filters state
+                subscribe Application "related" SubscriptionOptions.defaults Map.empty filters state
 
     /// Judges the hidden events again when what the filter goes by changed: the filter, the
     /// accounts or their web of trust (a follow list arrived). Those it accepts now are received
@@ -2332,13 +2675,15 @@ module Update =
 
     /// Pure function: (State, Msg) -> (State, Effect list). After every message the hidden
     /// events are judged again if what the filter goes by changed, the pool is brought in line
-    /// with why each relay should be open, and what relays said of the subscriptions they no
+    /// with why each relay should be open (once the request for relay lists is closed, when
+    /// every relay answered it), and what relays said of the subscriptions they no
     /// longer get is forgotten, as are the logins of the relays no longer connected.
     let update (msg: Msg) (state: LibraryState) : LibraryState * Effect list =
         let newState, effects = step msg state
         let judged, releaseEffects = judgeHiddenAgain state newState
-        let reconciled, poolEffects = reconcile judged
-        reconciled |> forgetClosed |> forgetAuthentication, effects @ releaseEffects @ poolEffects
+        let answered, closeEffects = closeAnsweredRelayLists judged
+        let reconciled, poolEffects = reconcile answered
+        reconciled |> forgetClosed |> forgetAuthentication, effects @ releaseEffects @ closeEffects @ poolEffects
 
 
 // ============================================================================
@@ -2561,6 +2906,9 @@ module Library =
         /// Like Subscribe, and also on these relays, which are connected for it until it is
         /// closed if nothing else needs them: the relay hints of a NIP-19 entity, for example
         SubscribeOn: SubscriptionOwner -> SubscriptionId -> Uri list -> SubscriptionFilter list -> unit
+        /// Like Subscribe, with options: relays it names, the outbox model (NIP-65), whether what
+        /// it brings is stored (see SubscriptionOptions)
+        SubscribeWith: SubscriptionOwner -> SubscriptionId -> SubscriptionOptions -> SubscriptionFilter list -> unit
         Unsubscribe: SubscriptionId -> unit
         /// Publish on the relays the application chose, and on the author's relays when the
         /// author is an account
@@ -2709,6 +3057,25 @@ module Library =
             RemoveAccount = fun account -> dispatch (RemoveAccount account)
             Subscribe = fun owner subId filters -> dispatch (Subscribe (owner, subId, filters))
             SubscribeOn = fun owner subId relays filters -> dispatch (SubscribeOn (owner, subId, relays, filters))
+            SubscribeWith = fun owner subId options filters ->
+                // The relays each event it names by id was seen on, by the id's hex, for the outbox model
+                let seenOn =
+                    if not options.Outbox then
+                        Map.empty
+                    else
+                        filters
+                        |> List.collect (fun filter ->
+                            Filter.tagConditions filter
+                            |> List.filter (fun (name, _) -> name = "e" || name = "E" || name = "q")
+                            |> List.collect snd)
+                        |> List.distinct
+                        |> List.choose (fun hex ->
+                            EventId.parse hex
+                            |> Result.toOption
+                            |> Option.map (fun id -> hex, SeenEvents.getRelays id seenEvents |> List.filter isWebSocket))
+                        |> List.filter (fun (_, relays) -> not relays.IsEmpty)
+                        |> Map.ofList
+                dispatch (SubscribeWith (owner, subId, options, filters, seenOn))
             Unsubscribe = fun subId -> dispatch (Unsubscribe subId)
             Publish = fun event -> dispatch (Publish event)
             PublishTo = fun uris event -> dispatch (PublishTo (uris, event))

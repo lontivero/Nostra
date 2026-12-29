@@ -2011,8 +2011,12 @@ module Feed =
         Pictures: PictureSettings
         // What its menu opens it with ("Open with")
         Applications: ExternalApp list
-        // The newest reaction of the account shown to the note, which its react button shows
-        YourReaction: Reaction option
+        // The newest reaction of the account shown to each note the row draws (its
+        // note, or the note it reposts, and those it quotes), by the note's id in hex: its react
+        // button shows it (`yourReactionTo`)
+        YourReactions: Map<string, Reaction>
+        // What was done with each of them, by the same key, which their buttons count (`countsFor`)
+        Counts: Map<string, NoteCounts>
         // Whether the account shown has its secret key here, which a reply, a repost, a quote and
         // a reaction need: without it, their buttons and menu items are disabled with the reason
         CanPublish: bool
@@ -2028,6 +2032,26 @@ module Feed =
         // The account shown, by the hex of its key: its own notes cannot be muted
         Account: string option
     }
+
+    /// What a card counts of a note, beside its buttons, as its thread does
+    and NoteCounts = {
+        // Its replies and comments, at every depth, those muted left out (`replyTree`)
+        Replies: int
+        Reposts: int
+        Reactions: int
+        // The sats of its zaps
+        Sats: int64
+    }
+
+    let private noCounts = { Replies = 0; Reposts = 0; Reactions = 0; Sats = 0L }
+
+    /// The account's reaction to a note the row draws, which its react button shows
+    let yourReactionTo (row: FeedRow) (note: FeedEvent) =
+        row.YourReactions |> Map.tryFind (EventId.toHex note.Id)
+
+    /// What was done with a note the row draws, which its buttons count
+    let countsFor (row: FeedRow) (note: FeedEvent) =
+        row.Counts |> Map.tryFind (EventId.toHex note.Id) |> Option.defaultValue noCounts
 
     /// A profile with the picture it is shown with: none when profile pictures are not shown, and
     /// not the copy Ndk saved on disk when they are not cached (the picture loads from its URL)
@@ -2061,6 +2085,28 @@ module Feed =
         |> Option.orElse (model.ProfileCache |> Map.tryFind (NostrService.authorIdToBytes author))
         |> Option.map (withPictureShown model.Pictures.ProfilePictures)
 
+    /// The replies under a note, depth first, each reply's own replies under it, oldest first,
+    /// with their depth. Event ids are hashes of their content, so replies cannot form a cycle;
+    /// the depth is bounded all the same. An article's replies are the comments on any of its
+    /// versions. A muted reply is left out, and the replies under it with it.
+    let rec replyTree (model: Model) (depth: int) (note: FeedEvent) : (int * FeedEvent) list =
+        if depth > 64 then []
+        else
+            (NoteInteractions.ofEvent note model.Interactions).Replies
+            |> Set.toList
+            |> List.choose (fun key -> model.EventCache |> Map.tryFind key)
+            |> List.filter (isMuted model >> not)
+            |> List.sortBy _.CreatedAt
+            |> List.collect (fun reply -> (depth, reply) :: replyTree model (depth + 1) reply)
+
+    /// What was done with a note that the feed knows of: its thread counts the same
+    let countsOf (model: Model) (note: FeedEvent) =
+        let interactions = NoteInteractions.ofEvent note model.Interactions
+        { Replies = (replyTree model 0 note).Length
+          Reposts = interactions.Reposts.Count
+          Reactions = interactions.Reactions.Count
+          Sats = NoteInteractions.totalSats interactions }
+
     let feedRow (store: DomainStore) (model: Model) (event: FeedEvent) =
         let entries (cache: Map<'key, 'value>) (keys: 'key list) =
             keys
@@ -2071,13 +2117,18 @@ module Feed =
         let quotesOf (note: FeedEvent) =
             contentParts note.Content
             |> List.choose (quoteKey >> Option.bind (fun key -> model.EventCache |> Map.tryFind key))
-        // The notes this one quotes are drawn inside it, and so are the notes they quote, down
-        // to maxQuoteDepth, so the row also carries what they show
+        // The note a repost shares, which its card draws as its own, at the repost's level
+        // (`quotesBelow`)
+        let reposted = repostedNote model.EventCache event
+        // The notes the card's note quotes are drawn inside it, and so are the notes they quote,
+        // down to maxQuoteDepth, so the row also carries what they show (and a repost's note).
+        // Counted from the repost's level, a repost's quotes stopped a level short: their cards
+        // were drawn without what the row carries for them, such as their counts.
         let quotedNotes =
             let rec down depth notes =
                 if depth > maxQuoteDepth || List.isEmpty notes then []
                 else notes @ down (depth + 1) (List.collect quotesOf notes)
-            down 1 (quotesOf event)
+            Option.toList reposted @ down 1 (quotesOf (reposted |> Option.defaultValue event))
         let parts = contentParts event.Content @ (quotedNotes |> List.collect (fun quoted -> contentParts quoted.Content))
         // What the links of the note and of its quotes name, for their tips: the notes loaded, and
         // whom they name
@@ -2093,6 +2144,11 @@ module Feed =
             |> List.map NostrService.authorIdToBytes
             |> entries model.ProfileCache
             |> Map.map (fun _ profile -> withPictureShown model.Pictures.ProfilePictures profile)
+        // The notes the row draws, whose buttons act on them and count what was done with
+        // them: its note, or the note a repost shares, and the notes it quotes
+        let drawn =
+            (reposted |> Option.defaultValue event) :: quotedNotes
+            |> List.distinctBy (fun note -> EventId.toHex note.Id)
 
         { Key = System.Convert.ToHexString(EventId.toBytes event.Id)
           Event = event
@@ -2113,11 +2169,17 @@ module Feed =
             |> entries model.UrlPreviewCache
           Pictures = model.Pictures
           Applications = model.Applications
-          YourReaction =
-            // A repost's card acts on the note it shares
-            let note = repostedNote model.EventCache event |> Option.defaultValue event
-            model.Account
-            |> Option.bind (fun account -> NoteInteractions.ofEvent note model.Interactions |> NoteInteractions.reactionBy account)
+          YourReactions =
+            match model.Account with
+            | Some account ->
+                drawn
+                |> List.choose (fun note ->
+                    NoteInteractions.ofEvent note model.Interactions
+                    |> NoteInteractions.reactionBy account
+                    |> Option.map (fun reaction -> EventId.toHex note.Id, reaction))
+                |> Map.ofList
+            | None -> Map.empty
+          Counts = drawn |> List.map (fun note -> EventId.toHex note.Id, countsOf model note) |> Map.ofList
           CanPublish = model.CanPublish && model.Account.IsSome
           Bookmarked =
             if model.Bookmarked.IsEmpty then Set.empty
@@ -2171,7 +2233,8 @@ module Feed =
         && sameEntries (=) a.Previews b.Previews
         && a.Pictures = b.Pictures
         && a.Applications = b.Applications
-        && a.YourReaction = b.YourReaction
+        && a.YourReactions = b.YourReactions
+        && a.Counts = b.Counts
         && a.CanPublish = b.CanPublish
         && a.Bookmarked = b.Bookmarked
         && a.MuteBlocked = b.MuteBlocked
@@ -2364,15 +2427,34 @@ module Feed =
             Button.onClick ((fun _ -> dispatch (BookmarkRequested (note, not bookmarked))), SubPatchOptions.OnChangeOf bookmarked)
         ]
 
-    /// The buttons under a note. Reply, Repost, Quote and React need the account's secret key:
-    /// without it they are disabled, with the reason, as their menu items are.
+    // A count beside a button of a note, hidden while it is zero
+    let private countText (count: string) (visible: bool) =
+        TextBlock.create (Attrs.caption @ [
+            TextBlock.verticalAlignment VerticalAlignment.Center
+            TextBlock.isVisible visible
+            TextBlock.text count
+        ])
+
+    /// The buttons under a note, with what was done with it beside them (`FeedRow.Counts`): its
+    /// replies, reposts, reactions and the sats it was zapped. Reply, Repost, Quote and React need
+    /// the account's secret key: without it they are disabled, with the reason, as their menu
+    /// items are. The note is watched while they are drawn (`WatchedNotes`): the app asks for its
+    /// counts then.
     // A comment or an article takes a reply (a comment) and a reaction: its other buttons are
     // hidden, which keeps every button in its place
     let private noteActions (row: FeedRow) (event: FeedEvent) dispatch =
-        let action (geometry: Lazy<Geometry>) (filled: bool) (visible: bool) (tip: string) (action: string) (msg: Msg) =
+        let action (geometry: Lazy<Geometry>) (filled: bool) (visible: bool) (count: int) (tip: string) (action: string) (msg: Msg) =
             let blocked = Common.needsSecretKey row.CanPublish action
             Button.create [
-                Button.content (icon geometry Colors.muted 16.0 filled)
+                Button.content (
+                    StackPanel.create [
+                        StackPanel.orientation Orientation.Horizontal
+                        StackPanel.spacing 5.0
+                        StackPanel.children [
+                            icon geometry Colors.muted 16.0 filled
+                            countText (string count) (count > 0)
+                        ]
+                    ])
                 Button.padding (Thickness(8.0, 4.0))
                 Button.isVisible visible
                 yield! Common.iconButton blocked
@@ -2380,6 +2462,7 @@ module Feed =
                 Button.onClick (fun _ -> dispatch msg)
             ]
         let reposts = acceptsReposts event
+        let counts = countsFor row event
         DockPanel.create [
             DockPanel.children [
                 // At the bottom right of the note
@@ -2388,14 +2471,36 @@ module Feed =
                     Border.isVisible (acceptsBookmark event)
                     Border.child (bookmarkButton row event dispatch)
                 ]
+                // Draws nothing
+                Border.create [
+                    Border.dock Dock.Right
+                    Border.isVisible false
+                    Border.child (WatchedNotes.watcher (EventId.toHex event.Id))
+                ]
                 StackPanel.create [
                     StackPanel.orientation Orientation.Horizontal
                     StackPanel.spacing 8.0
                     StackPanel.children [
-                        action replyIcon false true (replyName event) ((replyName event).ToLowerInvariant()) (ReplyRequested event)
-                        action repostIcon false reposts "Repost" "repost" (RepostRequested event)
-                        action quoteIcon true reposts "Quote" "quote" (QuoteRequested event)
-                        reactButton event row.YourReaction row.CanPublish row.Pictures.NotePictures dispatch
+                        action replyIcon false true counts.Replies (replyName event) ((replyName event).ToLowerInvariant()) (ReplyRequested event)
+                        if reposts then
+                            action repostIcon false true counts.Reposts "Repost" "repost" (RepostRequested event)
+                        else
+                            // An article is reposted by other clients (a generic repost): its count
+                            // shows, as in its thread, without the button
+                            StackPanel.create [
+                                StackPanel.orientation Orientation.Horizontal
+                                StackPanel.spacing 5.0
+                                StackPanel.margin (Thickness(8.0, 4.0))
+                                StackPanel.isVisible (counts.Reposts > 0)
+                                StackPanel.children [
+                                    icon repostIcon Colors.muted 16.0 false
+                                    countText (string counts.Reposts) true
+                                ]
+                            ]
+                        action quoteIcon true reposts 0 "Quote" "quote" (QuoteRequested event)
+                        reactButton event (yourReactionTo row event) row.CanPublish row.Pictures.NotePictures dispatch
+                        countText (string counts.Reactions) (counts.Reactions > 0)
+                        countText $"⚡ {counts.Sats:N0}" (counts.Sats > 0L)
                     ]
                 ]
             ]

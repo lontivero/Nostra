@@ -241,10 +241,12 @@ module NoteSource =
         | _ -> false
 
 /// A reaction (NIP-25) to a note: an emoji, or "+" and "-" for a like and a dislike, or a custom
-/// emoji (NIP-30): its shortcode between colons, with its picture
+/// emoji (NIP-30): its shortcode between colons, with its picture. It names the note by its id,
+/// its address (an article's), or both.
 type Reaction = {
     Id: EventId
-    Note: EventId
+    /// The note's id, its last "e" tag: None when it names the note by its address alone
+    Note: EventId option
     Author: AuthorId
     Content: string
     /// The picture of the custom emoji its content is (`CustomEmoji.ofReaction`)
@@ -254,10 +256,13 @@ type Reaction = {
     Address: string option
 }
 
-/// A zap (NIP-57) of a note, read from its receipt
+/// A zap (NIP-57) of a note, read from its receipt. It names the note by its id, its address (an
+/// article's), or both.
 type Zap = {
     Id: EventId
-    Note: EventId
+    Note: EventId option
+    /// The address of the note zapped, when it has one: it counts for every version
+    Address: string option
     /// Who paid: the author of the zap request the receipt carries
     Sender: AuthorId option
     Sats: int64
@@ -265,10 +270,13 @@ type Zap = {
     CreatedAt: DateTime
 }
 
-/// A repost (NIP-18) of a note
+/// A repost (NIP-18) of a note, or of an article (a generic repost), which it names by its id,
+/// its address, or both
 type NoteRepost = {
     Id: EventId
-    Note: EventId
+    Note: EventId option
+    /// The address of the event reposted, when it has one: it counts for every version
+    Address: string option
     Author: AuthorId
     CreatedAt: DateTime
 }
@@ -307,24 +315,27 @@ module NoteInteractions =
         | Some address -> changeAt (addressKey address) add interactions
         | None -> interactions
 
-    let addRepost (repost: NoteRepost) =
-        change repost.Note (fun note -> { note with Reposts = note.Reposts |> Map.add (EventId.toBytes repost.Id) repost })
-
-    // Under the event's id, and its address when the reaction names one
-    let private changeReaction (reaction: Reaction) (change: NoteInteractions -> NoteInteractions) (interactions: Map<byte[], NoteInteractions>) =
-        let interactions = changeAt (EventId.toBytes reaction.Note) change interactions
-        match reaction.Address with
+    // Under the event's id and its address, those it names: an article's in any of its versions
+    let private changeTarget (note: EventId option) (address: string option) (change: NoteInteractions -> NoteInteractions) (interactions: Map<byte[], NoteInteractions>) =
+        let interactions =
+            match note with
+            | Some note -> changeAt (EventId.toBytes note) change interactions
+            | None -> interactions
+        match address with
         | Some address -> changeAt (addressKey address) change interactions
         | None -> interactions
 
+    let addRepost (repost: NoteRepost) =
+        changeTarget repost.Note repost.Address (fun note -> { note with Reposts = note.Reposts |> Map.add (EventId.toBytes repost.Id) repost })
+
     let addReaction (reaction: Reaction) =
-        changeReaction reaction (fun note -> { note with Reactions = note.Reactions |> Map.add (EventId.toBytes reaction.Id) reaction })
+        changeTarget reaction.Note reaction.Address (fun note -> { note with Reactions = note.Reactions |> Map.add (EventId.toBytes reaction.Id) reaction })
 
     let removeReaction (reaction: Reaction) =
-        changeReaction reaction (fun note -> { note with Reactions = note.Reactions |> Map.remove (EventId.toBytes reaction.Id) })
+        changeTarget reaction.Note reaction.Address (fun note -> { note with Reactions = note.Reactions |> Map.remove (EventId.toBytes reaction.Id) })
 
     let addZap (zap: Zap) =
-        change zap.Note (fun note -> { note with Zaps = note.Zaps |> Map.add (EventId.toBytes zap.Id) zap })
+        changeTarget zap.Note zap.Address (fun note -> { note with Zaps = note.Zaps |> Map.add (EventId.toBytes zap.Id) zap })
 
     let ofNote (note: EventId) (interactions: Map<byte[], NoteInteractions>) =
         interactions |> Map.tryFind (EventId.toBytes note) |> Option.defaultValue empty

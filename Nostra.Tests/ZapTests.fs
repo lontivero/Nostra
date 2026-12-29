@@ -71,3 +71,17 @@ type ``Zap receipts (NIP-57)``() =
         zap.Comment |> should equal ""
         zap.AmountMillisats |> should equal (Some 2_121_000L)
         Zap.ofReceipt (receipt []) |> _.AmountMillisats |> should equal (None: int64 option)
+
+    [<Fact>]
+    let ``A zap of an article names it by its address, the receipt's or else its request's`` () =
+        let author = SecretKey.createNewRandom ()
+        let article = Event.create Kind.Article [ Tag ("d", [ "my-article" ]) ] "# Title" |> Event.sign author
+        let written = $"30023:{(AuthorId.toHex (SecretKey.getPubKey author)).ToUpperInvariant()}:my-article"
+        let byReceipt = Zap.ofReceipt (receipt [ Tag ("bolt11", [ invoice ]); Tag ("a", [ written ]) ])
+        let requested = Event.create Kind.ZapRequest [ Tag ("p", [ AuthorId.toHex payee ]); Tag ("a", [ written ]) ] "" |> Event.sign sender
+        let byRequest = Zap.ofReceipt (receipt [ Tag ("bolt11", [ invoice ]); Tag ("description", [ Event.serialize requested ]) ])
+        // Read as Event.address writes it, and without an "e" tag
+        byReceipt.Address |> should equal (Event.addressOf article)
+        byReceipt.Event |> should equal (None: EventId option)
+        byRequest.Address |> should equal (Event.addressOf article)
+        Zap.ofReceipt (receipt [ Tag ("e", [ EventId.toHex note.Id ]) ]) |> _.Address |> should equal (None: string option)

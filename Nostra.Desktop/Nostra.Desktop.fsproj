@@ -58,6 +58,7 @@
         <Compile Include="Views\Common.fs" />
         <Compile Include="Views\LightningInvoice.fs" />
         <Compile Include="Views\VirtualList.fs" />
+        <Compile Include="Views\WatchedNotes.fs" />
         <Compile Include="Views\Feed.fs" />
         <Compile Include="Views\EventLists.fs" />
         <Compile Include="Views\EventInfo.fs" />
