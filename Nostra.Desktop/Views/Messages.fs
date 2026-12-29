@@ -260,7 +260,7 @@ module Messages =
         | TypedKey.Blank | TypedKey.OtherCode -> Error notSomeone
         | TypedKey.NotAKey ->
             let word = if word.StartsWith("nostr:", StringComparison.OrdinalIgnoreCase) then word.Substring "nostr:".Length else word
-            match NostrService.tryNip05Address word with
+            match Nostra.Nip05.parse word |> Option.map Nostra.Nip05.text with
             | Some address -> Ok (Address address)
             | None -> Error notSomeone
 

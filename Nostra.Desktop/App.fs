@@ -7,6 +7,7 @@ open Avalonia.Layout
 open Avalonia.Media
 open Avalonia.Threading
 open Nostra
+open Nostra.Client.Request
 open Nostra.Desktop.Domain
 open Nostra.Desktop.Infrastructure
 open Nostra.Desktop.Store
@@ -403,11 +404,11 @@ module App =
           CommonFollows = follows |> List.filter (fun follow -> model.Home.FollowedAuthors.Contains (authorIdToBytes follow))
           IsYou = isYou
           Events =
-            let authorBytes = authorIdToBytes author
-            // Newest first, so each kind's first is its latest. The kind is checked first: it is cheaper.
-            NdkClient.events model.Ndk
-            |> List.filter (fun event -> Event.isReplaceable event && authorIdToBytes event.PubKey = authorBytes)
-            |> List.distinctBy _.Kind
+            // The newest version of each kind of theirs that is replaceable
+            NdkClient.query [ Filter.all |> Filter.authors [ author ] ] model.Ndk
+            |> List.filter Event.isReplaceable
+            |> List.groupBy _.Kind
+            |> List.choose (snd >> Event.newestVersion)
             |> List.sortBy _.Kind
             |> List.map (fun event -> { Id = event.Id; Kind = event.Kind; CreatedAt = event.CreatedAt } : Author.PublishedEvent) }
 
@@ -438,9 +439,9 @@ module App =
         do! Async.SwitchToThreadPool ()
         // The filter trusts the accounts and whom they follow: showAccount has just added this one
         let! _ = NdkClient.awaitAccount account ndk
+        // What tags it, of the kinds that notify, as the notifications subscription asks
         let found =
-            NdkClient.events ndk
-            |> List.filter mayNotify
+            NdkClient.query [ Filter.all |> Filter.kinds notificationKinds |> Filter.referenceAuthor [ account ] ] ndk
             |> List.filter (fun event -> (notificationOf [] account event).IsSome)
         let accepted = NdkClient.accepted found ndk
         return
@@ -493,7 +494,7 @@ module App =
     /// each opening takes two key exchanges.
     let private storedMessages (account: AuthorId) (secret: SecretKey option) (ndk: NdkClient.NdkClient) = async {
         do! Async.SwitchToThreadPool ()
-        let giftWraps = NdkClient.events ndk |> List.filter (isGiftWrapFor account)
+        let giftWraps = NdkClient.query [ Filter.all |> Filter.kinds [ Kind.GiftWrap ] |> Filter.referenceAuthor [ account ] ] ndk
         return
             match secret with
             | Some secret -> openGiftWraps secret giftWraps
@@ -541,19 +542,14 @@ module App =
         // Its reactions, and its deletions of them: the reactions it deleted are left out, whatever
         // came first
         let storedReactions =
-            NdkClient.events model.Ndk
+            NdkClient.query [ Filter.all |> Filter.authors [ account ] |> Filter.kinds [ Kind.Reaction; Kind.Delete ] ] model.Ndk
             |> List.choose (fun event ->
-                if event.Kind <> Kind.Reaction && event.Kind <> Kind.Delete then None
-                elif not (AuthorId.equals event.PubKey account) then None
-                else
-                    match classifyEvent "" event with
-                    | ReactionEvent reaction -> Some (HomeMsg (Home.FeedMsg (Feed.ReactionReceived reaction)))
-                    | DeletionEvent (author, eventIds) -> Some (HomeMsg (Home.FeedMsg (Feed.ReactionsDeleted (author, eventIds))))
-                    | _ -> None)
-        // Its media servers, follow list, relay list and profile: the latest Ndk holds, as events are newest first
-        let storedList kind =
-            NdkClient.events model.Ndk
-            |> List.tryFind (fun event -> event.Kind = kind && AuthorId.equals event.PubKey account)
+                match classifyEvent "" event with
+                | ReactionEvent reaction -> Some (HomeMsg (Home.FeedMsg (Feed.ReactionReceived reaction)))
+                | DeletionEvent (author, eventIds) -> Some (HomeMsg (Home.FeedMsg (Feed.ReactionsDeleted (author, eventIds))))
+                | _ -> None)
+        // Its media servers, follow list, relay list and profile: the newest Ndk holds
+        let storedList kind = NdkClient.tryLatest kind account "" model.Ndk
         let storedLists =
             [ for kind in [ Kind.BlossomServerList; Kind.Contacts; Kind.RelayList; Kind.Metadata; Kind.SearchRelays; Kind.MuteList; Kind.Bookmarks ] do
                   yield! storedList kind |> Option.map NostrListReceived |> Option.toList
@@ -1092,13 +1088,16 @@ module App =
             |> List.filter (fun (address, _) -> not (model.Home.Feed.EventCache.ContainsKey (Feed.addressKey address)))
         if wanted.IsEmpty then Cmd.none
         else
-            let wantedAddresses = wanted |> List.map fst |> Set.ofList
-            let held =
-                NdkClient.events model.Ndk
-                |> List.filter (fun event -> event.Kind = Kind.Article && Event.addressOf event |> Option.exists wantedAddresses.Contains)
-                |> List.groupBy Event.addressOf
-                |> List.map (snd >> List.maxBy _.CreatedAt)
-            let heldAddresses = held |> List.choose Event.addressOf |> Set.ofList
+            // The newest version Ndk holds of each
+            let heldByAddress =
+                wanted
+                |> List.choose (fun (address, _) ->
+                    match Event.parseAddress address with
+                    | Some (kind, author, identifier) when kind = Kind.Article ->
+                        NdkClient.tryLatest kind author identifier model.Ndk |> Option.map (fun event -> address, event)
+                    | _ -> None)
+            let held = heldByAddress |> List.map snd
+            let heldAddresses = heldByAddress |> List.map fst |> Set.ofList
             let missing =
                 wanted
                 |> List.filter (fst >> heldAddresses.Contains >> not)
@@ -1159,10 +1158,9 @@ module App =
             cacheArticles fetchQuotedArticles addressed model
         | Home.RequestEvents eventIds ->
             // Notes Ndk holds are shown directly; only the others are fetched
-            let wanted = eventIds |> List.map EventId.toBytes |> Set.ofList
             let storedNotes =
-                NdkClient.events model.Ndk
-                |> List.filter (fun event -> isQuotable event && wanted.Contains (EventId.toBytes event.Id))
+                if eventIds.IsEmpty then []
+                else NdkClient.query [ Filter.all |> Filter.ids eventIds ] model.Ndk |> List.filter isQuotable
             let storedIds = storedNotes |> List.map (fun event -> EventId.toBytes event.Id) |> Set.ofList
             let missing = eventIds |> List.filter (fun eventId -> not (storedIds.Contains (EventId.toBytes eventId)))
             Cmd.batch [
@@ -1352,7 +1350,7 @@ module App =
     let private isLookedFor (target: Search.Target) (event: Event) =
         match target with
         | Search.Note (eventId, _, _) -> EventId.toBytes event.Id = EventId.toBytes eventId
-        | Search.Address (kind, author, identifier, _) -> isAt kind author identifier event
+        | Search.Address (kind, author, identifier, _) -> Event.hasAddress kind author identifier event
         | Search.Profile _ | Search.Nip05 _ | Search.Words _ -> false
 
     /// The newest notes of a list that Ndk holds, posted until a time if there is one. Ndk does
@@ -1360,27 +1358,31 @@ module App =
     /// it from here. Of the kinds the list shows (`noteListKinds`): an author's reposts too.
     let private storedNotesOf (source: NoteSource) (until: DateTime option) (model: Model) =
         let followed =
-            lazy (
-                Navigation.currentAccount model.Navigation
-                |> Option.map (fun account -> account.Following |> List.map authorIdToBytes |> Set.ofList)
-                |> Option.defaultValue Set.empty)
+            Navigation.currentAccount model.Navigation |> Option.map _.Following |> Option.defaultValue []
+        // What relays cannot tell, of what the filter finds
         let belongs (event: Event) =
             match source with
-            | ByAuthor author | ArticlesBy author -> AuthorId.equals event.PubKey author
+            | ByAuthor _ | ArticlesBy _ -> true
             // Their articles, and their reposts of articles
-            | FollowedArticles ->
-                followed.Value.Contains (authorIdToBytes event.PubKey)
-                && (event.Kind = Kind.Article || repostsArticle event)
+            | FollowedArticles -> event.Kind = Kind.Article || Repost.sharedKind event = Some Kind.Article
+            // In any case
             | WithHashtag hashtag -> hasHashtag hashtag event
             // Ndk records every relay that sent an event, even when it passed the event on once only
             | OnRelay relay ->
                 let relay = RelayInformation.normalizeUrl relay
                 NdkClient.seenOn event.Id model.Ndk |> List.exists (fun seen -> RelayInformation.normalizeUrl seen = relay)
-        NdkClient.events model.Ndk
-        |> List.filter (fun event ->
-            List.contains event.Kind (noteListKinds source)
-            && belongs event
-            && until |> Option.forall (fun until -> event.CreatedAt <= until))
+        let filter =
+            Filter.all
+            |> Filter.kinds (noteListKinds source)
+            |> fun filter ->
+                match source with
+                | ByAuthor author | ArticlesBy author -> Filter.authors [ author ] filter
+                | FollowedArticles -> Filter.authors followed filter
+                | WithHashtag _ | OnRelay _ -> filter
+            |> fun filter -> match until with Some until -> Filter.until until filter | None -> filter
+        // Without authors, the filter would ask for everyone's
+        (match source with FollowedArticles when followed.IsEmpty -> [] | _ -> NdkClient.query [ filter ] model.Ndk)
+        |> List.filter belongs
         // What a list of an author asks for by author is not spam, and a relay's feed shows the
         // relay as it is; a hashtag's notes may have been stored before the spam filter, or
         // before its web of trust
@@ -1427,8 +1429,8 @@ module App =
             | Some event -> withHints (EventId.toHex eventId) relays model, openFoundNote model "the note" (toFeedEvent (NdkClient.seenOn event.Id model.Ndk) event)
             | None -> lookUp target (noteFilter eventId) relays author model
         | Search.Find (Search.Address (kind, author, identifier, relays) as target) ->
-            // The latest version Ndk holds, as events are newest first
-            match NdkClient.events model.Ndk |> List.tryFind (isAt kind author identifier) with
+            // The newest version Ndk holds
+            match NdkClient.tryLatest kind author identifier model.Ndk with
             | Some event -> withHints (EventId.toHex event.Id) relays model, openFoundNote model "the event" (toFeedEvent (NdkClient.seenOn event.Id model.Ndk) event)
             | None -> lookUp target (addressFilter kind author identifier) relays (Some author) model
         | Search.Find (Search.Words text) ->
@@ -1482,12 +1484,11 @@ module App =
             Cmd.ofMsg (shown "Not published: the account has no secret key here.")
 
     /// The newest event of a kind of the account's that Ndk holds (one of its lists), shown in
-    /// Event Info: published from here or by a relay, as events are newest first
+    /// Event Info: published from here or by a relay
     let private inspectAccountList (model: Model) (kind: Kind) =
         match currentAccount model with
         | Some account ->
-            NdkClient.events model.Ndk
-            |> List.tryFind (fun event -> event.Kind = kind && AuthorId.equals event.PubKey account)
+            NdkClient.tryLatest kind account "" model.Ndk
             |> Option.map (fun event -> inspectInHome model event.Id)
             |> Option.defaultValue Cmd.none
         | None -> Cmd.none
@@ -1578,8 +1579,7 @@ module App =
             | Some account ->
                 // The list as published, signed already: no key is needed to send it again
                 let latest =
-                    NdkClient.events model.Ndk
-                    |> List.tryFind (fun event -> event.Kind = Kind.Contacts && AuthorId.equals event.PubKey account)
+                    NdkClient.tryLatest Kind.Contacts account "" model.Ndk
                 match latest, model.Settings.Follows.List.PublishedAt with
                 | Some event, Some shown when event.CreatedAt >= shown ->
                     let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
@@ -1617,8 +1617,7 @@ module App =
             | Some account ->
                 // The profile as published, signed already: no key is needed to send it again
                 let latest =
-                    NdkClient.events model.Ndk
-                    |> List.tryFind (fun event -> event.Kind = Kind.Metadata && AuthorId.equals event.PubKey account)
+                    NdkClient.tryLatest Kind.Metadata account "" model.Ndk
                 match latest, model.Settings.ProfileEditor.Profile.PublishedAt with
                 | Some event, Some shown when event.CreatedAt >= shown ->
                     let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
@@ -1704,8 +1703,7 @@ module App =
             | Some account ->
                 // The list as published, signed already: no key is needed to send it again
                 let latest =
-                    NdkClient.events model.Ndk
-                    |> List.tryFind (fun event -> event.Kind = Kind.RelayList && AuthorId.equals event.PubKey account)
+                    NdkClient.tryLatest Kind.RelayList account "" model.Ndk
                 match latest, model.Settings.AccountRelays.List.PublishedAt with
                 | Some event, Some shown when event.CreatedAt >= shown ->
                     let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
@@ -1848,10 +1846,7 @@ module App =
             |> List.filter (fun eventId -> not (model.Home.Feed.EventCache.ContainsKey (EventId.toBytes eventId)))
         if wanted.IsEmpty then Cmd.none
         else
-            let wantedKeys = wanted |> List.map EventId.toBytes |> Set.ofList
-            let held =
-                NdkClient.events model.Ndk
-                |> List.filter (fun event -> isQuotable event && wantedKeys.Contains (EventId.toBytes event.Id))
+            let held = NdkClient.query [ Filter.all |> Filter.ids wanted ] model.Ndk |> List.filter isQuotable
             let heldKeys = held |> List.map (fun event -> EventId.toBytes event.Id) |> Set.ofList
             wanted
             |> List.filter (fun eventId -> not (heldKeys.Contains (EventId.toBytes eventId)))
@@ -1929,11 +1924,8 @@ module App =
             let author = event.PubKey
             // Relays send older versions too: the newest Ndk holds, unless this one is newer
             let relays =
-                match messageRelaysOf author model.Ndk with
-                | Some relays when
-                    NdkClient.events model.Ndk
-                    |> List.exists (fun held -> held.Kind = Kind.DirectMessageRelays && AuthorId.equals held.PubKey author && held.CreatedAt > event.CreatedAt) ->
-                    relays
+                match NdkClient.tryLatest Kind.DirectMessageRelays author "" model.Ndk with
+                | Some newest when Event.replaces newest event -> PrivateMessage.Relays.relays newest.Tags
                 | _ -> PrivateMessage.Relays.relays event.Tags
             let isAccount = currentAccount model |> Option.exists (AuthorId.equals author)
             let model = if isAccount then followMessageRelays author relays model else model
@@ -2279,14 +2271,15 @@ module App =
                     storedProfiles
                     |> List.map (StoredProfileLoaded >> Cmd.ofMsg)
 
-                // 4. Show the stored notes of the contacts (Ndk keeps them newest first). The
-                //    feed does not show replies, so they do not count against the limit.
-                let contactKeys = contacts |> List.map AuthorId.toBytes |> Set.ofList
+                // 4. Show the stored notes of the contacts, newest first. The feed does not show
+                //    replies, so they do not count against the limit. Without contacts, the
+                //    filter would ask for everyone's.
                 let storedNotes =
-                    NdkClient.events model.Ndk
-                    |> List.filter (fun event ->
-                        isNote event && not (isReply event) && contactKeys.Contains (AuthorId.toBytes event.PubKey))
-                    |> List.truncate 200  // Limit to avoid overwhelming the UI
+                    if contacts.IsEmpty then []
+                    else
+                        NdkClient.query [ Filter.all |> Filter.kinds [ Kind.Text; Kind.Repost ] |> Filter.authors contacts ] model.Ndk
+                        |> List.filter (isReply >> not)
+                        |> List.truncate 200  // Limit to avoid overwhelming the UI
 
                 let storedNoteCmds =
                     storedNotes
@@ -2397,28 +2390,21 @@ module App =
         | ThreadShown note ->
             model.ThreadSubscription |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
             let root = NdkClient.tryEvent note.Id model.Ndk |> Option.bind (fun event -> ThreadTags.root event.Tags)
-            let threadIds = [ Some note.Id; root ] |> List.choose id |> List.map EventId.toBytes |> Set.ofList
             let isParent (eventId: EventId) = note.ReplyTo |> Option.exists (fun parent -> EventId.toBytes parent = EventId.toBytes eventId)
             // An article is named by its address too, in all its versions (NIP-22, NIP-25): by
             // what answers or reacts to it ("a"), and by every comment under it ("A")
             let address = FeedEvent.address note
             let rootAddress = FeedEvent.threadAddress note
-            let namesAddress (event: Event) =
-                event.Tags |> List.exists (function
-                    | Tag ("a", value :: _) -> Some value = address
-                    | Tag ("A", value :: _) -> Some value = rootAddress
-                    | _ -> false)
             // Ndk does not pass on the events it stored when relays send them again, so what it
-            // holds of the thread is read from it: what names the note or the thread's root, and
-            // the note the shown one replies to. A comment (NIP-22) names the root in its "E" tag,
-            // or its "A" tag. What names them may have been stored before the spam filter, or
-            // before its web of trust, so it goes through the filter again.
-            let parent, others = NdkClient.events model.Ndk |> List.partition (fun event -> isParent event.Id)
-            let named =
-                others
-                |> List.filter (fun event ->
-                    namesAddress event
-                    || ThreadTags.references event.Tags |> List.exists (fun eventId -> threadIds.Contains (EventId.toBytes eventId)))
+            // holds of the thread is read from it, as relays are asked for it (`threadFilters`):
+            // what names the note, its address or the thread's root, and the note the shown one
+            // replies to. What names them may have been stored before the spam filter, or before
+            // its web of trust, so it goes through the filter again; the parent, asked for by its
+            // id, does not.
+            let parent, named =
+                NdkClient.query (threadFilters note.Id root note.ReplyTo address rootAddress) model.Ndk
+                |> List.filter (fun event -> EventId.toBytes event.Id <> EventId.toBytes note.Id)
+                |> List.partition (fun event -> isParent event.Id)
             let stored =
                 parent @ NdkClient.accepted named model.Ndk
                 |> List.map (fun event ->
@@ -2847,9 +2833,7 @@ module App =
                     // Its lists' private items (NIP-51) are read with the key given
                     let storedLists =
                         [ Kind.MuteList; Kind.Bookmarks ]
-                        |> List.choose (fun kind ->
-                            NdkClient.events model.Ndk
-                            |> List.tryFind (fun event -> event.Kind = kind && AuthorId.equals event.PubKey account))
+                        |> List.choose (fun kind -> NdkClient.tryLatest kind account "" model.Ndk)
                         |> List.map (NostrListReceived >> Cmd.ofMsg)
                     { model with Messages = messages },
                     Cmd.batch [

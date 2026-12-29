@@ -8,10 +8,12 @@
 
     <ItemGroup>
         <Compile Include="EchoServer.fs" />
+        <Compile Include="FakeHttp.fs" />
         <Compile Include="ClientTests.fs" />
         <Compile Include="Bech32Tests.fs" />
         <Compile Include="Bolt11Tests.fs" />
         <Compile Include="Bolt12Tests.fs" />
+        <Compile Include="ZapTests.fs" />
         <Compile Include="PayloadEncryptionTests.fs" />
         <Compile Include="QueryBuildingTests.fs" />
         <Compile Include="ContentTests.fs" />
@@ -19,6 +21,8 @@
         <Compile Include="ArticleTests.fs" />
         <Compile Include="ProfileTests.fs" />
         <Compile Include="ReactionTests.fs" />
+        <Compile Include="RepostTests.fs" />
+        <Compile Include="ReplaceableTests.fs" />
         <Compile Include="CommentTests.fs" />
         <Compile Include="ThreadTagsTests.fs" />
         <Compile Include="AuthenticationTests.fs" />
@@ -28,7 +32,9 @@
         <Compile Include="RelayListTests.fs" />
         <Compile Include="ListTests.fs" />
         <Compile Include="RelayInformationTests.fs" />
+        <Compile Include="Nip05Tests.fs" />
         <Compile Include="BlossomTests.fs" />
+        <Compile Include="EventIndexTests.fs" />
         <Compile Include="NdkTests.fs" />
         <Content Include="TestData\nip17-*.json;TestData\nip59-*.json">
           <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

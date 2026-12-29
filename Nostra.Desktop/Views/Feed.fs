@@ -1492,7 +1492,7 @@ module Feed =
     /// The note a repost (kind 6) shares, when `events` hold it. A repost's card draws it as its
     /// own (`noteCard`): its content, its buttons and its menu are the note's.
     let repostedNote (events: Map<byte[], FeedEvent>) (event: FeedEvent) =
-        if not (NostrService.isRepost event.Kind) then None
+        if not (Repost.isKind event.Kind) then None
         else
             match contentParts event.Content with
             | [ Content.EventPart (reposted, _, _) ] -> events |> Map.tryFind (EventId.toBytes reposted)
@@ -1500,7 +1500,7 @@ module Feed =
 
     /// How much deeper than an event the notes it quotes are drawn: one level, except the note a
     /// repost shares, which its card draws as its own, at the repost's depth
-    let private quotesBelow (event: FeedEvent) = if NostrService.isRepost event.Kind then 0 else 1
+    let private quotesBelow (event: FeedEvent) = if Repost.isKind event.Kind then 0 else 1
 
     /// Whether a quote is asked for, to draw it: a note by its id, an article by its address. An
     /// naddr of another kind (a list, a live event...) names what no card draws: its short card
@@ -1609,7 +1609,7 @@ module Feed =
     /// and some notes are on no relay the app asks: a post a bridge brought from the fediverse is
     /// on the bridge's relays. `quoteDepth` is where the repost's quotes are drawn, so its note.
     let private withHeldNote (quoteDepth: int option) (repost: FeedEvent) (model: Model) =
-        if not (NostrService.isRepost repost.Kind) || (repostedNote model.EventCache repost).IsSome then model, []
+        if not (Repost.isKind repost.Kind) || (repostedNote model.EventCache repost).IsSome then model, []
         else
             match NostrService.heldByRepost repost with
             | None -> model, []
@@ -2539,7 +2539,7 @@ module Feed =
     /// click act on the note. Until the note arrives, the reposter alone says it is on its way.
     let rec noteCard dispatch (row: FeedRow) (quoteDepth: int) (author: UserProfile option) (bar: Types.IView option) (event: FeedEvent) : Types.IView<Border> =
         let isQuote = quoteDepth > 0
-        let isRepost = NostrService.isRepost event.Kind
+        let isRepost = Repost.isKind event.Kind
         let reposted = repostedNote row.Events event
         // What the card shows and acts on: the note a repost shares, or the event itself
         let note = reposted |> Option.defaultValue event

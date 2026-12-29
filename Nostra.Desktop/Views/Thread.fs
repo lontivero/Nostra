@@ -515,7 +515,7 @@ module Thread =
             ]
         | ZapRow (zap, sender, followed, apps) ->
             // A zap receipt is signed by the recipient's wallet service, not by who paid
-            let code = NostrService.codeFor zap.Id Kind.ZapReceipt None (fun () -> "") []
+            let code = Shareable.codeFor zap.Id Kind.ZapReceipt None (fun () -> "") []
             personRow feedDispatch apps code zap.Id zap.Sender sender followed [
                 TextBlock.create [
                     TextBlock.verticalAlignment VerticalAlignment.Center
@@ -529,10 +529,10 @@ module Thread =
                     ])
             ] zap.CreatedAt
         | RepostRow (repost, profile, followed, apps) ->
-            let code = NostrService.codeFor repost.Id Kind.Repost (Some repost.Author) (fun () -> "") []
+            let code = Shareable.codeFor repost.Id Kind.Repost (Some repost.Author) (fun () -> "") []
             personRow feedDispatch apps code repost.Id (Some repost.Author) profile followed [ mutedText "reposted" ] repost.CreatedAt
         | ReactionRow (reaction, profile, followed, pictures, apps) ->
-            let code = NostrService.codeFor reaction.Id Kind.Reaction (Some reaction.Author) (fun () -> "") []
+            let code = Shareable.codeFor reaction.Id Kind.Reaction (Some reaction.Author) (fun () -> "") []
             personRow feedDispatch apps code reaction.Id (Some reaction.Author) profile followed [
                 Common.reactionGlyph pictures 14.0 (NoteInteractions.emoji reaction) reaction.EmojiPicture
             ] reaction.CreatedAt

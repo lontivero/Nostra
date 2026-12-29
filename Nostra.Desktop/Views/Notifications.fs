@@ -410,17 +410,17 @@ module Notifications =
                 ])
         ])
 
-    /// The code the notification's event is known by, for "Open with" (`NostrService.codeFor`)
+    /// The code the notification's event is known by, for "Open with" (`Shareable.codeFor`)
     let private codeOf (card: Card) =
         let notification = card.Notification
         match card.Note, notification.Action with
         | Some row, _ -> NostrService.codeOf row.Event
-        | None, Reacted _ -> NostrService.codeFor notification.Id Kind.Reaction notification.From (fun () -> "") []
-        | None, Reposted -> NostrService.codeFor notification.Id Kind.Repost notification.From (fun () -> "") []
+        | None, Reacted _ -> Shareable.codeFor notification.Id Kind.Reaction notification.From (fun () -> "") []
+        | None, Reposted -> Shareable.codeFor notification.Id Kind.Repost notification.From (fun () -> "") []
         // A zap receipt is signed by the recipient's wallet service, not by who paid
-        | None, Zapped _ -> NostrService.codeFor notification.Id Kind.ZapReceipt None (fun () -> "") []
-        | None, DirectMessage -> NostrService.codeFor notification.Id Kind.Encrypted notification.From (fun () -> "") []
-        | None, _ -> NostrService.codeFor notification.Id Kind.Text notification.From (fun () -> "") []
+        | None, Zapped _ -> Shareable.codeFor notification.Id Kind.ZapReceipt None (fun () -> "") []
+        | None, DirectMessage -> Shareable.codeFor notification.Id Kind.Encrypted notification.From (fun () -> "") []
+        | None, _ -> Shareable.codeFor notification.Id Kind.Text notification.From (fun () -> "") []
 
     // The list keeps the view of its first render, and draws its rows as one kind of control
     let private rowView feedDispatch dispatch (card: Card) =

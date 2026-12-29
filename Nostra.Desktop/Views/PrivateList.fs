@@ -25,6 +25,8 @@ module PrivateList =
         Private: Private
         /// When the list shown was published; None while none is known
         PublishedAt: DateTime option
+        /// The id of the list shown; None while it is a change made here, not signed yet
+        PublishedId: EventId option
         Status: AccountList.Status
         /// What became of the list last published from here
         Delivery: string option
@@ -41,6 +43,7 @@ module PrivateList =
         Public = []
         Private = Read []
         PublishedAt = None
+        PublishedId = None
         Status = AccountList.Searching
         Delivery = None
     }
@@ -79,8 +82,8 @@ module PrivateList =
     let private change (publicTags: Tag list) (privateTags': Tag list) (model: Model) =
         if not (isEditable model) || (publicTags = model.Public && privateTags' = privateTags model) then model, None
         else
-            let publishedAt = AccountList.publicationTime DateTime.UtcNow model.PublishedAt
-            { model with Public = publicTags; Private = Read privateTags'; PublishedAt = Some publishedAt; Delivery = None },
+            let publishedAt = Event.replacementTime DateTime.UtcNow model.PublishedAt
+            { model with Public = publicTags; Private = Read privateTags'; PublishedAt = Some publishedAt; PublishedId = None; Delivery = None },
             Some { Public = publicTags; Private = privateTags'; PublishedAt = publishedAt }
 
     /// Adds an item, privately, at the end as NIP-51 says, unless the list holds it already
@@ -97,9 +100,9 @@ module PrivateList =
     /// read them. Only a newer one replaces the list shown, as relays send outdated ones, or the
     /// same one read with a key given since.
     let receive (event: Event) (items: Private) (model: Model) =
-        if AccountList.isNewer event model.PublishedAt then
-            { model with Public = event.Tags; Private = items; PublishedAt = Some event.CreatedAt }
-        elif model.PublishedAt = Some event.CreatedAt then
+        if AccountList.isNewer event model.PublishedAt model.PublishedId then
+            { model with Public = event.Tags; Private = items; PublishedAt = Some event.CreatedAt; PublishedId = Some event.Id }
+        elif model.PublishedId |> Option.exists (fun shown -> EventId.toHex shown = EventId.toHex event.Id) then
             match model.Private, items with
             | (Sealed | Unreadable _), Read _ -> { model with Private = items }
             | _ -> model

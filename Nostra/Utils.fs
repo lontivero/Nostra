@@ -18,7 +18,7 @@ module Utils =
     open System
 
     let toHex (bytes: byte[]) =
-        bytes |> Convert.ToHexString |> (fun s -> s.ToLower())
+        Convert.ToHexStringLower bytes
 
     let fromHex (str: string) = Convert.FromHexString str
 

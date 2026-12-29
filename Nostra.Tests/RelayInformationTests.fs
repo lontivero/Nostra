@@ -74,3 +74,31 @@ type ``Relay information documents (NIP-11)``() =
         RelayInformation.normalizeUrl " wss://nos.lol " |> should equal "wss://nos.lol"
         RelayInformation.normalizeUrl "wss://relay.example.com:443/" |> should equal "wss://relay.example.com"
         RelayInformation.normalizeUrl "wss://relay.example.com:4848/inbox/" |> should equal "wss://relay.example.com:4848/inbox"
+
+type ``Asking a relay for its document (NIP-11)``() =
+
+    let fetch (relay: string) (answer: FakeHttp.Request -> FakeHttp.Answer) =
+        let client, requests = FakeHttp.client (System.TimeSpan.FromMilliseconds 300.0) answer
+        RelayInformation.fetch client relay |> Async.RunSynchronously, List.ofSeq requests
+
+    [<Fact>]
+    let ``The document comes with its JSON as the relay wrote it`` () =
+        let json = """{"name":"nos.lol","supported_nips":[1,11]}"""
+        let fetched, _ = fetch "wss://nos.lol" (fun _ -> FakeHttp.Respond (System.Net.HttpStatusCode.OK, json))
+        fetched |> Result.map (fun (document, written) -> document.Name, written) |> should equal (Ok (Some "nos.lol", json): Result<string option * string, string>)
+
+    // nostr.wine answered 403 to a request without a User-Agent
+    [<Fact>]
+    let ``The request accepts a relay document and names the app`` () =
+        let _, requests = fetch "wss://nos.lol" (fun _ -> FakeHttp.Respond (System.Net.HttpStatusCode.OK, "{}"))
+        requests |> List.map (fun request -> request.Url.AbsoluteUri, request.Accept, request.UserAgent)
+        |> should equal [ "https://nos.lol/", "application/nostr+json", Client.userAgent ]
+
+    [<Fact>]
+    let ``What goes wrong is said`` () =
+        let failure relay answer = fetch relay answer |> fst |> Result.map ignore
+        failure "https://nos.lol" (fun _ -> FakeHttp.Never) |> should equal (Error "its address is not a relay's (wss:// or ws://)": Result<unit, string>)
+        failure "wss://nos.lol" (fun _ -> FakeHttp.Respond (System.Net.HttpStatusCode.Forbidden, "")) |> should equal (Error "it answered 403 Forbidden": Result<unit, string>)
+        failure "wss://nos.lol" (fun _ -> FakeHttp.Respond (System.Net.HttpStatusCode.OK, "<html></html>"))
+        |> should equal (Error "it answered with something that is not a relay information document": Result<unit, string>)
+        failure "wss://nos.lol" (fun _ -> FakeHttp.Never) |> should equal (Error "it did not answer in time": Result<unit, string>)

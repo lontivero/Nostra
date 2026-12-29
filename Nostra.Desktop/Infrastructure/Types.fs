@@ -632,18 +632,14 @@ module AccountList =
         /// The relays answered, or took too long
         | Searched
 
-    /// When a list published now is dated: in whole seconds, as events are, and after the list it
-    /// replaces. Of two versions of a replaceable event, relays keep the later one, and of two
-    /// dated the same second, the one with the lower id: a quick second change could be lost.
-    let publicationTime (now: DateTime) (publishedAt: DateTime option) =
-        let now = DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc)
-        match publishedAt with
-        | Some known when now <= known -> known.AddSeconds 1.0
-        | _ -> now
-
-    /// Whether a version of the list is newer than the one shown: relays send outdated ones
-    let isNewer (event: Event) (publishedAt: DateTime option) =
-        publishedAt |> Option.forall (fun known -> event.CreatedAt > known)
+    /// Whether a version of the list replaces the one shown (`Event.replaces`): relays send
+    /// outdated ones. The one shown has no id while it is a change made here (`publishedId`):
+    /// it is signed as it is published, after the change.
+    let isNewer (event: Event) (publishedAt: DateTime option) (publishedId: EventId option) =
+        match publishedAt, publishedId with
+        | None, _ -> true
+        | Some known, Some id -> Event.replacesAt (event.CreatedAt, event.Id) (known, id)
+        | Some known, None -> event.CreatedAt > known
 
 /// What the account's mute list (NIP-51, kind 10000) hides, its public and private items alike:
 /// notes, comments and reposts in the feed, threads, lists of notes and Search, notifications and

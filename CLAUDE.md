@@ -8,7 +8,7 @@ records instead of classes, pipelines, Option/Result, companion modules next to 
 
 | Project | What it is | Depends on |
 |---|---|---|
-| `Nostra` | Protocol: keys, events, tags, filters (NIP-50 search: `Filter.search`), NIP-19 (`Shareable`, naddr included), NIP-13 proof of work (`Event.proofOfWork`, mined with `Event.withProofOfWork`), NIP-11 relay information (`RelayInformation`), NIP-02 follow lists (`FollowList`: who a list follows, and following or unfollowing an author while keeping its other tags), NIP-65 relay lists (`RelayList`: its relays and their use, changing one while keeping the other tags, and `parseUrl` for what a user types), lists of "relay" tags (`RelayTags`, NIP-51: the relays someone receives private messages on, kind 10050, or searches on, kind 10007 `Kind.SearchRelays`), profiles (`Profile`; `Profile.Fields` reads and changes the text fields of a kind 0's content, keeping its other fields as written, and the deprecated `displayName` and `username` with theirs), NIP-51 lists with private items (`Lists.fs`: `PrivateItems` encrypts a list's private tags for its author with NIP-44 and reads them, NIP-04 too; `MuteList`, kind 10000 `Kind.MuteList`, its authors, hashtags, words and threads; `BookmarkList`, kind 10003 `Kind.Bookmarks`, its notes and articles: `BookmarkList.Item`, a note by its id ("e"), an article by its address ("a"), every version), NIP-25 reactions (`Event.createReaction`, with an "a" tag for an event with an address), NIP-18 generic reposts (`Kind.GenericRepost`, kind 16: of an event other than a text note, such as an article) and NIP-09 deletion requests (`Event.createDeletionRequest`), NIP-22 comments (`Event.createComment`: "A"/"E", "K", "P" name the root, "a" and "e", "k", "p" the parent; a comment on a comment keeps its root), threads (`ThreadTags`, NIP-10 and NIP-22: a note's or comment's `parent`, `root` and `references`, and `rootTag` the root tag a reply copies, which `Event.createReplyEvent` writes), events' addresses (`Event.addressOf`, `Event.address`: "kind:pubkey:d", NIP-01, read with `Event.parseAddress`), NIP-30 custom emoji (`CustomEmoji`: `ofTags` the pictures of an event's "emoji" tags by shortcode, `split` a text where it writes one, `ofReaction`, `tag`), NIP-42 logins (`Event.createAuthentication`, kind 22242, sent with `RelayClient.authenticate` as `CMAuth`; a relay's challenge is `RMAuth`), private messages (see below), note content (`Content`, `Markdown`; `Markdown.withoutHtml`; `Markdown.referenceTags` the tags a note needs for what its Markdown shows), NIP-23 articles (`Article`, kind 30023 `Kind.Article`: `ofTags` its "d" (`Identifier`), title, summary, picture and first publication, `text` its Markdown without HTML, `body` its blocks without the title heading and picture its head shows), relay client (it sends a User-Agent, `Client.userAgent`: nostr.wine refused a websocket without one, with 403), Blossom media servers (`Blossom`, see below), Lightning invoices and offers (`Bolt11`, `Bolt12`, see below) | none |
+| `Nostra` | Protocol: keys, events, tags, filters (NIP-50 search: `Filter.search`; the versions of what an naddr names: `Filter.address`; `Filter.matches` whether an event matches a filter, as NIP-01 says relays judge it), NIP-19 (`Shareable`, naddr included; `Shareable.codeFor` and `codeOf`, the code other apps know an event by: a profile's npub, a replaceable or addressable event's naddr, else its nevent), NIP-13 proof of work (`Event.proofOfWork`, mined with `Event.withProofOfWork`), NIP-11 relay information (`RelayInformation`; `fetch` asks a relay for its document, with the Accept and User-Agent relays want), NIP-02 follow lists (`FollowList`: who a list follows, and following or unfollowing an author while keeping its other tags), NIP-65 relay lists (`RelayList`: its relays and their use, changing one while keeping the other tags, and `parseUrl` for what a user types), lists of "relay" tags (`RelayTags`, NIP-51: the relays someone receives private messages on, kind 10050, or searches on, kind 10007 `Kind.SearchRelays`), profiles (`Profile`; `Profile.Fields` reads and changes the text fields of a kind 0's content, keeping its other fields as written, and the deprecated `displayName` and `username` with theirs), NIP-51 lists with private items (`Lists.fs`: `PrivateItems` encrypts a list's private tags for its author with NIP-44 and reads them, NIP-04 too; `MuteList`, kind 10000 `Kind.MuteList`, its authors, hashtags, words and threads; `BookmarkList`, kind 10003 `Kind.Bookmarks`, its notes and articles: `BookmarkList.Item`, a note by its id ("e"), an article by its address ("a"), every version), NIP-25 reactions (`Event.createReaction`, with an "a" tag for an event with an address; `Reaction.create` adds a custom emoji's picture; read with `Reaction.reactedEvent`, the last "e", `reactedAuthor`, the last "p", `reactedAddress` and `emojiPicture`), NIP-18 reposts (`Event.createRepost`; generic reposts, `Kind.GenericRepost`, kind 16: of an event other than a text note, such as an article; read with `Repost`: `isKind` 6 or 16, `sharedEvent`, `heldEvent` the event its content holds when it is the one named and its signature holds, `sharedAuthor`, `sharedKind`, `sharedAddress`), NIP-57 zap receipts (`Zap.ofReceipt`: who paid, how much, from the invoice's prefix (`Bolt11.amountMillisats`) or else the amount the request asked, the comment and the event zapped), NIP-05 addresses (`Nip05`: `parse` what is typed, `lookup` the key a domain gives a name, following no redirection, as NIP-05 says) and NIP-09 deletion requests (`Event.createDeletionRequest`), NIP-22 comments (`Event.createComment`: "A"/"E", "K", "P" name the root, "a" and "e", "k", "p" the parent; a comment on a comment keeps its root), threads (`ThreadTags`, NIP-10 and NIP-22: a note's or comment's `parent`, `root` and `references`, and `rootTag` the root tag a reply copies, which `Event.createReplyEvent` writes), events' addresses (`Event.addressOf`, `Event.address`: "kind:pubkey:d", NIP-01, read with `Event.parseAddress`; `Event.hasAddress` whether an event is a version of one), kinds by their number (`Kind.isReplaceable`, `isAddressable`, `isEphemeral`) and which version of a replaceable or addressable event replaces another (`Event.replaces`: the later, or of one second the lower id, as relays keep them; `Event.newestVersion` of several; `Event.replacementTime` dates a new version in whole seconds, after the one it replaces), NIP-30 custom emoji (`CustomEmoji`: `ofTags` the pictures of an event's "emoji" tags by shortcode, `split` a text where it writes one, `ofReaction`, `tag`), NIP-42 logins (`Event.createAuthentication`, kind 22242, sent with `RelayClient.authenticate` as `CMAuth`; a relay's challenge is `RMAuth`), private messages (see below), note content (`Content`, `Markdown`; `Markdown.withoutHtml`; `Markdown.referenceTags` the tags a note needs for what its Markdown shows), NIP-23 articles (`Article`, kind 30023 `Kind.Article`: `ofTags` its "d" (`Identifier`), title, summary, picture and first publication, `text` its Markdown without HTML, `body` its blocks without the title heading and picture its head shows), relay client (it sends a User-Agent, `Client.userAgent`: nostr.wine refused a websocket without one, with 403), Blossom media servers (`Blossom`, see below), Lightning invoices and offers (`Bolt11`, `Bolt12`, see below) | none |
 | `Nostra.Ndk` | Relay pool, accounts, subscriptions, dedup, event store. One file: `Library.fs` | Nostra |
 | `Nostra.Desktop` | Avalonia + FuncUI Elmish client | Nostra, Nostra.Ndk |
 | `Nostra.Relay` | sqlite relay | Nostra |
@@ -177,10 +177,20 @@ The file is split into modules, in this order:
   stored nor recorded again), or a search would miss what the feed shows. The executor asks the
   published state (`wantsEventsAgain`), so the agent does not hear of every copy relays send.
 - `EventStore`: a JSONL file of events, loaded at startup. Of replaceable events (NIP-01: profiles,
-  follow lists, relay lists...) it keeps only each author's newest of each kind (`replaces`): an older
+  follow lists, relay lists...) it keeps only each author's newest of each kind (`Event.replaces`): an older
   one is not saved, and loading leaves out the ones replaced, writing the file again without them
   once they take a tenth of it (`rewriteShare`). Signatures are checked once, as events arrive from
   relays (`Nostra.Client`'s `receiveMessage`), and not again when the store is loaded.
+- `EventIndex`: the events Ndk holds (`State.Events`), newest first, found by id, author, kind and
+  single-letter tag, as a relay finds them for a filter. `query` answers NIP-01 filters
+  (`Filter.matches`, each filter's limit applied, newest first; a NIP-50 search is not judged) from
+  the fewest candidates: its ids, or the smallest of its authors', kinds' and tags' lists (thousands
+  of authors are not looked up when another way holds fewer events). `tryFind` by id, `tryLatest`
+  the newest version of a replaceable or addressable event (`Event.newestVersion`). It holds an
+  event once. Immutable, so each published state holds its own. The tags of follow lists (kind 3)
+  are not indexed: 1,813 of them held 1,085,000 of the 1,195,000 tags of a store of 24,700 events,
+  and nothing asks for lists by their "p". A filter by tag that does not leave kind 3 out looks
+  through the follow lists too. The index of that store took 290 ms to build and 14 MB.
 - `ImageCache` (the picture of each profile a relay sends, unless `SetProfilePictureDownloads false`:
   one file per author, with the URL it came from in a `.url` file beside it. A profile whose
   picture URL differs from the saved one gets its new picture, which replaces the old file. A
@@ -192,7 +202,8 @@ The file is split into modules, in this order:
 - `Update.update`: a pure function from `Msg` and `LibraryState` to the new state and a list of `Effect`s.
 - `EffectExecutor`: runs the effects.
 - `Library`: a `MailboxProcessor` agent exposed as a record of functions (`Subscribe`, `Publish`,
-  `AddAccount`, `GetEvents`, `GetUsers`...).
+  `AddAccount`, `GetEvents`, `GetUsers`...). Its reads of the events: `Query` (filters), `TryGetEvent`,
+  `TryGetLatest` and `GetEvents` (all, newest first).
 
 Concepts:
 - **Relay reasons**: a relay stays connected while it has a reason. The reasons are
@@ -227,7 +238,7 @@ Concepts:
   lost). A subscription made again with the same id forgets both records for it: the relays answer anew.
 - `State.Users`: the latest profile, contacts and relay list of each author, keyed by pubkey bytes.
   Each remembers the event it was read from (`ProfileFrom`, `FollowsFrom`, `RelaysFrom`, a `Stamp`),
-  and only an event that replaces it (`EventStore.replaces`: later, or the lower id in the same
+  and only an event that replaces it (`Event.replaces`: later, or the lower id in the same
   second) changes it: relays send outdated versions, which used to replace newer ones in any order.
   `holdsUserMetadata` says whether an event is the one kept.
   A follow list is kept as the bytes of its keys (`UserMetadata.Follows`, set with `withFollows`),
@@ -291,7 +302,7 @@ Concepts:
   - A fake `RelayClient` in a test has an `authenticate`; `wantingLogin` in `NdkTests.fs` is a
     fake relay that wants a login for everything.
 - The agent is asynchronous: state read right after a dispatch may not include it yet. The agent
-  publishes its state after each message, and the reads (`GetState`, `GetEvents`, `GetUsers`,
+  publishes its state after each message, and the reads (`GetState`, `Query`, `GetEvents`, `GetUsers`,
   `Accepted`...) return that copy at once, without waiting for the messages queued before them:
   the UI thread used to wait behind hundreds of relay events at startup.
 - Callbacks (events, EOSE, all-EOSE, notices, publish answers) go through one queue (`notifier`)
@@ -310,7 +321,7 @@ wiring in `MainWindow`. Folders, in compile order:
   is a secret too). A box that wants someone's public key refuses a secret key with
   `TypedKey.secretRefusal` and clears it (`holdsSecret`, which also hides it as it is typed in the
   account form). `Account` (with `Account.parseKey` for nsec, npub, nprofile or hex public key, through `TypedKey.read`),
-  `FeedEvent` (with `Media`, what its "imeta" tags say of the files it links to: `Content.mediaOf`, and `Emoji`, the pictures of its custom emoji: `CustomEmoji.ofTags`, and `Hashtags` and `Root`, its "t" tags and its thread, which a mute list can hide, and `Article`, what an article's tags say, see Articles, and `ReplyToAddress` and `RootAddress`, the addresses a comment's "a" and "A" tags name, and `RepostedAddress`, the address a generic repost's "a" tag names; `FeedEvent.address` an article's own, `threadAddress` its thread's, `listKey` what a list shows once), `AppPage`, `NoteSource` (what a list of notes shows), the relay and stats types, `AccountList` (what Settings' lists of the account share: their search `Status`, `publicationTime`, `isNewer`), and what others did with a note:
+  `FeedEvent` (with `Media`, what its "imeta" tags say of the files it links to: `Content.mediaOf`, and `Emoji`, the pictures of its custom emoji: `CustomEmoji.ofTags`, and `Hashtags` and `Root`, its "t" tags and its thread, which a mute list can hide, and `Article`, what an article's tags say, see Articles, and `ReplyToAddress` and `RootAddress`, the addresses a comment's "a" and "A" tags name, and `RepostedAddress`, the address a generic repost's "a" tag names; `FeedEvent.address` an article's own, `threadAddress` its thread's, `listKey` what a list shows once), `AppPage`, `NoteSource` (what a list of notes shows), the relay and stats types, `AccountList` (what Settings' lists of the account share: their search `Status`, `isNewer`), and what others did with a note:
   `Reaction` (with the `Address` its "a" tag names), `Zap`, `NoteRepost`, collected per note in
   `NoteInteractions` (by the id they name, and by the address when they name one: `ofEvent` gives
   what was done with an article in any of its versions; `reactionsBy` an author,
@@ -378,20 +389,24 @@ wiring in `MainWindow`. Folders, in compile order:
   A relay's feed is not judged at all: its first rule accepts what comes on it (`isRelayFeedSubscription`,
   ids prefixed "notes-relay-"). `isUncurated` names both. Nothing shows hidden notes yet. `seenOn` gives the relays a note came from. `subscribeOn` also sends a subscription to the
   relays it names (up to 8), which Ndk connects for it, and `subscribeOnly` sends it to them alone.
+  What Ndk holds is read with `query` (filters, as relays are asked: a stored read asks Ndk what
+  its subscription asks relays), `tryEvent` and `tryLatest` (an account's list, an naddr's newest
+  version). `Filter.authors []` and `Filter.ids []` name nothing, so they match everyone's events:
+  a read of an empty list of authors or ids must not ask.
 - `Infrastructure/NostrService.fs`: filters and subscriptions (`fetchAccountMetadata`,
-  `subscribeMetadataOnly`, `subscribeEventsOnly`, `subscribeThread`, `subscribeSeenOn`,
+  `subscribeMetadataOnly`, `subscribeEventsOnly`, `subscribeThread` (with `threadFilters`), `subscribeSeenOn`,
   `subscribeAuthorPage`, `subscribeNoteList`, `subscribeFollowedArticles`, `subscribeLookup`, `subscribeSearch`, `fetchProfiles`, `fetchEvents`, `fetchFollowLists`,
   `subscribeNotifications`, `subscribeOwnReactions`, `fetchNotifiedNotes`, `fetchBookmarkedNotes`, `fetchQuotedArticles`, `subscribeMessages`,
-  `fetchMessageRelays`; `noteFilter`, `hasHashtag`, and for an naddr `addressFilter` and `isAt`),
-  private messages (`messageRelaysOf`, `isGiftWrapFor`, `openGiftWraps`), reposts (`isRepost`: kinds
-  6 and 16; `repostedEventOf`, the event a repost holds, its signature checked; `repostsArticle`),
+  `fetchMessageRelays`; `noteFilter`, `hasHashtag`, and for an naddr `addressFilter`, over `Filter.address`),
+  private messages (`messageRelaysOf`, `isGiftWrapFor`, `openGiftWraps`), reposts (read with Nostra's `Repost`;
+  `heldByRepost`, the event a repost holds as a feed item, its signature checked),
   `subscriptionPurpose` (what one of the app's subscriptions is for, in words, by its id's prefix:
   a new kind of subscription needs a line there),
   `classifyEvent` (a follow list read with `FollowList.follows`, a relay list with `RelayList.relays`), `notificationOf` (with `mayNotify`, its cheap check), reactions, reposts and zap receipts
-  (`zapOf`, `bolt11Sats`), signing `Publication`s (with proof of work), NIP-05, relay information documents
-  (`fetchRelayDocument`, NIP-11; some relays refuse a request without a User-Agent), URL previews and full-size pictures
+  (`zapOf`, from `Zap.ofReceipt`), signing `Publication`s (with proof of work), NIP-05 (`lookupNip05`, `Nip05.lookup` with a client of its own), relay information documents
+  (`fetchRelayDocument`, NIP-11: `RelayInformation.fetch`, its JSON indented), URL previews and full-size pictures
   for the image viewer (`downloadPicture`), uploads to the account's media servers (`uploadMedia`),
-  and the NIP-19 code other apps know an event by (`codeFor`, `codeOf`, see Open with).
+  and the NIP-19 code other apps know an event of the feed by (`codeOf`, see Open with).
   - A link to a post on X (`tweetId`) is read with X's oEmbed API (publish.x.com/oembed): x.com's
     pages have their meta tags only for the crawlers X knows. Its picture is X's media preview
     (jf.x.com/images/media-preview/<id>), asked for only when the post has a pic.x.com link. The
@@ -472,7 +487,7 @@ wiring in `MainWindow`. Folders, in compile order:
   account's emoji once it reacted, see Reactions), and so is the bookmark at its bottom right
   (`Feed.bookmarkButton`, filled once bookmarked; also on the right of a thread's counts row; see
   Mute list and bookmarks).
-  - A repost (kind 6, or a generic repost of an article, kind 16: `NostrService.isRepost`) is one
+  - A repost (kind 6, or a generic repost of an article, kind 16: `Repost.isKind`) is one
     card with the note it shares (`Feed.repostedNote`), as Amethyst
     draws a boost, not a card around a quote. The reposter's picture has the note author's,
     smaller, over its bottom right corner, in a ring of `Colors.contentBackground`
@@ -561,8 +576,8 @@ wiring in `MainWindow`. Folders, in compile order:
     nothing itself. Expired, it says so in the error color and Pay is disabled with the reason; a
     timer (`DispatcherTimer.RunOnce`, set as the card is made) turns it so as it expires on
     screen, hiding the QR code. A press on the card is its own: it opens no thread. Plain text
-    says "[lightning invoice: 2,121 sats]". Zap receipts' amounts are still read from the prefix
-    alone (`NostrService.bolt11Sats`).
+    says "[lightning invoice: 2,121 sats]". Zap receipts' amounts are read from the prefix
+    alone (`Bolt11.amountMillisats`, by `Zap.ofReceipt`): a receipt names an invoice paid already.
     A Lightning offer (`Content.OfferPart`) has the same card (`LightningInvoice.offerCard`, both
     made by its private `view`): "Lightning Offer", its amount ("each" when one payment buys
     several; in another currency, "100.00 USD" with a line saying the wallet converts it), its
@@ -649,13 +664,14 @@ button (`Feed.InspectEvent`, see Event Info).
   the note in it. The feed stays, hidden, so its scroll position is kept. Back goes to the previous
   note (`Thread.Model.History`), then closes the page.
 - App's `ThreadShown` replaces `ThreadSubscription` (`subscribeThread`, ids prefixed "thread-"), and
-  first sends what Ndk stored of the thread: Ndk does not pass on stored events when relays resend them.
+  first sends what Ndk stored of the thread, read with the same filters (`threadFilters`): Ndk does
+  not pass on stored events when relays resend them.
 - Notes from a thread subscription go to `Feed.ThreadNotesReceived`: cached and counted, not shown
   in the feed. Reposts, reactions and zaps from any subscription go to `Feed.Interactions`.
 - Comments (NIP-22, `Kind.Comment`, 1111) show as replies: some clients (Ditto) answer notes with
   them. "e" names the parent (`ThreadTags.parent`), "E" the root (`ThreadTags.root`); relays tell
   `#E` from `#e`, so `subscribeThread` also asks for the comments whose "E" is the thread's root, and
-  `ThreadTags.references` reads both tags for what Ndk stored. A comment that answers no event (a web
+  `ThreadTags.references` reads both tags. A comment that answers no event (a web
   page) is dropped (`classifyEvent`).
 - Comments on an article name it by its address: "A" the root (`FeedEvent.RootAddress`), "a" the
   parent (`ReplyToAddress`), with "e" the version commented on. A thread that starts with an article
@@ -811,7 +827,7 @@ Event Info (`Feed.InspectEvent`).
 - The profile comes from the feed's caches (`Feed.profileOf`). The rest (`Author.Details`) is read
   from Ndk's `tryUser` by `App.authorDetails`: the banner of the latest profile, the relay list and
   the follow list, compared with `currentAccount` and `Home.FollowedAuthors`, and the events of the
-  Events card, from `NdkClient.events`.
+  Events card, from `NdkClient.query` (the newest version of each kind, `Event.newestVersion`).
 - App's `AuthorShown` opens a subscription for the author's latest profile, follow list, relay list
   and media server list (`subscribeAuthorPage`, ids prefixed "author-"). Only its profiles go on to
   the app: a follow list must not be taken for the account's on the account's own page. Every relay
@@ -879,7 +895,7 @@ with the sidebar pages' header. What its cards open goes to Home through `FromAr
   reposts (NIP-18, kind 16) with a "k" tag of 30023, a page of each. Clients repost an article so
   (kind 6 is for text notes): 29 of 29 on nos.lol and relay.primal.net had "e", "p" and "k", 28
   an "a", and 23 held the article in their content.
-- A generic repost is drawn as a repost (`NostrService.isRepost`): "X reposted", then the article's
+- A generic repost is drawn as a repost (`Repost.isKind`): "X reposted", then the article's
   head. The article it holds, when its signature holds, goes to the feed's cache with the repost
   (`Feed.withHeldNote`, as for any repost); otherwise it is asked for by id, as a quote.
 - Each article once (`FeedEvent.listKey`: its address, or the address its repost names): the
@@ -976,7 +992,7 @@ They are saved in settings.json (`SettingsStore`).
 **Open with** (Settings > Content, "Opening events", `Applications.fs`). Applications are pairs of
 a name and a URI (`ExternalApp`, in `Types.fs`): an event opens in the browser at the URI followed
 by its NIP-19 code, so ("njump.me", "https://njump.me/") opens https://njump.me/nevent1...
-- The code (`NostrService.codeFor`, `codeOf` for a `FeedEvent`): a profile's npub; the naddr of
+- The code (`Shareable.codeFor`, `NostrService.codeOf` for a `FeedEvent`): a profile's npub; the naddr of
   a replaceable event (kinds 3, 10000-19999: an empty "d") or an addressable one (30000-39999, its
   "d" read from the JSON); else the nevent, with its author, kind and two of its relays. A zap
   receipt's nevent names no author: its wallet service signed it.
@@ -1071,12 +1087,12 @@ Unfollow. "Info", beside "Broadcast", shows the list's event in Event Info.
   (`Nostra.FollowList`) and keeps the rest: the relays and petnames of the others, tags of other
   kinds and the content (where old clients put their relays). The account's list comes as
   `ListReceived` (the event, from `NostrListReceived`: Ndk's stored one at `showAccount`,
-  then the relays'), which keeps the newest version only (`PublishedList.receive`).
+  then the relays'), which keeps the newest version only (`PublishedList.receive`, `AccountList.isNewer`: by `Event.replaces`, as relays judge, so of one second the lower id; a change made here has no id, `PublishedId`, until it is signed, and only a later version replaces it).
 - `Searching` until every relay answered the account-metadata subscription or 10 s went by
   (`AccountMetadataEnded`, `AccountListsSearchEnded`). The stored list shows meanwhile, but cannot
   change: a newer one published by another client may still be on its way, and the list published
   would replace it, losing what was followed there. A stored list does not end the search.
-- A change is dated by `PublishedList.change` (`AccountList.publicationTime`: whole seconds, a
+- A change is dated by `PublishedList.change` (`Event.replacementTime`: whole seconds, a
   second after the version it replaces) and taken as published at once, so two quick changes
   cannot be dated the same second, which relays break by the lower id.
 - `PublishedList` also draws what the lists' heads share, in Settings and on the Bookmarks page:
@@ -1090,7 +1106,7 @@ Unfollow. "Info", beside "Broadcast", shows the list's event in Event Info.
   (`Home.ChangeFollow`; a new follow names one of their write relays). Following the author just
   unfollowed, from anywhere, puts back their old tags too.
 - Each change is published at once (`ListChanged`, Settings' `FollowListChanged`, the publication
-  `ReplaceableList` of kind 3), dated as the media servers' list is (`AccountList.publicationTime`), with the account's proof
+  `ReplaceableList` of kind 3), dated as the media servers' list is (`Event.replacementTime`), with the account's proof
   of work, to the app's enabled relays and the account's write relays. Ndk does not pass on what
   is published from here, so App also sends `NostrContactsReceived` with the new list: the feed
   subscribes again, and `Home.FollowedAuthors` (`SetFollowed`, what author pages show) follows it.
@@ -1115,7 +1131,7 @@ address name@domain (`Field.problemOf`); Save waits for them and for uploads.
 - Save writes only the fields changed since editing began (`changes`, trimmed; a field left as it
   was stays as written), into the content as it is then (`Profile.Fields.withChanges`): an empty
   field is taken out, and the fields the form does not edit (other clients', lud06...) and the tags
-  (NIP-39 "i"...) are kept. Dated by `AccountList.publicationTime`, it is published as a
+  (NIP-39 "i"...) are kept. Dated by `Event.replacementTime`, it is published as a
   `ReplaceableList` of kind 0 with the account's proof of work, to the app's enabled relays and the
   account's write relays (Settings' `ProfileChanged`). App also sends `StoredProfileLoaded` with it
   (Ndk downloads the pictures of relays' profiles only, and the app then has its picture downloaded):
@@ -1265,7 +1281,7 @@ naddr (alone, after `nostr:`, or in a link), a hex public key or a NIP-05 addres
 words to search for (`Words`). An nsec is refused and cleared from the box. Search finds nothing
 itself: `Find` makes App open the page, or search.
 - A profile opens its author page (`Feed.ViewAuthor`), and so does an naddr of kind 0. A NIP-05
-  address is resolved first (`Nip05Resolved`).
+  address (`Nip05.parse`: "foo@bar" is words, as its domain has no dot) is resolved first (`Nip05Resolved`).
 - A note or an naddr's event opens as a thread (`Feed.ViewThread`), from Ndk's store when it is
   there. Otherwise App's `Lookup` asks once (`subscribeLookup`, ids prefixed "lookup-", its events
   only for the lookup): the relays the app reads, the ones the code names and the author's write

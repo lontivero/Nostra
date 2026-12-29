@@ -121,9 +121,9 @@ type ``State tests``() =
 
         let events =
             []
-            |> State.insertSorted event2
-            |> State.insertSorted event1
-            |> State.insertSorted event3
+            |> EventIndex.insertSorted event2
+            |> EventIndex.insertSorted event1
+            |> EventIndex.insertSorted event3
 
         events |> List.length |> should equal 3
         events.[0].Content |> should equal "newest"
@@ -388,13 +388,12 @@ type ``Multi-relay coordination``() =
 
         // Receive same event from first relay
         let state1, _ = update (EventReceived (testUri1, "feed", event)) state
-        state1.Events |> List.length |> should equal 1
+        EventIndex.count state1.Events |> should equal 1
 
-        // Receive same event from second relay - should not add duplicate
-        // Note: In real usage, SeenEvents would filter this before EventReceived is dispatched
-        // This tests that state correctly handles the event storage
+        // Receive it from the second relay: SeenEvents passes an event on once, and the index
+        // holds it once even when it comes again
         let state2, _ = update (EventReceived (testUri2, "feed", event)) state1
-        state2.Events |> List.length |> should equal 2 // Events list doesn't dedupe (SeenEvents does)
+        EventIndex.count state2.Events |> should equal 1
 
     [<Fact>]
     let ``Subscribe broadcasts to all connected relays`` () =
@@ -811,11 +810,11 @@ type ``Event timeline management``() =
                 let newS, _ = update (EventReceived (testUri1, "feed", e)) s
                 newS) state
 
-        finalState.Events |> List.length |> should equal 4
-        finalState.Events.[0].Content |> should equal "Alice's latest"
-        finalState.Events.[1].Content |> should equal "Bob's reply"
-        finalState.Events.[2].Content |> should equal "Alice's post"
-        finalState.Events.[3].Content |> should equal "Bob's first"
+        EventIndex.count finalState.Events |> should equal 4
+        (EventIndex.toList finalState.Events).[0].Content |> should equal "Alice's latest"
+        (EventIndex.toList finalState.Events).[1].Content |> should equal "Bob's reply"
+        (EventIndex.toList finalState.Events).[2].Content |> should equal "Alice's post"
+        (EventIndex.toList finalState.Events).[3].Content |> should equal "Bob's first"
 
 
 type ``Complete user session workflow``() =
@@ -1140,7 +1139,7 @@ type ``Publishing to chosen relays``() =
 
         publishEffects effects |> List.length |> should equal 1
         connectEffects effects |> should be Empty
-        state.Events |> List.map _.Id |> should equal [event.Id]
+        EventIndex.toList state.Events |> List.map _.Id |> should equal [event.Id]
         effects |> List.exists (function PersistEvent _ -> true | _ -> false) |> should equal true
         effects |> List.exists (function MarkSeen _ -> true | _ -> false) |> should equal true
 
@@ -1254,7 +1253,7 @@ type ``Publishing to chosen relays``() =
 
         let finalState, effects = update (PublishTo ([testUri1], event)) state
 
-        finalState.Events |> List.length |> should equal 1
+        EventIndex.count finalState.Events |> should equal 1
         effects |> List.exists (function PersistEvent _ -> true | _ -> false) |> should equal false
 
 
@@ -1353,7 +1352,7 @@ type ``A spam filter judges what relays send``() =
         let state, effects = update (EventReceived (testUri1, "feed", event)) (createConnectedState [testUri1])
 
         passedOn effects |> should equal true
-        state.Events |> List.length |> should equal 1
+        EventIndex.count state.Events |> should equal 1
 
     [<Fact>]
     let ``A hidden event is kept aside with why, not passed on nor stored`` () =
@@ -1364,7 +1363,7 @@ type ``A spam filter judges what relays send``() =
 
         passedOn effects |> should equal false
         stored effects |> should equal false
-        newState.Events |> should be Empty
+        EventIndex.count newState.Events |> should equal 0
         newState.Hidden |> List.map (fun h -> h.Reason, h.SubscriptionId) |> should equal [ "spam", "feed" ]
         forgotten effects |> should equal [ EventId.toHex event.Id ]
 
@@ -1376,7 +1375,7 @@ type ``A spam filter judges what relays send``() =
         let newState, effects = update (EventReceived (testUri1, "feed", event)) state
 
         passedOn effects |> should equal false
-        newState.Events |> should be Empty
+        EventIndex.count newState.Events |> should equal 0
         newState.Hidden |> should be Empty
         forgotten effects |> should equal [ EventId.toHex event.Id ]
 
@@ -1647,7 +1646,7 @@ type ``The accounts' web of trust``() =
         released.Hidden |> should be Empty
         passedOn note effects |> should equal true
         effects |> List.exists (function MarkSeen (uri, id) -> uri = testUri1 && id = note.Id | _ -> false) |> should equal true
-        released.Events |> List.exists (fun e -> e.Id = note.Id) |> should equal true
+        EventIndex.contains note.Id released.Events |> should equal true
 
     [<Fact>]
     let ``A new filter judges the hidden notes again`` () =
@@ -2479,7 +2478,7 @@ type ``What a search finds is its own (NIP-50)``() =
         passedOn "search-1" effects |> should equal true
         // Neither stored nor recorded again
         effects |> List.exists (function PersistEvent _ -> true | _ -> false) |> should equal false
-        again.Events |> List.length |> should equal 1
+        EventIndex.count again.Events |> should equal 1
 
     [<Fact>]
     let ``Other subscriptions hear an event once`` () =

@@ -82,6 +82,25 @@ type Kind =
     | GitRepositoryAnnouncement = 30_617
     | GitRepositoryState = 30_618
 
+/// What NIP-01 says of a kind by its number
+[<RequireQualifiedAccess>]
+module Kind =
+
+    /// Whether events of a kind are replaceable: of each author, the newest of the kind replaces
+    /// the others (kinds 0, 3 and 10000 to 19999: profiles, follow lists, relay lists...)
+    let isReplaceable (kind: Kind) =
+        kind = Kind.Metadata || kind = Kind.Contacts || (kind >= Kind.ReplaceableStart && kind < Kind.ReplaceableEnd)
+
+    /// Whether events of a kind are addressable: of each author, the newest of the kind with the
+    /// same "d" tag replaces the others (kinds 30000 to 39999: articles...)
+    let isAddressable (kind: Kind) =
+        kind >= Kind.ParameterizableReplaceableStart && kind < Kind.ParameterizableReplaceableEnd
+
+    /// Whether events of a kind are ephemeral: relays pass them on and do not keep them (kinds
+    /// 20000 to 29999)
+    let isEphemeral (kind: Kind) =
+        kind >= Kind.EphemeralStart && kind < Kind.EphemeralEnd
+
 [<CompiledName("EventT")>]
 type Event =
     { Id: EventId
@@ -171,13 +190,45 @@ module Event =
     /// "d" tag, a replaceable one's (kinds 0, 3, 10000 to 19999) with an empty "d". None for the
     /// other kinds, which only their id names.
     let addressOf (event: Event) : string option =
-        match event.Kind with
-        | Kind.Metadata | Kind.Contacts -> Some (address event.Kind event.PubKey "")
-        | kind when kind >= Kind.ReplaceableStart && kind < Kind.ReplaceableEnd -> Some (address event.Kind event.PubKey "")
-        | kind when kind >= Kind.ParameterizableReplaceableStart && kind < Kind.ParameterizableReplaceableEnd ->
+        if Kind.isReplaceable event.Kind then Some (address event.Kind event.PubKey "")
+        elif Kind.isAddressable event.Kind then
             let identifier = event.Tags |> List.tryPick (function Tag ("d", d :: _) -> Some d | _ -> None)
             Some (address event.Kind event.PubKey (Option.defaultValue "" identifier))
-        | _ -> None
+        else None
+
+    /// Whether an event is a version of what an address (`address`, an naddr) names: of its kind
+    /// and author, and for an addressable kind, with its "d" tag (none counts as empty)
+    let hasAddress (kind: Kind) (author: AuthorId) (identifier: string) (event: Event) =
+        event.Kind = kind
+        && AuthorId.equals event.PubKey author
+        && (not (Kind.isAddressable kind)
+            || (event.Tags |> List.tryPick (function Tag ("d", value :: _) -> Some value | _ -> None) |> Option.defaultValue "") = identifier)
+
+    /// `replaces`, for events known by their date and id
+    let replacesAt (newerAt: DateTime, newerId: EventId) (olderAt: DateTime, olderId: EventId) =
+        newerAt > olderAt || (newerAt = olderAt && EventId.toHex newerId < EventId.toHex olderId)
+
+    /// Whether `newer` replaces `older`, two versions of a replaceable or addressable event
+    /// (NIP-01): the later one does, and of two made in the same second, the one with the lower
+    /// id, as relays keep it
+    let replaces (newer: Event) (older: Event) =
+        replacesAt (newer.CreatedAt, newer.Id) (older.CreatedAt, older.Id)
+
+    /// The newest of versions of one replaceable or addressable event (`replaces`)
+    let newestVersion (versions: Event list) =
+        match versions with
+        | [] -> None
+        | versions -> Some (versions |> List.reduce (fun newest version -> if replaces version newest then version else newest))
+
+    /// When to date a new version of a replaceable or addressable event made at `now`, whose
+    /// latest version is dated `replacedAt`: in whole seconds, as events are, and after the
+    /// version it replaces. Dated the same second, relays would keep the one with the lower id,
+    /// which may be the older one.
+    let replacementTime (now: DateTime) (replacedAt: DateTime option) =
+        let now = DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc)
+        match replacedAt with
+        | Some known when now <= known -> known.AddSeconds 1.0
+        | _ -> now
 
     /// A reply to a note (NIP-10). `relayHint` is a relay where the parent can be found, or "".
     /// Marked "e" tags name the thread's root and the parent; "p" tags name the parent's author
@@ -330,19 +381,12 @@ module Event =
         let computedId = event |> toUnsignedEvent |> getEventId event.PubKey
         computedId = id && author.SigVerifyBIP340(signature, id)
 
-    let isEphemeral (event: Event) =
-        event.Kind >= Kind.EphemeralStart &&
-        event.Kind < Kind.EphemeralEnd
+    let isEphemeral (event: Event) = Kind.isEphemeral event.Kind
 
-    let isReplaceable (event: Event) =
-        match event.Kind with
-        | Kind.Metadata | Kind.Contacts -> true
-        | k when (k >= Kind.ReplaceableStart && k < Kind.ReplaceableEnd) -> true
-        | _ -> false
+    let isReplaceable (event: Event) = Kind.isReplaceable event.Kind
 
-    let isParameterizableReplaceable (event: Event) =
-        event.Kind >= Kind.ParameterizableReplaceableStart &&
-        event.Kind < Kind.ParameterizableReplaceableEnd
+    /// Whether an event is addressable (`Kind.isAddressable`)
+    let isParameterizableReplaceable (event: Event) = Kind.isAddressable event.Kind
 
     let expirationUnixDateTime (event: Event) =
         event.Tags

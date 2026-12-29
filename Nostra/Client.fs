@@ -114,6 +114,47 @@ module Client =
             let search (text: string) filter =
                 { filter with Search = Some text }
 
+            /// The versions of what an address names (`Event.address`, an naddr): events of its
+            /// kind by its author, with its "d" tag when the kind is addressable. Relays keep the
+            /// newest; with `limit 1`, they send it alone.
+            let address (kind: Kind) (author: AuthorId) (identifier: string) filter =
+                let filter = filter |> kinds [ kind ] |> authors [ author ]
+                if Kind.isAddressable kind then tags [ Tag ("d", [ identifier ]) ] filter else filter
+
+            /// The tags a filter asks for (NIP-01): its "#e" and "#p", then its other tags, each
+            /// with the values one of the event's tags of that name must start with
+            let tagConditions (filter: SubscriptionFilter) : (string * string list) list =
+                [ if not filter.Events.IsEmpty then yield "e", filter.Events |> List.map EventId.toHex
+                  if not filter.PubKeys.IsEmpty then yield "p", filter.PubKeys |> List.map AuthorId.toHex
+                  for Tag (name, values) in filter.Tags do yield name, values ]
+
+            /// Whether an event matches a filter, as relays judge it (NIP-01): it is one of its
+            /// ids, by one of its authors and of one of its kinds, for each of these it names; for
+            /// each tag it names, it has a tag of that name whose first value is one of its values;
+            /// and it is dated from `since` to `until`, in whole seconds as they are sent. A search
+            /// (NIP-50) is each relay's to judge: it is not checked.
+            let matches (filter: SubscriptionFilter) : Event -> bool =
+                // Read only, by the function it returns: a filter may name thousands of authors
+                let setOf (values: string list) = System.Collections.Generic.HashSet<string>(values, StringComparer.Ordinal)
+                let ids = filter.Ids |> List.map EventId.toHex |> setOf
+                let authors = filter.Authors |> List.map AuthorId.toHex |> setOf
+                let kinds = filter.Kinds
+                let since = filter.Since |> Option.map Utils.toUnixTime
+                let until = filter.Until |> Option.map Utils.toUnixTime
+                let tags = tagConditions filter |> List.map (fun (name, values) -> name, setOf values)
+                fun event ->
+                    (kinds.IsEmpty || List.contains event.Kind kinds)
+                    && (since.IsNone && until.IsNone
+                        || (let createdAt = Utils.toUnixTime event.CreatedAt
+                            since |> Option.forall (fun since -> createdAt >= since)
+                            && until |> Option.forall (fun until -> createdAt <= until)))
+                    && (authors.Count = 0 || authors.Contains (AuthorId.toHex event.PubKey))
+                    && (ids.Count = 0 || ids.Contains (EventId.toHex event.Id))
+                    && tags |> List.forall (fun (name, values) ->
+                        event.Tags |> List.exists (function
+                            | Tag (tagName, value :: _) -> tagName = name && values.Contains value
+                            | _ -> false))
+
         type ClientMessage =
             | CMEvent of Event
             | CMSubscribe of SubscriptionId * SubscriptionFilter list
