@@ -68,9 +68,7 @@ module Feed =
         // Twice the width it is shown at, so it stays sharp on high-density screens
         let pixels = int (width * 2.0)
         decodedPictures.GetOrCreateValue(bytes).GetOrAdd(pixels, fun pixels ->
-            try
-                use stream = new MemoryStream(bytes)
-                Some (Bitmap.DecodeToWidth(stream, pixels))
+            try Some (PictureDecoding.decode (PictureDecoding.ToWidth pixels) bytes)
             with _ -> None)
 
     /// Create an image from a byte array (cached image data)

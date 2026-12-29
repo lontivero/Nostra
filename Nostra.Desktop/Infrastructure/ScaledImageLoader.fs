@@ -19,6 +19,9 @@ open AsyncImageLoader.Loaders
 /// A frame of a video (`PictureSource.videoFrame`) is made by libvlc (`VideoFrame.grab`) where a
 /// picture would be downloaded: it is kept in memory or on disk as a picture is.
 ///
+/// Pictures are decoded here (`PictureDecoding`), turned as their EXIF says: the library's loader
+/// drew a phone's photo as stored, sideways.
+///
 /// A picture asked for again while it loads waits for that load. The library's memory cache did
 /// not: the controls ask from the thread pool, all at once, and a custom emoji written six times
 /// in a note was downloaded six times.
@@ -27,8 +30,7 @@ type ScaledImageLoader(maxSize: int, cacheFolder: string) =
 
     static let decode (bytes: byte[]) =
         try
-            use stream = new MemoryStream(bytes)
-            Some (new Bitmap(stream))
+            Some (PictureDecoding.decode PictureDecoding.Whole bytes)
         with _ -> None
 
     // The loads under way, by source
@@ -84,11 +86,25 @@ type ScaledImageLoader(maxSize: int, cacheFolder: string) =
                     | None -> return (null: Bitmap | null)
         }
 
+    // Downloaded, then decoded here: the library's own load decodes as Avalonia does
+    member private this.LoadDownloaded(url: string) : Task<Bitmap | null> =
+        task {
+            match! this.Download url with
+            | null -> return (null: Bitmap | null)
+            | bytes ->
+                match decode bytes with
+                | Some bitmap -> return bitmap
+                | None -> return (null: Bitmap | null)
+        }
+
     override this.LoadAsync(source: string) : Task<Bitmap | null> =
         // base can't be used inside the task, so the full-size load starts here
         let loading =
             match PictureSource.parse source with
             | url, Some folder -> this.LoadCached(url, Path.Combine(cacheFolder, folder))
+            | url, None when url.StartsWith "http://" || url.StartsWith "https://" || (PictureSource.videoOf url).IsSome ->
+                this.LoadDownloaded url
+            // A file or a resource of the app's, which the library reads
             | url, None -> base.LoadAsync url
         task {
             match! loading with

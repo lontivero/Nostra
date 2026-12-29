@@ -267,17 +267,11 @@ module ImageViewer =
         | PictureLoaded _ -> model, NoOp
         | ZoomBy zoom -> { model with ZoomRequest = (fst model.ZoomRequest + 1, Some zoom) }, NoOp
 
-    /// The picture in `bytes`, made smaller when a side is longer than `maxSide`
+    /// The picture in `bytes`, turned as its EXIF says, made smaller when a side is longer than
+    /// `maxSide`
     let decode (bytes: byte[]) : Result<Bitmap, string> =
         try
-            use stream = new MemoryStream(bytes)
-            let bitmap = new Bitmap(stream)
-            let size = bitmap.PixelSize
-            if size.Width <= maxSide && size.Height <= maxSide then Ok bitmap
-            else
-                bitmap.Dispose()
-                stream.Position <- 0L
-                Ok (if size.Width >= size.Height then Bitmap.DecodeToWidth(stream, maxSide) else Bitmap.DecodeToHeight(stream, maxSide))
+            Ok (PictureDecoding.decode (PictureDecoding.Within maxSide) bytes)
         with _ ->
             Error "it is not a picture the app can show"
 
