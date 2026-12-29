@@ -316,29 +316,7 @@ module Navigation =
                 Path.strokeJoin PenLineJoin.Round
                 if unread > 0 then Path.fill brush
             ]
-        let badge =
-            if unread = 0 then None
-            else
-                Some (
-                    Border.create [
-                        Border.minWidth 20.0
-                        Border.height 18.0
-                        Border.padding (Thickness(6.0, 0.0))
-                        Border.cornerRadius (CornerRadius 9.0)
-                        Border.verticalAlignment VerticalAlignment.Center
-                        Border.background Colors.notificationBadge
-                        ToolTip.tip (if unread = 1 then "1 new notification" else $"{unread} new notifications")
-                        Border.child (
-                            TextBlock.create [
-                                TextBlock.text (if unread > 99 then "99+" else string unread)
-                                TextBlock.fontSize FontSizes.tiny
-                                TextBlock.fontWeight FontWeight.Bold
-                                TextBlock.foreground Brushes.White
-                                TextBlock.horizontalAlignment HorizontalAlignment.Center
-                                TextBlock.verticalAlignment VerticalAlignment.Center
-                            ])
-                    ]
-                    :> IView)
+        let badge = if unread = 0 then None else Some (Common.countBadge unread (if unread = 1 then "1 new notification" else $"{unread} new notifications"))
         menuItemWith currentPage NotificationsPage bell "Notifications" badge dispatch
 
     // An envelope and its flap, drawn as the bell is
@@ -360,66 +338,12 @@ module Navigation =
                 Path.strokeLineCap PenLineCap.Round
                 Path.strokeJoin PenLineJoin.Round
             ]
-        let badge =
-            if unread = 0 then None
-            else
-                Some (
-                    Border.create [
-                        Border.minWidth 20.0
-                        Border.height 18.0
-                        Border.padding (Thickness(6.0, 0.0))
-                        Border.cornerRadius (CornerRadius 9.0)
-                        Border.verticalAlignment VerticalAlignment.Center
-                        Border.background Colors.notificationBadge
-                        ToolTip.tip (if unread = 1 then "1 unread message" else $"{unread} unread messages")
-                        Border.child (
-                            TextBlock.create [
-                                TextBlock.text (if unread > 99 then "99+" else string unread)
-                                TextBlock.fontSize FontSizes.tiny
-                                TextBlock.fontWeight FontWeight.Bold
-                                TextBlock.foreground Brushes.White
-                                TextBlock.horizontalAlignment HorizontalAlignment.Center
-                                TextBlock.verticalAlignment VerticalAlignment.Center
-                            ])
-                    ]
-                    :> IView)
+        let badge = if unread = 0 then None else Some (Common.countBadge unread (if unread = 1 then "1 unread message" else $"{unread} unread messages"))
         menuItemWith currentPage MessagesPage envelope "Messages" badge dispatch
 
-    let private avatarImage (url: string) (size: float) =
-        let imageView =
-            Image.create [
-                Image.width size
-                Image.height size
-                Image.stretch Stretch.UniformToFill
-                Image.init (fun img -> ImageLoader.SetSource(img, url))
-            ]
-        Border.create [
-            Border.width size
-            Border.height size
-            Border.cornerRadius (CornerRadius(size / 2.0))
-            Border.clipToBounds true
-            Border.child imageView
-        ]
-        // The picture is loaded when the image is created, so another picture needs another image
-        |> View.withKey url
-
-    let private avatarPlaceholder (name: string) (size: float) =
-        let initial = if name.Length > 0 then name.[0..0].ToUpper() else "?"
-        Border.create [
-            Border.width size
-            Border.height size
-            Border.cornerRadius (CornerRadius(size / 2.0))
-            Border.background Colors.avatarPlaceholder
-            Border.child (
-                TextBlock.create [
-                    TextBlock.text initial
-                    TextBlock.foreground Brushes.White
-                    TextBlock.fontSize (size / 2.5)
-                    TextBlock.horizontalAlignment HorizontalAlignment.Center
-                    TextBlock.verticalAlignment VerticalAlignment.Center
-                ]
-            )
-        ]
+    // An account's picture: the URL of its profile's, and its name, which the accounts file keeps
+    let private accountPicture (showsPictures: bool) (size: float) (account: Account) =
+        Feed.profilePictureOf size (Some account.PublicKey) (Some account.Name) None (account.Picture |> Option.filter (fun _ -> showsPictures)) []
 
     // An account to switch to. `followed`: the account shown follows it, and its picture has the badge.
     let private accountItem (account: Account) (isCurrentAccount: bool) (followed: bool) (showsPictures: bool) dispatch =
@@ -435,9 +359,7 @@ module Navigation =
                     StackPanel.orientation Orientation.Horizontal
                     StackPanel.spacing 10.0
                     StackPanel.children [
-                        match account.Picture with
-                        | Some url when showsPictures -> avatarImage url 32.0 |> Common.withFollowBadge followed 32.0
-                        | _ -> avatarPlaceholder account.Name 32.0 |> Common.withFollowBadge followed 32.0
+                        accountPicture showsPictures 32.0 account |> Common.withFollowBadge followed 32.0
                         StackPanel.create [
                             StackPanel.orientation Orientation.Vertical
                             StackPanel.verticalAlignment VerticalAlignment.Center
@@ -472,7 +394,7 @@ module Navigation =
                 TextBox.create [
                     TextBox.placeHolderText placeholder
                     // An nsec is a secret: it is hidden as it is typed
-                    TextBox.passwordChar (if model.NewAccountInput.TrimStart().StartsWith "nsec" then '•' else '\000')
+                    TextBox.passwordChar (if TypedKey.holdsSecret model.NewAccountInput then '•' else '\000')
                     TextBox.text model.NewAccountInput
                     TextBox.onTextChanged (UpdateNewAccountInput >> dispatch)
                     TextBox.onKeyDown (fun args ->
@@ -544,9 +466,7 @@ module Navigation =
                         StackPanel.orientation Orientation.Horizontal
                         StackPanel.spacing 10.0
                         StackPanel.children [
-                            match account.Picture with
-                            | Some url when showsPictures -> avatarImage url 40.0
-                            | _ -> avatarPlaceholder account.Name 40.0
+                            accountPicture showsPictures 40.0 account
                             StackPanel.create [
                                 StackPanel.orientation Orientation.Vertical
                                 StackPanel.verticalAlignment VerticalAlignment.Center

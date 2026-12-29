@@ -17,14 +17,10 @@ open Styles
 module Follows =
 
     type Model = {
-        /// The list's tags, as published: a change adds or removes "p" tags and keeps the rest
-        /// (the relays and petnames of the others, tags of other kinds)
-        Tags: Tag list
-        /// The list's content, kept as it is: old clients put their relays there
-        Content: string
-        /// When the list shown was published; None while none is known
-        PublishedAt: DateTime option
-        Status: AccountList.Status
+        /// The list as published: a change adds or removes "p" tags and keeps the rest (the
+        /// relays and petnames of the others, tags of other kinds, and the content, where old
+        /// clients put their relays)
+        List: PublishedList.Model
         /// What the list shown is filtered by
         Filter: string
         /// The key being typed
@@ -33,8 +29,6 @@ module Follows =
         Refusal: string option
         /// The author last unfollowed, with the tags that followed them, to follow them again
         Unfollowed: (AuthorId * Tag list) option
-        /// What became of the list last published or broadcast from here
-        Delivery: string option
     }
 
     type Msg =
@@ -68,70 +62,49 @@ module Follows =
         | InspectList
 
     let init () = {
-        Tags = []
-        Content = ""
-        PublishedAt = None
-        Status = AccountList.Searching
+        List = PublishedList.init ()
         Filter = ""
         NewFollow = ""
         Refusal = None
         Unfollowed = None
-        Delivery = None
     }
 
-    /// Whether the list can be changed: not while the account's own may still arrive, as the list
-    /// published would replace it
-    let isEditable (model: Model) = model.Status = AccountList.Searched
+    /// What the list's head says
+    let texts: PublishedList.Texts = {
+        Title = "Following"
+        Name = "follow list"
+        InfoKey = "follows"
+        Description =
+            "Your follow list (NIP-02), published on your relays. The accounts you follow make your home feed, "
+            + "and other clients use the list too: each change here publishes the whole list again. Newest "
+            + "follows first. An author's page has Follow and Unfollow too."
+        NoList = "Your relays have no follow list of yours. The accounts you follow start one."
+        Empty = "follows no one."
+        Broadcast =
+            Some "Send your list again, as it was published, to the app's relays and to those of your relay list: the relays that lost it or never had it get it." }
 
     /// Why the list cannot be changed now, if it cannot: an author's page says it on its Follow button
     let whyNotEditable (canPublish: bool) (model: Model) =
-        if not canPublish then Some (Common.noSecretKey "change its follow list")
-        elif not (isEditable model) then Some "Looking for your follow list on your relays: it can be changed once they answer."
-        else None
+        PublishedList.whyNotEditable canPublish texts.Name model.List
 
-    let follows (model: Model) = FollowList.follows model.Tags
+    let follows (model: Model) = FollowList.follows model.List.Tags
 
-    // The list is taken as published at once, so the next change is dated after it. The author
-    // last unfollowed is forgotten once followed again, however.
+    // The author last unfollowed is forgotten once followed again
     let private change (tags: Tag list) (model: Model) =
-        if not (isEditable model) || tags = model.Tags then model, NoOp
-        else
-            let publishedAt = AccountList.publicationTime DateTime.UtcNow model.PublishedAt
+        match PublishedList.change tags model.List.Content model.List with
+        | None -> model, NoOp
+        | Some (list, publishedAt) ->
             let unfollowed = model.Unfollowed |> Option.filter (fun (author, _) -> not (FollowList.isFollowing author tags))
-            { model with Tags = tags; PublishedAt = Some publishedAt; Refusal = None; Delivery = None; Unfollowed = unfollowed },
-            ListChanged (tags, model.Content, publishedAt)
+            { model with List = list; Refusal = None; Unfollowed = unfollowed },
+            ListChanged (tags, list.Content, publishedAt)
 
     // The tags that follow an author: those they had when they were just unfollowed, with their
     // relay and petname, or else a new one
     let private followTags (author: AuthorId) (relay: string option) (model: Model) =
         match model.Unfollowed with
-        | Some (unfollowed, removed) when AuthorId.equals unfollowed author && not (FollowList.isFollowing author model.Tags) ->
-            model.Tags @ removed
-        | _ -> FollowList.follow author relay model.Tags
-
-    /// What a key typed is
-    type Typed =
-        | Blank
-        | PublicKey of AuthorId * relay: string option
-        | Secret
-        | NotAKey
-
-    /// Reads an npub, an nprofile (its first relay is where to find them) or a public key in hex,
-    /// alone or after "nostr:"
-    let parseKey (text: string) =
-        let text = text.Trim()
-        let text = if text.StartsWith("nostr:", StringComparison.OrdinalIgnoreCase) then text.Substring 6 else text
-        if text = "" then Blank
-        else
-            match Shareable.decode text with
-            | Some (NPub author) -> PublicKey (author, None)
-            | Some (NProfile (author, relays)) -> PublicKey (author, List.tryHead relays)
-            | Some (NSec _) -> Secret
-            | Some _ -> NotAKey
-            | None ->
-                match AuthorId.parse (text.ToLowerInvariant()) with
-                | Ok author -> PublicKey (author, None)
-                | Error _ -> NotAKey
+        | Some (unfollowed, removed) when AuthorId.equals unfollowed author && not (FollowList.isFollowing author model.List.Tags) ->
+            model.List.Tags @ removed
+        | _ -> FollowList.follow author relay model.List.Tags
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
@@ -143,181 +116,98 @@ module Follows =
         | UpdateNewFollow text -> { model with NewFollow = text; Refusal = None }, NoOp
 
         | AddFollow ->
-            match parseKey model.NewFollow with
-            | Blank -> model, NoOp
-            | Secret ->
+            match TypedKey.read model.NewFollow with
+            | TypedKey.Blank -> model, NoOp
+            | TypedKey.Secret _ ->
                 // Not kept on screen: it gives whoever sees it the account
-                { model with
-                    NewFollow = ""
-                    Refusal = Some "That is a secret key (nsec): it gives whoever has it your account. To follow someone, paste their public key (npub)." },
-                NoOp
-            | NotAKey ->
+                { model with NewFollow = ""; Refusal = Some (TypedKey.secretRefusal "follow someone") }, NoOp
+            | TypedKey.OtherCode | TypedKey.NotAKey ->
                 { model with
                     Refusal = Some "That is not a public key: paste an npub, an nprofile or a key in hex. To follow someone by their address (name@domain), find them with Search and follow them on their page." },
                 NoOp
-            | PublicKey (author, _) when FollowList.isFollowing author model.Tags ->
+            | TypedKey.Public (author, _) when FollowList.isFollowing author model.List.Tags ->
                 { model with Refusal = Some "You follow them already." }, NoOp
-            | PublicKey (author, relay) ->
-                let changed, external = change (followTags author relay model) model
+            // An nprofile's first relay is where to find them
+            | TypedKey.Public (author, relays) ->
+                let changed, external = change (followTags author (List.tryHead relays) model) model
                 (if external = NoOp then changed else { changed with NewFollow = "" }), external
 
         | Follow (author, relay) ->
             change (followTags author relay model) model
 
         | Unfollow author ->
-            let removed = model.Tags |> List.filter (fun tag -> FollowList.unfollow author [ tag ] |> List.isEmpty)
-            let changed, external = change (FollowList.unfollow author model.Tags) model
+            let removed = model.List.Tags |> List.filter (fun tag -> FollowList.unfollow author [ tag ] |> List.isEmpty)
+            let changed, external = change (FollowList.unfollow author model.List.Tags) model
             (if external = NoOp then changed else { changed with Unfollowed = Some (author, removed) }), external
 
         | FollowAgain ->
             match model.Unfollowed with
-            | Some (author, _) when FollowList.isFollowing author model.Tags -> { model with Unfollowed = None }, NoOp
+            | Some (author, _) when FollowList.isFollowing author model.List.Tags -> { model with Unfollowed = None }, NoOp
             | Some (author, _) -> change (followTags author None model) model
             | None -> model, NoOp
 
         | ShowAuthor author -> model, OpenAuthor author
 
         | ShowInfo ->
-            if model.PublishedAt.IsSome then model, InspectList else model, NoOp
+            if PublishedList.isPublished model.List then model, InspectList else model, NoOp
 
         | Broadcast ->
-            if model.PublishedAt.IsSome then model, BroadcastList else model, NoOp
+            if PublishedList.isPublished model.List then model, BroadcastList else model, NoOp
 
-        | ListReceived event ->
-            // Not an older version, from a relay that did not have the latest
-            if AccountList.isNewer event model.PublishedAt then
-                { model with Tags = event.Tags; Content = event.Content; PublishedAt = Some event.CreatedAt }, NoOp
-            else
-                model, NoOp
+        | ListReceived event -> { model with List = PublishedList.receive event model.List }, NoOp
 
-        | SearchEnded -> { model with Status = AccountList.Searched }, NoOp
+        | SearchEnded -> { model with List = PublishedList.searchEnded model.List }, NoOp
 
-        | DeliveryChanged text -> { model with Delivery = Some text }, NoOp
+        | DeliveryChanged text -> { model with List = PublishedList.delivered text model.List }, NoOp
 
     // ---- View ----
-
-    // A line of text, hidden when there is none. Every child is always there: FuncUI matches
-    // children by position, and a shift would make a new text box, which loses the focus.
-    let private note (color: IBrush) (text: string option) : IView =
-        // Not Attrs.caption, which has a foreground: of two, a patch keeps the first
-        TextBlock.create (Attrs.wrappedText @ [
-            TextBlock.fontSize FontSizes.small
-            TextBlock.dock Dock.Top
-            TextBlock.margin (Spacing.bottom 8.0)
-            TextBlock.foreground color
-            TextBlock.text (text |> Option.defaultValue "")
-            TextBlock.isVisible text.IsSome
-        ])
 
     /// The list, newest follows first, with a box to follow a key, a filter, Info and Broadcast.
     /// Its rows are those of a list's own page (`EventLists`), with Unfollow. `canPublish`: the
     /// account has its secret key here. `profileOf` gives the profile an author is drawn with, and
     /// `followed` whether their picture has the badge (`Feed.follows`).
     let view (model: Model) (canPublish: bool) (profileOf: AuthorId -> UserProfile option) (followed: AuthorId -> bool) dispatch : IView =
-        let editable = canPublish && isEditable model
+        let blocked = whyNotEditable canPublish model
+        let editable = blocked.IsNone
         let follows = follows model
         let rows = EventLists.followRows follows profileOf model.Filter editable (fun _ -> false) followed
-        DockPanel.create [
+        Grid.create [
             // As the other tabs leave room for their scroll bar
-            DockPanel.margin (Thickness(0.0, 0.0, EventLists.rowRoom, 0.0))
-            DockPanel.children [
-                Border.create [
-                    Border.dock Dock.Top
-                    Border.margin (Spacing.bottom 10.0)
-                    Border.child (
-                        EventLists.settingsHeader (if model.PublishedAt.IsSome then $"Following ({follows.Length})" else "Following") [
-                            EventLists.infoButton "follows" model.PublishedAt.IsSome (fun () -> dispatch ShowInfo)
-                            Button.create [
-                                Button.content "Broadcast"
-                                Button.isEnabled model.PublishedAt.IsSome
-                                Builder.AttrBuilder<Button>.CreateProperty<bool>(ToolTip.ShowOnDisabledProperty, true, ValueNone)
-                                ToolTip.tip (
-                                    if model.PublishedAt.IsSome then
-                                        "Send your list again, as it was published, to the app's relays and to those of your relay list: the relays that lost it or never had it get it."
-                                    else
-                                        "There is no list of yours to send.")
-                                Button.onClick (fun _ -> dispatch Broadcast)
-                            ]
-                        ])
-                ]
-                note Colors.muted (Some (
-                    "Your follow list (NIP-02), published on your relays. The accounts you follow make your home feed, "
-                    + "and other clients use the list too: each change here publishes the whole list again. Newest "
-                    + "follows first. An author's page has Follow and Unfollow too."))
-
-                // Right under the description: the texts after it, shown or not, cannot move it
-                DockPanel.create [
-                    DockPanel.dock Dock.Top
-                    DockPanel.margin (Spacing.bottom 8.0)
-                    DockPanel.children [
-                        Button.create [
-                            Button.dock Dock.Right
-                            Button.content "Follow"
-                            Button.margin (Thickness(10.0, 0.0, 0.0, 0.0))
-                            Button.isEnabled (editable && model.NewFollow.Trim() <> "")
-                            Button.onClick (fun _ -> dispatch AddFollow)
+            Grid.margin (Thickness(0.0, 0.0, EventLists.rowRoom, 0.0))
+            Grid.rowDefinitions "Auto,*"
+            Grid.children [
+                StackPanel.create [
+                    Grid.row 0
+                    StackPanel.spacing 10.0
+                    StackPanel.margin (Spacing.bottom 10.0)
+                    StackPanel.children [
+                        PublishedList.header texts follows.Length (PublishedList.isPublished model.List) (fun () -> dispatch ShowInfo) (fun () -> dispatch Broadcast)
+                        Common.note Colors.muted (Some texts.Description)
+                        // Right under the description: the lines after it, shown or not, cannot move it
+                        PublishedList.addBox texts "Follow" "Follow someone: their npub, nprofile or public key in hex" model.NewFollow blocked
+                            (UpdateNewFollow >> dispatch) (fun () -> dispatch AddFollow)
+                        Common.note Colors.error model.Refusal
+                        PublishedList.blockedNote blocked canPublish model.List.Status
+                        PublishedList.statusNote texts follows.IsEmpty model.List
+                        // The author last unfollowed, until they are followed again or the page changes
+                        PublishedList.undoLine
+                            (match model.Unfollowed with
+                             | Some (author, _) when editable && not (FollowList.isFollowing author model.List.Tags) ->
+                                 Some $"You unfollowed {EventLists.displayName author (profileOf author)}."
+                             | _ -> None)
+                            "Follow again" (fun () -> dispatch FollowAgain)
+                        Common.note Colors.muted model.List.Delivery
+                        Border.create [
+                            Border.isVisible (not follows.IsEmpty)
+                            Border.child (EventLists.followFilter model.Filter (not follows.IsEmpty) (UpdateFilter >> dispatch))
                         ]
-                        TextBox.create [
-                            TextBox.placeHolderText "Follow someone: their npub, nprofile or public key in hex"
-                            TextBox.text model.NewFollow
-                            TextBox.isEnabled editable
-                            TextBox.onTextChanged (UpdateNewFollow >> dispatch)
-                            TextBox.onKeyDown (fun e ->
-                                if e.Key = Avalonia.Input.Key.Enter then
-                                    dispatch AddFollow)
-                        ]
+                        Common.note Colors.muted (
+                            if not follows.IsEmpty && rows.IsEmpty then Some $"No one in your list matches “{model.Filter.Trim()}”."
+                            else None)
                     ]
                 ]
-                note Colors.error model.Refusal
-
-                note Colors.warning (
-                    if canPublish then None
-                    else Some "This account has no secret key here: its list can be seen and broadcast, not changed.")
-
-                note Colors.muted (
-                    match model.Status, model.PublishedAt with
-                    | AccountList.Searching, None -> Some "Looking for your follow list on your relays…"
-                    | AccountList.Searching, Some _ -> Some "Looking for a newer version of your list on your relays: it can be changed once they answer."
-                    | AccountList.Searched, None -> Some "Your relays have no follow list of yours. The accounts you follow start one."
-                    | AccountList.Searched, Some published when follows.IsEmpty -> Some $"Your list, published {Common.fullDate published}, follows no one."
-                    | AccountList.Searched, Some published -> Some $"Published {Common.fullDate published}.")
-
-                // The author last unfollowed, until they are followed again or the page changes
-                DockPanel.create [
-                    DockPanel.dock Dock.Top
-                    DockPanel.margin (Spacing.bottom 8.0)
-                    DockPanel.isVisible (editable && model.Unfollowed |> Option.exists (fun (author, _) -> not (FollowList.isFollowing author model.Tags)))
-                    DockPanel.children [
-                        Button.create [
-                            Button.dock Dock.Right
-                            Button.content "Follow again"
-                            Button.padding (Thickness(10.0, 4.0))
-                            Button.onClick (fun _ -> dispatch FollowAgain)
-                        ]
-                        TextBlock.create (Attrs.caption @ Attrs.ellipsisText @ [
-                            TextBlock.verticalAlignment VerticalAlignment.Center
-                            TextBlock.text (
-                                match model.Unfollowed with
-                                | Some (author, _) -> $"You unfollowed {EventLists.displayName author (profileOf author)}."
-                                | None -> "")
-                        ])
-                    ]
-                ]
-
-                note Colors.muted model.Delivery
-
-                Border.create [
-                    Border.dock Dock.Top
-                    Border.margin (Spacing.bottom 10.0)
-                    Border.isVisible (not follows.IsEmpty)
-                    Border.child (EventLists.followFilter model.Filter (not follows.IsEmpty) (UpdateFilter >> dispatch))
-                ]
-
-                note Colors.muted (
-                    if not follows.IsEmpty && rows.IsEmpty then Some $"No one in your list matches “{model.Filter.Trim()}”."
-                    else None)
-
                 ScrollViewer.create [
+                    Grid.row 1
                     // Past the right edge of the rest, as far as the rows leave room for its scroll bar
                     ScrollViewer.margin (Thickness(0.0, 0.0, -EventLists.rowRoom, 0.0))
                     ScrollViewer.verticalScrollBarVisibility Primitives.ScrollBarVisibility.Auto

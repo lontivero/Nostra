@@ -226,42 +226,11 @@ module Thread =
     /// A picture, which opens its author's page when clicked, with the badge when the account follows
     /// them (`followed`)
     let private avatar feedDispatch (followed: bool) (size: float) (author: AuthorId option) (profile: UserProfile option) =
-        let hasPicture = profile |> Option.exists (fun p -> p.PictureData.IsSome || p.Picture.IsSome)
         let opensPage =
             match author with
             | Some author -> Common.opensOnClick (AuthorId.toHex author) (fun () -> feedDispatch (Feed.ViewAuthor author))
             | None -> []
-        Border.create (opensPage @ [
-            Border.width size
-            Border.height size
-            Border.cornerRadius (CornerRadius (size / 2.0))
-            Border.clipToBounds true
-            Border.verticalAlignment VerticalAlignment.Center
-            Border.background (
-                match author with
-                | _ when hasPicture -> Brushes.Transparent :> IBrush
-                | Some author -> Colors.avatarFromBytes (NostrService.authorIdToBytes author)
-                | None -> Colors.borderColor)
-            Border.child (
-                if hasPicture then
-                    Feed.profileImage profile size size Stretch.UniformToFill :> IView
-                else
-                    TextBlock.create [
-                        TextBlock.horizontalAlignment HorizontalAlignment.Center
-                        TextBlock.verticalAlignment VerticalAlignment.Center
-                        TextBlock.foreground Colors.buttonText
-                        TextBlock.fontSize (size * 0.45)
-                        TextBlock.fontWeight FontWeight.Bold
-                        // The name's initial, as in the feed; "?" until the profile is known
-                        TextBlock.text (
-                            profile
-                            |> Option.bind (fun p -> p.DisplayName |> Option.orElse p.Name)
-                            |> Option.filter (String.IsNullOrWhiteSpace >> not)
-                            |> Option.map (fun name -> name.Trim().Substring(0, 1).ToUpper())
-                            |> Option.defaultValue "?")
-                    ]
-            )
-        ])
+        Feed.profilePicture size author profile (opensPage @ [ Border.verticalAlignment VerticalAlignment.Center ])
         |> Common.withFollowBadge followed size
 
     let private sats (amount: int64) = amount.ToString("N0")
@@ -448,29 +417,15 @@ module Thread =
         ]
 
     let private tabs (focus: Focus) dispatch =
-        let tab (tab: Tab) (label: string) =
-            let selected = focus.Tab = tab
-            Button.create [
-                Button.content label
-                Button.padding (Thickness(14.0, 5.0))
-                Button.margin (Thickness(0.0, 0.0, 6.0, 0.0))
-                Button.cornerRadius (CornerRadius 14.0)
-                Button.fontWeight (if selected then FontWeight.SemiBold else FontWeight.Normal)
-                Button.background (if selected then Colors.primaryButton else Brushes.Transparent :> IBrush)
-                Button.foreground (if selected then Colors.buttonText else Colors.normalText)
-                Button.onClick (fun _ -> dispatch (SelectTab tab))
-            ]
+        let tab (tab: Tab) (label: string) = Common.tab (focus.Tab = tab) label 0 "" (fun () -> dispatch (SelectTab tab))
         // An article is commented on
         let replies = if focus.Card.Event.Kind = Kind.Article then "Comments" else "Replies"
-        WrapPanel.create [
-            WrapPanel.margin (Thickness(0.0, 4.0, 0.0, 8.0))
-            WrapPanel.children [
-                tab RepliesTab $"{replies} ({focus.Replies})"
-                tab ZapsTab $"Zaps ({focus.Zaps})"
-                tab RepostsTab $"Reposts ({focus.Reposts})"
-                tab ReactionsTab $"Reactions ({focus.ReactionCount})"
-                tab RelaysTab $"Relays ({focus.Relays})"
-            ]
+        Common.tabBar [ WrapPanel.margin (Thickness(0.0, 4.0, 0.0, 3.0)) ] [
+            tab RepliesTab $"{replies} ({focus.Replies})"
+            tab ZapsTab $"Zaps ({focus.Zaps})"
+            tab RepostsTab $"Reposts ({focus.Reposts})"
+            tab ReactionsTab $"Reactions ({focus.ReactionCount})"
+            tab RelaysTab $"Relays ({focus.Relays})"
         ]
 
     // A person in a list: their picture and name, then what they did, and the Info of its event.
@@ -596,23 +551,8 @@ module Thread =
     let private rowView feedDispatch dispatch (row: Row) =
         Border.create [ Border.child (rowContent feedDispatch dispatch row) ]
 
-    let private header dispatch =
-        DockPanel.create [
-            DockPanel.dock Dock.Top
-            DockPanel.margin (Spacing.bottom 6.0)
-            DockPanel.children [
-                Button.create [
-                    Button.dock Dock.Left
-                    Button.content "← Back"
-                    Button.margin (Thickness(0.0, 0.0, 12.0, 0.0))
-                    Button.onClick (fun _ -> dispatch Back)
-                ]
-                TextBlock.create (Attrs.subheading @ [
-                    TextBlock.verticalAlignment VerticalAlignment.Center
-                    TextBlock.text "Thread"
-                ])
-            ]
-        ]
+    let private header dispatch : IView =
+        Common.pageHeader "Thread" [] (fun () -> dispatch Back)
 
     /// The thread. Its cards' context menus send the feed's messages.
     let view (store: DomainStore) (feed: Feed.Model) (model: Model) feedDispatch dispatch =

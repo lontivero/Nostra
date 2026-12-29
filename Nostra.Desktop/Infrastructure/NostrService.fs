@@ -26,80 +26,6 @@ module NostrService =
     let authorIdToBytes (author: AuthorId) =
         AuthorId.toBytes author
 
-    /// The note a text note replies to (NIP-10), or None when it is not a reply.
-    /// Marked "e" tags, ["e", <event-id>, <relay-url>, <marker>], name the parent with "reply",
-    /// or with "root" when the note replies to the thread's root; a "mention" tag only
-    /// references a note. Without markers (deprecated), the last "e" tag names the parent.
-    /// A comment (NIP-22) has one "e" tag, its parent, with the parent's author in place of a
-    /// marker.
-    let extractReplyTo (tags: Tag list) : EventId option =
-        let eventRefs =
-            tags
-            |> List.choose (function
-                | Tag ("e", eventId :: rest) -> Some (eventId, List.tryItem 1 rest)
-                | _ -> None)
-        let markedWith marker =
-            eventRefs |> List.tryFind (fun (_, refMarker) -> refMarker = Some marker)
-        let parent =
-            markedWith "reply"
-            |> Option.orElse (markedWith "root")
-            |> Option.orElse (
-                eventRefs
-                |> List.filter (fun (_, refMarker) -> refMarker <> Some "mention")
-                |> List.tryLast)
-        parent |> Option.bind (fst >> EventId.parse >> Result.toOption)
-
-    /// Extract contacts (followed authors) from a Kind 3 event
-    let private extractContacts (tags: Tag list) : AuthorId list =
-        tags
-        |> List.choose (fun (Tag (key, values)) ->
-            if key = "p" then
-                match values with
-                | pubkeyHex :: _ ->
-                    match AuthorId.parse pubkeyHex with
-                    | Ok author -> Some author
-                    | Error _ -> None
-                | [] -> None
-            else None)
-
-    /// Extract relay URLs from a Kind 10002 event
-    let private extractRelayList (tags: Tag list) : string list =
-        tags
-        |> List.choose (fun (Tag (key, values)) ->
-            if key = "r" then
-                match values with
-                | relayUrl :: _ -> Some relayUrl
-                | [] -> None
-            else None)
-
-    /// What an event received from Ndk means to the app.
-    /// The root of the thread a note replies in (NIP-10): the "e" tag marked "root", or, when
-    /// the tags have no markers (deprecated), the first "e" tag. None for a note that is not a reply.
-    /// A comment (NIP-22) names its root with an "E" tag (an "A" or "I" tag names a root that
-    /// is not an event: then it has none here).
-    let extractRoot (tags: Tag list) : EventId option =
-        let commentRoot = tags |> List.tryPick (function Tag ("E", eventId :: _) -> Some eventId | _ -> None)
-        let eventRefs =
-            tags
-            |> List.choose (function
-                | Tag ("e", eventId :: rest) -> Some (eventId, List.tryItem 1 rest |> Option.filter ((<>) ""))
-                | _ -> None)
-        let root =
-            if eventRefs |> List.exists (snd >> Option.isSome) then
-                eventRefs |> List.tryFind (fun (_, marker) -> marker = Some "root")
-            else
-                List.tryHead eventRefs
-        commentRoot
-        |> Option.orElse (root |> Option.map fst)
-        |> Option.bind (EventId.parse >> Result.toOption)
-
-    /// The events a note names as its root or parent, or mentions: its "e" tags, and a
-    /// comment's "E" tag (NIP-22)
-    let threadReferences (tags: Tag list) : EventId list =
-        tags
-        |> List.choose (function Tag (("e" | "E"), eventId :: _) -> Some eventId | _ -> None)
-        |> List.choose (EventId.parse >> Result.toOption)
-
     type NostrUpdate =
         | NoteEvent of FeedEvent
         /// A repost: the feed item that shows it, and the note it reposts
@@ -109,8 +35,8 @@ module NostrService =
         | ProfileEvent of AuthorId * Nostra.Profile
         | ContactsEvent of AuthorId * AuthorId list
         | RelayListEvent of AuthorId * string list
-        /// An author's Blossom servers (BUD-03), the one they trust most first, and when they listed them
-        | MediaServersEvent of AuthorId * DateTime * Uri list
+        /// An author's list of Blossom servers (BUD-03): Settings > Media reads the account's
+        | MediaServersEvent of AuthorId
         /// An author asks for events of theirs to be deleted (NIP-09)
         | DeletionEvent of AuthorId * EventId list
         | OtherEvent
@@ -129,7 +55,7 @@ module NostrService =
 
     /// Whether a note replies to another. The feed does not show replies.
     let isReply (event: Event) =
-        event.Kind = Kind.Text && (extractReplyTo event.Tags).IsSome
+        event.Kind = Kind.Text && (ThreadTags.parent event.Tags).IsSome
 
     /// The note a repost (NIP-18) reposts: the one its "e" tag names, or else the one its
     /// content embeds. Its content may also be empty, or the note's id only.
@@ -251,7 +177,7 @@ module NostrService =
         CreatedAt = event.CreatedAt
         Kind = event.Kind
         // A repost's "e" tag names the note it reposts, not a parent
-        ReplyTo = if event.Kind = Kind.Text || event.Kind = Kind.Comment then extractReplyTo event.Tags else None
+        ReplyTo = if event.Kind = Kind.Text || event.Kind = Kind.Comment then ThreadTags.parent event.Tags else None
         Relays = relays
         RawJson = Event.Encode.event event |> Encode.toString 2
         ProofOfWork = Event.proofOfWork event
@@ -261,7 +187,7 @@ module NostrService =
             event.Tags
             |> List.choose (function Tag ("t", hashtag :: _) when hashtag <> "" -> Some (hashtag.ToLowerInvariant()) | _ -> None)
             |> List.distinct
-        Root = if event.Kind = Kind.Text || event.Kind = Kind.Comment then extractRoot event.Tags else None
+        Root = if event.Kind = Kind.Text || event.Kind = Kind.Comment then ThreadTags.root event.Tags else None
         Article = if event.Kind = Kind.Article then Some (Article.ofTags event.Tags) else None
         ReplyToAddress = if event.Kind = Kind.Comment then tagValue "a" event else None
         RootAddress = if event.Kind = Kind.Comment then tagValue "A" event else None
@@ -313,6 +239,7 @@ module NostrService =
             |> Option.defaultValue ""
         codeFor event.Id event.Kind (Some event.Author) identifier event.Relays
 
+    /// What an event received from Ndk means to the app
     let classifyEvent (relayUrl: string) (event: Event) : NostrUpdate =
         match event.Kind with
         | Kind.Metadata ->
@@ -320,11 +247,11 @@ module NostrService =
             | Ok profile -> ProfileEvent (event.PubKey, profile)
             | Error _ -> OtherEvent
         | Kind.Contacts ->
-            ContactsEvent (event.PubKey, extractContacts event.Tags)
+            ContactsEvent (event.PubKey, FollowList.follows event.Tags |> List.map _.Author)
         | Kind.RelayList ->
-            RelayListEvent (event.PubKey, extractRelayList event.Tags)
+            RelayListEvent (event.PubKey, RelayList.relays event.Tags |> List.map _.Url)
         | Kind.BlossomServerList ->
-            MediaServersEvent (event.PubKey, event.CreatedAt, Blossom.serversOf event)
+            MediaServersEvent event.PubKey
         | Kind.Text ->
             NoteEvent (toFeedEvent [relayUrl] event)
         // A comment (NIP-22) shows as a reply to the event it answers, by its id or its address
@@ -942,10 +869,9 @@ module NostrService =
         /// A reply to a text note (NIP-10), or a comment on any other event (NIP-22): an article, a comment
         | Reply of parent: Event * relayHint: string * content: string * media: Blossom.BlobDescriptor list
         | Repost of note: Event * relayHint: string
-        /// The account's Blossom servers (BUD-03), dated after the list it replaces
-        | MediaServerList of servers: Uri list * createdAt: DateTime
         /// One of the account's lists Settings changes (its follow list, kind 3; its relay list, kind
-        /// 10002): all its tags and its content, dated after the list it replaces
+        /// 10002; its media servers, kind 10063...): all its tags and its content, dated after the
+        /// list it replaces
         | ReplaceableList of kind: Kind * tags: Tag list * content: string * createdAt: DateTime
         /// A reaction to a note (NIP-25): "+", "-", an emoji, or a custom emoji (NIP-30): its
         /// shortcode between colons, with its picture
@@ -980,8 +906,6 @@ module NostrService =
             Event.createComment parent relayHint content |> Markdown.withReferenceTags |> withMedia content media
         | Repost (note, relayHint) ->
             Event.createRepost note relayHint
-        | MediaServerList (servers, createdAt) ->
-            { Blossom.createServerListEvent servers with CreatedAt = createdAt }
         | ReplaceableList (kind, tags, content, createdAt) ->
             { Event.create kind tags content with CreatedAt = createdAt }
         | Reaction (note, relayHint, content, emojiPicture) ->

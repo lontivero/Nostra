@@ -18,21 +18,14 @@ open Styles
 module AccountRelays =
 
     type Model = {
-        /// The list's tags, as published: a change adds, changes or removes "r" tags and keeps the rest
-        Tags: Tag list
-        /// The list's content, kept as it is
-        Content: string
-        /// When the list shown was published; None while none is known
-        PublishedAt: DateTime option
-        Status: AccountList.Status
+        /// The list as published: a change adds, changes or removes "r" tags and keeps the rest
+        List: PublishedList.Model
         /// The relay being typed
         NewRelay: string
         /// Why the relay typed was not added
         Refusal: string option
         /// The relay last removed, with the tags that listed it, to add it again
         Removed: (string * Tag list) option
-        /// What became of the list last published or broadcast from here
-        Delivery: string option
     }
 
     type Msg =
@@ -66,45 +59,48 @@ module AccountRelays =
         | InspectList
 
     let init () = {
-        Tags = []
-        Content = ""
-        PublishedAt = None
-        Status = AccountList.Searching
+        List = PublishedList.init ()
         NewRelay = ""
         Refusal = None
         Removed = None
-        Delivery = None
     }
 
-    /// Whether the list can be changed: not while the account's own may still arrive, as the list
-    /// published would replace it
-    let isEditable (model: Model) = model.Status = AccountList.Searched
+    /// What the list's head says
+    let texts: PublishedList.Texts = {
+        Title = "Your relays"
+        Name = "relay list"
+        InfoKey = "relays"
+        Description =
+            "Your relay list (NIP-65), published on your relays. Other clients go by it: they look for what you post "
+            + "on your Write relays, and send what mentions you to your Read relays. The app keeps them connected "
+            + "for this account, besides the shared relays."
+        NoList = "Your relays have no relay list of yours. The relays you add start one."
+        Empty = "names no relay."
+        Broadcast =
+            Some "Send your relay list again, as it was published, to the shared relays and to the relays it names: those that lost it or never had it get it." }
 
     /// Why the list cannot be changed now, if it cannot: a relay's page says it on its button
     let whyNotEditable (canPublish: bool) (model: Model) =
-        if not canPublish then Some (Common.noSecretKey "change its relay list")
-        elif not (isEditable model) then Some "Looking for your relay list on your relays: it can be changed once they answer."
-        else None
+        PublishedList.whyNotEditable canPublish texts.Name model.List
 
-    let relays (model: Model) = RelayList.relays model.Tags
+    let relays (model: Model) = RelayList.relays model.List.Tags
 
-    // The list is taken as published at once, so the next change is dated after it. The relay
-    // last removed is forgotten once in the list again, however.
+    // The relay last removed is forgotten once in the list again
     let private change (tags: Tag list) (model: Model) =
-        if not (isEditable model) || tags = model.Tags then model, NoOp
-        else
-            let publishedAt = AccountList.publicationTime DateTime.UtcNow model.PublishedAt
+        match PublishedList.change tags model.List.Content model.List with
+        | None -> model, NoOp
+        | Some (list, publishedAt) ->
             let removed = model.Removed |> Option.filter (fun (url, _) -> not (RelayList.contains url tags))
-            { model with Tags = tags; PublishedAt = Some publishedAt; Refusal = None; Delivery = None; Removed = removed },
-            ListChanged (tags, model.Content, publishedAt)
+            { model with List = list; Refusal = None; Removed = removed },
+            ListChanged (tags, list.Content, publishedAt)
 
     // The tags with a relay added: as it was listed when it was just removed, or else to read and write
     let private addedTags (url: string) (model: Model) =
         match model.Removed with
-        | Some (removed, tags) when RelayList.contains url [ RelayList.tagOf removed ReadWrite ] && not (RelayList.contains url model.Tags) ->
-            model.Tags @ tags
-        | _ when RelayList.contains url model.Tags -> model.Tags
-        | _ -> RelayList.withRelay url ReadWrite model.Tags
+        | Some (removed, tags) when RelayList.contains url [ RelayList.tagOf removed ReadWrite ] && not (RelayList.contains url model.List.Tags) ->
+            model.List.Tags @ tags
+        | _ when RelayList.contains url model.List.Tags -> model.List.Tags
+        | _ -> RelayList.withRelay url ReadWrite model.List.Tags
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
@@ -118,7 +114,7 @@ module AccountRelays =
             | None when model.NewRelay.Trim() = "" -> model, NoOp
             | None ->
                 { model with Refusal = Some "That is not a relay's address: type its domain (relay.example.com) or its wss:// address." }, NoOp
-            | Some url when RelayList.contains url model.Tags ->
+            | Some url when RelayList.contains url model.List.Tags ->
                 { model with Refusal = Some "That relay is in your list already." }, NoOp
             | Some url ->
                 let changed, external = change (addedTags url model) model
@@ -128,54 +124,38 @@ module AccountRelays =
             change (addedTags url model) model
 
         | SetUsage (url, usage) ->
-            if RelayList.contains url model.Tags then change (RelayList.withRelay url usage model.Tags) model
+            if RelayList.contains url model.List.Tags then change (RelayList.withRelay url usage model.List.Tags) model
             else model, NoOp
 
         | Remove url ->
-            let removed = model.Tags |> List.filter (fun tag -> RelayList.contains url [ tag ])
-            let changed, external = change (RelayList.without url model.Tags) model
+            let removed = model.List.Tags |> List.filter (fun tag -> RelayList.contains url [ tag ])
+            let changed, external = change (RelayList.without url model.List.Tags) model
             (if external = NoOp then changed else { changed with Removed = Some (url, removed) }), external
 
         | AddAgain ->
             match model.Removed with
-            | Some (url, _) when RelayList.contains url model.Tags -> { model with Removed = None }, NoOp
+            | Some (url, _) when RelayList.contains url model.List.Tags -> { model with Removed = None }, NoOp
             | Some (url, _) -> change (addedTags url model) model
             | None -> model, NoOp
 
         | ShowRelay url -> model, OpenRelay url
 
         | ShowInfo ->
-            if model.PublishedAt.IsSome then model, InspectList else model, NoOp
+            if PublishedList.isPublished model.List then model, InspectList else model, NoOp
 
         | Broadcast ->
-            if model.PublishedAt.IsSome then model, BroadcastList else model, NoOp
+            if PublishedList.isPublished model.List then model, BroadcastList else model, NoOp
 
-        | ListReceived event ->
-            // Not an older version, from a relay that did not have the latest
-            if AccountList.isNewer event model.PublishedAt then
-                { model with Tags = event.Tags; Content = event.Content; PublishedAt = Some event.CreatedAt }, NoOp
-            else
-                model, NoOp
+        | ListReceived event -> { model with List = PublishedList.receive event model.List }, NoOp
 
-        | SearchEnded -> { model with Status = AccountList.Searched }, NoOp
+        | SearchEnded -> { model with List = PublishedList.searchEnded model.List }, NoOp
 
-        | DeliveryChanged text -> { model with Delivery = Some text }, NoOp
+        | DeliveryChanged text -> { model with List = PublishedList.delivered text model.List }, NoOp
 
     // ---- View ----
 
     let private reads = function ReadWrite | ReadOnly -> true | WriteOnly -> false
     let private writes = function ReadWrite | WriteOnly -> true | ReadOnly -> false
-
-    // A line of text, hidden when there is none. Every child is always there: FuncUI matches
-    // children by position, and a shift would make a new text box, which loses the focus.
-    let private note (color: IBrush) (text: string option) : IView =
-        // Not Attrs.caption, which has a foreground: of two, a patch keeps the first
-        TextBlock.create (Attrs.wrappedText @ [
-            TextBlock.fontSize FontSizes.small
-            TextBlock.foreground color
-            TextBlock.text (text |> Option.defaultValue "")
-            TextBlock.isVisible text.IsSome
-        ])
 
     /// What the list lacks, or has too much of
     let private advice (relays: RelayList.Relay list) =
@@ -192,89 +172,29 @@ module AccountRelays =
     /// account has its secret key here. `documentOf` gives a relay's information document (NIP-11),
     /// and `statusOf` how Ndk gets on with it.
     let view (model: Model) (canPublish: bool) (documentOf: string -> RelayDocument option) (statusOf: string -> RelayStatus) dispatch : IView =
-        let editable = canPublish && isEditable model
+        let blocked = whyNotEditable canPublish model
+        let editable = blocked.IsNone
         let relays = relays model
         StackPanel.create [
             StackPanel.orientation Orientation.Vertical
             StackPanel.spacing 10.0
             StackPanel.children [
-                EventLists.settingsHeader (if model.PublishedAt.IsSome then $"Your relays ({relays.Length})" else "Your relays") [
-                    EventLists.infoButton "relays" model.PublishedAt.IsSome (fun () -> dispatch ShowInfo)
-                    Button.create [
-                        Button.content "Broadcast"
-                        Button.isEnabled model.PublishedAt.IsSome
-                        Builder.AttrBuilder<Button>.CreateProperty<bool>(ToolTip.ShowOnDisabledProperty, true, ValueNone)
-                        ToolTip.tip (
-                            if model.PublishedAt.IsSome then
-                                "Send your relay list again, as it was published, to the shared relays and to the relays it names: those that lost it or never had it get it."
-                            else
-                                "There is no relay list of yours to send.")
-                        Button.onClick (fun _ -> dispatch Broadcast)
-                    ]
-                ]
-                note Colors.muted (Some (
-                    "Your relay list (NIP-65), published on your relays. Other clients go by it: they look for what you post "
-                    + "on your Write relays, and send what mentions you to your Read relays. The app keeps them connected "
-                    + "for this account, besides the shared relays."))
-
-                // Right under the description: the texts after it, shown or not, cannot move it
-                DockPanel.create [
-                    DockPanel.children [
-                        Button.create [
-                            Button.dock Dock.Right
-                            Button.content "Add"
-                            Button.margin (Thickness(10.0, 0.0, 0.0, 0.0))
-                            Button.isEnabled (editable && model.NewRelay.Trim() <> "")
-                            Button.onClick (fun _ -> dispatch AddTyped)
-                        ]
-                        TextBox.create [
-                            TextBox.placeHolderText "Add a relay: wss://relay.example.com"
-                            TextBox.text model.NewRelay
-                            TextBox.isEnabled editable
-                            TextBox.onTextChanged (UpdateNewRelay >> dispatch)
-                            TextBox.onKeyDown (fun e ->
-                                if e.Key = Avalonia.Input.Key.Enter then
-                                    dispatch AddTyped)
-                        ]
-                    ]
-                ]
-                note Colors.error model.Refusal
-
-                note Colors.warning (
-                    if canPublish then None
-                    else Some "This account has no secret key here: its list can be seen and broadcast, not changed.")
-
-                note Colors.muted (
-                    match model.Status, model.PublishedAt with
-                    | AccountList.Searching, None -> Some "Looking for your relay list on your relays…"
-                    | AccountList.Searching, Some _ -> Some "Looking for a newer version of your list on your relays: it can be changed once they answer."
-                    | AccountList.Searched, None -> Some "Your relays have no relay list of yours. The relays you add start one."
-                    | AccountList.Searched, Some published when relays.IsEmpty -> Some $"Your list, published {Common.fullDate published}, names no relay."
-                    | AccountList.Searched, Some published -> Some $"Published {Common.fullDate published}.")
-
-                note Colors.warning (advice relays)
-
+                PublishedList.header texts relays.Length (PublishedList.isPublished model.List) (fun () -> dispatch ShowInfo) (fun () -> dispatch Broadcast)
+                Common.note Colors.muted (Some texts.Description)
+                // Right under the description: the lines after it, shown or not, cannot move it
+                PublishedList.addBox texts "Add" "Add a relay: wss://relay.example.com" model.NewRelay blocked
+                    (UpdateNewRelay >> dispatch) (fun () -> dispatch AddTyped)
+                Common.note Colors.error model.Refusal
+                PublishedList.blockedNote blocked canPublish model.List.Status
+                PublishedList.statusNote texts relays.IsEmpty model.List
+                Common.note Colors.warning (advice relays)
                 // The relay last removed, until it is added again or the page changes
-                DockPanel.create [
-                    DockPanel.isVisible (editable && model.Removed |> Option.exists (fun (url, _) -> not (RelayList.contains url model.Tags)))
-                    DockPanel.children [
-                        Button.create [
-                            Button.dock Dock.Right
-                            Button.content "Add again"
-                            Button.padding (Thickness(10.0, 4.0))
-                            Button.onClick (fun _ -> dispatch AddAgain)
-                        ]
-                        TextBlock.create (Attrs.caption @ Attrs.ellipsisText @ [
-                            TextBlock.verticalAlignment VerticalAlignment.Center
-                            TextBlock.text (
-                                match model.Removed with
-                                | Some (url, _) -> $"You removed {Common.relayHost url}."
-                                | None -> "")
-                        ])
-                    ]
-                ]
-
-                note Colors.muted model.Delivery
+                PublishedList.undoLine
+                    (match model.Removed with
+                     | Some (url, _) when editable && not (RelayList.contains url model.List.Tags) -> Some $"You removed {Common.relayHost url}."
+                     | _ -> None)
+                    "Add again" (fun () -> dispatch AddAgain)
+                Common.note Colors.muted model.List.Delivery
 
                 // The rows of a list's own page (ListPage.fs), with their buttons where the list can change
                 EventLists.rows [

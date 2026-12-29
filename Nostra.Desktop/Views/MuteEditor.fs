@@ -84,12 +84,11 @@ module MuteEditor =
     /// What is typed: someone's key, a #hashtag, or else a word
     let private itemTyped (text: string) =
         let text = text.Trim()
-        match Follows.parseKey text with
-        | Follows.Blank -> Ok None
-        | Follows.Secret ->
-            Error "That is a secret key (nsec): it gives whoever has it your account. To mute someone, paste their public key (npub)."
-        | Follows.PublicKey (author, _) -> Ok (Some (MuteList.author author))
-        | Follows.NotAKey ->
+        match TypedKey.read text with
+        | TypedKey.Blank -> Ok None
+        | TypedKey.Secret _ -> Error (TypedKey.secretRefusal "mute someone")
+        | TypedKey.Public (author, _) -> Ok (Some (MuteList.author author))
+        | TypedKey.OtherCode | TypedKey.NotAKey ->
             if text.StartsWith "#" then
                 let hashtag = text.TrimStart('#').Trim().ToLowerInvariant()
                 if hashtag = "" || hashtag |> Seq.exists Char.IsWhiteSpace then
@@ -111,7 +110,7 @@ module MuteEditor =
             | Ok None -> model, NoOp
             | Error reason ->
                 // A secret key is not kept on screen
-                { model with Refusal = Some reason; NewItem = (if reason.Contains "nsec" then "" else model.NewItem) }, NoOp
+                { model with Refusal = Some reason; NewItem = (if TypedKey.holdsSecret model.NewItem then "" else model.NewItem) }, NoOp
             | Ok (Some item) when PrivateList.tags model.List |> List.exists (MuteList.names item) ->
                 { model with Refusal = Some "That is in your mute list already." }, NoOp
             | Ok (Some item) ->
@@ -270,18 +269,19 @@ module MuteEditor =
     let private rowView dispatch (row: Row) =
         Border.create [ Border.child (rowContent dispatch row) ]
 
-    // A line of text, hidden when there is none. Every child is always there: FuncUI matches
-    // children by position, and a shift would make a new text box, which loses the focus.
-    let private note (color: IBrush) (text: string option) : IView =
-        // Not Attrs.caption, which has a foreground: of two, a patch keeps the first
-        TextBlock.create (Attrs.wrappedText @ [
-            TextBlock.fontSize FontSizes.small
-            TextBlock.dock Dock.Top
-            TextBlock.margin (Spacing.bottom 8.0)
-            TextBlock.foreground color
-            TextBlock.text (text |> Option.defaultValue "")
-            TextBlock.isVisible text.IsSome
-        ])
+    /// What the list's head says
+    let texts: PublishedList.Texts = {
+        Title = "Muted"
+        Name = "mute list"
+        InfoKey = "mutes"
+        Description =
+            "Your mute list (NIP-51), published on your relays: the people, hashtags, words and threads you do "
+            + "not want to see. Their notes and replies are hidden from your feed, threads, lists of notes and "
+            + "Search, and they do not notify you. What you mute here is private: it is encrypted so that only "
+            + "you can read it. A note's menu mutes its author or its thread, and an author's page has Mute too."
+        NoList = "Your relays have no mute list of yours. What you mute starts one."
+        Empty = "mutes nothing."
+        Broadcast = None }
 
     /// The list, by section, newest first, with a box to mute a word, a hashtag or someone.
     /// `canPublish`: the account has its secret key here. `profileOf` gives the profile an author
@@ -289,76 +289,42 @@ module MuteEditor =
     /// mute someone one follows.
     let view (model: Model) (canPublish: bool) (profileOf: AuthorId -> UserProfile option) (followed: AuthorId -> bool) dispatch : IView =
         let list = model.List
-        let editable = canPublish && PrivateList.isEditable list
+        let blocked = whyNotEditable canPublish model
         let items = MuteList.itemsOf (PrivateList.tags list)
-        let rows = rows model editable profileOf followed
-        DockPanel.create [
+        let rows = rows model blocked.IsNone profileOf followed
+        // How many items are private, and how many public: anyone reads those
+        let held =
+            match PrivateList.privateTags list |> MuteList.itemsOf |> List.length, MuteList.itemsOf list.Public |> List.length with
+            | 0, 0 -> ""
+            | _, 0 -> " Every item is private."
+            | 0, _ -> " Every item is public: anyone can read it."
+            | privately, publicly -> $" {privately} private, {publicly} public: anyone can read the public ones."
+        Grid.create [
             // As the other tabs leave room for their scroll bar
-            DockPanel.margin (Thickness(0.0, 0.0, EventLists.rowRoom, 0.0))
-            DockPanel.children [
-                Border.create [
-                    Border.dock Dock.Top
-                    Border.margin (Spacing.bottom 10.0)
-                    Border.child (
-                        EventLists.settingsHeader (if list.PublishedAt.IsSome then $"Muted ({items.Length})" else "Muted") [
-                            EventLists.infoButton "mutes" list.PublishedAt.IsSome (fun () -> dispatch ShowInfo)
-                        ])
-                ]
-                note Colors.muted (Some (
-                    "Your mute list (NIP-51), published on your relays: the people, hashtags, words and threads you do "
-                    + "not want to see. Their notes and replies are hidden from your feed, threads, lists of notes and "
-                    + "Search, and they do not notify you. What you mute here is private: it is encrypted so that only "
-                    + "you can read it. A note's menu mutes its author or its thread, and an author's page has Mute too."))
-
-                // Right under the description: the texts after it, shown or not, cannot move it
-                DockPanel.create [
-                    DockPanel.dock Dock.Top
-                    DockPanel.margin (Spacing.bottom 8.0)
-                    DockPanel.children [
-                        Button.create [
-                            Button.dock Dock.Right
-                            Button.content "Mute"
-                            Button.margin (Thickness(10.0, 0.0, 0.0, 0.0))
-                            Button.isEnabled (editable && model.NewItem.Trim() <> "")
-                            Button.onClick (fun _ -> dispatch AddTyped)
-                        ]
-                        TextBox.create [
-                            TextBox.placeHolderText "Mute a word, a #hashtag, or someone by their npub or public key"
-                            TextBox.text model.NewItem
-                            TextBox.isEnabled editable
-                            TextBox.onTextChanged (UpdateNewItem >> dispatch)
-                            TextBox.onKeyDown (fun e ->
-                                if e.Key = Avalonia.Input.Key.Enter then
-                                    dispatch AddTyped)
-                        ]
+            Grid.margin (Thickness(0.0, 0.0, EventLists.rowRoom, 0.0))
+            Grid.rowDefinitions "Auto,*"
+            Grid.children [
+                StackPanel.create [
+                    Grid.row 0
+                    StackPanel.spacing 10.0
+                    StackPanel.margin (Spacing.bottom 10.0)
+                    StackPanel.children [
+                        PublishedList.header texts items.Length list.PublishedAt.IsSome (fun () -> dispatch ShowInfo) ignore
+                        Common.note Colors.muted (Some texts.Description)
+                        // Right under the description: the lines after it, shown or not, cannot move it
+                        PublishedList.addBox texts "Mute" "Mute a word, a #hashtag, or someone by their npub or public key" model.NewItem blocked
+                            (UpdateNewItem >> dispatch) (fun () -> dispatch AddTyped)
+                        Common.note Colors.error model.Refusal
+                        PublishedList.blockedNote blocked canPublish list.Status
+                        // `held` is empty while the list holds nothing
+                        Common.note Colors.muted (Some (
+                            PublishedList.statusText texts items.IsEmpty list.Status list.PublishedAt
+                            + (if list.Status = AccountList.Searched then held else "")))
+                        Common.note Colors.muted list.Delivery
                     ]
                 ]
-                note Colors.error model.Refusal
-
-                note Colors.warning (
-                    match PrivateList.whyNotEditable canPublish "mute list" list with
-                    | Some reason when not canPublish || list.Status = AccountList.Searched -> Some reason
-                    | _ -> None)
-
-                note Colors.muted (
-                    let privately = PrivateList.privateTags list |> MuteList.itemsOf |> List.length
-                    let publicly = MuteList.itemsOf list.Public |> List.length
-                    let held =
-                        match privately, publicly with
-                        | 0, 0 -> ""
-                        | _, 0 -> " Every item is private."
-                        | 0, _ -> " Every item is public: anyone can read it."
-                        | _ -> $" {privately} private, {publicly} public: anyone can read the public ones."
-                    match list.Status, list.PublishedAt with
-                    | AccountList.Searching, None -> Some "Looking for your mute list on your relays…"
-                    | AccountList.Searching, Some _ -> Some "Looking for a newer version of your list on your relays: it can be changed once they answer."
-                    | AccountList.Searched, None -> Some "Your relays have no mute list of yours. What you mute starts one."
-                    | AccountList.Searched, Some published when items.IsEmpty -> Some $"Your list, published {Common.fullDate published}, mutes nothing."
-                    | AccountList.Searched, Some published -> Some $"Published {Common.fullDate published}.{held}")
-
-                note Colors.muted list.Delivery
-
                 ScrollViewer.create [
+                    Grid.row 1
                     // Past the right edge of the rest, as far as the rows leave room for its scroll bar
                     ScrollViewer.margin (Thickness(0.0, 0.0, -EventLists.rowRoom, 0.0))
                     ScrollViewer.verticalScrollBarVisibility Primitives.ScrollBarVisibility.Auto

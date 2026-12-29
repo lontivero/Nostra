@@ -193,42 +193,11 @@ module Notifications =
     /// A picture, which opens its author's page when clicked, with the badge when the account follows
     /// them (`followed`)
     let private avatar dispatch (followed: bool) (size: float) (author: AuthorId option) (profile: UserProfile option) =
-        let hasPicture = profile |> Option.exists (fun p -> p.PictureData.IsSome || p.Picture.IsSome)
         let opensPage =
             match author with
             | Some author -> Common.opensOnClick (AuthorId.toHex author) (fun () -> dispatch (OpenAuthor author))
             | None -> []
-        Border.create (opensPage @ [
-            Border.width size
-            Border.height size
-            Border.cornerRadius (CornerRadius (size / 2.0))
-            Border.clipToBounds true
-            Border.verticalAlignment VerticalAlignment.Center
-            Border.background (
-                match author with
-                | _ when hasPicture -> Brushes.Transparent :> IBrush
-                | Some author -> Colors.avatarFromBytes (NostrService.authorIdToBytes author)
-                | None -> Colors.borderColor)
-            Border.child (
-                if hasPicture then
-                    Feed.profileImage profile size size Stretch.UniformToFill :> IView
-                else
-                    TextBlock.create [
-                        TextBlock.horizontalAlignment HorizontalAlignment.Center
-                        TextBlock.verticalAlignment VerticalAlignment.Center
-                        TextBlock.foreground Colors.buttonText
-                        TextBlock.fontSize (size * 0.45)
-                        TextBlock.fontWeight FontWeight.Bold
-                        // The name's initial; "?" until the profile is known, or for no one known
-                        TextBlock.text (
-                            profile
-                            |> Option.bind (fun p -> p.DisplayName |> Option.orElse p.Name)
-                            |> Option.filter (String.IsNullOrWhiteSpace >> not)
-                            |> Option.map (fun name -> name.Trim().Substring(0, 1).ToUpper())
-                            |> Option.defaultValue "?")
-                    ]
-            )
-        ])
+        Feed.profilePicture size author profile (opensPage @ [ Border.verticalAlignment VerticalAlignment.Center ])
         |> Common.withFollowBadge followed size
 
     // Icons of the notifications, drawn with round strokes in a box of 16 by 16
@@ -490,32 +459,10 @@ module Notifications =
 
     /// The page, for `account`. The note cards send the feed's messages to `feedDispatch`.
     let view (store: DomainStore) (feed: Feed.Model) (account: AuthorId option) (model: Model) (onBack: unit -> unit) feedDispatch dispatch : IView =
-        let newCount = shown feed.Mutes model |> List.filter (isNewSince model.SeenBefore) |> List.length
         DockPanel.create [
             DockPanel.margin Spacing.medium
             DockPanel.children [
-                DockPanel.create [
-                    DockPanel.dock Dock.Top
-                    DockPanel.margin (Spacing.bottom 10.0)
-                    DockPanel.children [
-                        Common.backButton onBack
-                        StackPanel.create [
-                            StackPanel.verticalAlignment VerticalAlignment.Center
-                            StackPanel.spacing 2.0
-                            StackPanel.children [
-                                TextBlock.create (Attrs.heading @ [ TextBlock.text "Notifications" ])
-                                if not model.Items.IsEmpty then
-                                    TextBlock.create (Attrs.caption @ [
-                                        TextBlock.text (
-                                            match newCount with
-                                            | 0 -> "Nothing new since you last looked."
-                                            | 1 -> "1 new since you last looked."
-                                            | count -> $"{count} new since you last looked.")
-                                    ])
-                            ]
-                        ]
-                    ]
-                ]
+                Common.sidebarHeader "Notifications" [] onBack
                 match account with
                 | None ->
                     emptyView "No account" "Add an account to see its notifications."

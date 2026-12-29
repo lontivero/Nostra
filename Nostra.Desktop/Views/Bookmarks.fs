@@ -61,9 +61,20 @@ module Bookmarks =
     /// What is bookmarked, which the menus and bookmark buttons say
     let bookmarked (model: Model) = items model |> Set.ofList
 
+    /// What the page says of the list
+    let texts: PublishedList.Texts = {
+        Title = "Bookmarks"
+        Name = "bookmarks"
+        InfoKey = "bookmarks"
+        // Nothing under the page's title
+        Description = ""
+        NoList = "Your relays have no bookmarks of yours. A note's or an article's menu bookmarks it."
+        Empty = "holds nothing."
+        Broadcast = None }
+
     /// Why the list cannot change now, if it cannot: the notes' menus say it
     let whyNotEditable (canPublish: bool) (model: Model) =
-        PrivateList.whyNotEditable canPublish "bookmarks" model.List
+        PrivateList.whyNotEditable canPublish texts.Name model.List
 
     let private wanted (model: Model) =
         match items model with
@@ -180,50 +191,29 @@ module Bookmarks =
         DockPanel.create [
             DockPanel.margin Spacing.medium
             DockPanel.children [
-                DockPanel.create [
-                    DockPanel.dock Dock.Top
-                    DockPanel.margin (Spacing.bottom 10.0)
-                    DockPanel.children [
-                        Common.backButton onBack
-                        Border.create [
-                            Border.dock Dock.Right
-                            Border.verticalAlignment VerticalAlignment.Center
-                            Border.child (EventLists.infoButton "bookmarks" list.PublishedAt.IsSome (fun () -> dispatch ShowInfo))
-                        ]
-                        StackPanel.create [
-                            StackPanel.verticalAlignment VerticalAlignment.Center
-                            StackPanel.spacing 2.0
-                            StackPanel.children [
-                                TextBlock.create (Attrs.heading @ [
-                                    TextBlock.text (if list.PublishedAt.IsSome then $"Bookmarks ({count})" else "Bookmarks")
-                                ])
-                                TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [
-                                    TextBlock.text
-                                        "The notes and articles you saved (NIP-51), newest first, published on your relays. Their menus and bookmark buttons bookmark them, privately: only you can read what you saved."
-                                ])
-                            ]
-                        ]
-                    ]
-                ]
+                Common.sidebarHeader
+                    (if list.PublishedAt.IsSome then $"{texts.Title} ({count})" else texts.Title)
+                    [ EventLists.infoButton texts.InfoKey list.PublishedAt.IsSome (fun () -> dispatch ShowInfo) ]
+                    onBack
+                // As Settings' lists say it (`PublishedList`)
                 line Colors.warning (
-                    match account, PrivateList.whyNotEditable canPublish "bookmarks" list with
+                    match account, whyNotEditable canPublish model with
                     | Some _, Some reason when not canPublish || list.Status = AccountList.Searched -> Some reason
                     | _ -> None)
                 line Colors.muted (
-                    let publicly = BookmarkList.itemsOf list.Public |> List.length
+                    // Empty while the list holds nothing
                     let held =
-                        match publicly with
+                        match BookmarkList.itemsOf list.Public |> List.length with
                         | 0 -> ""
                         | n when n = count -> " Every bookmark is public: anyone can read it."
                         | 1 -> " 1 is public, which anyone can read: another client saved it so."
                         | n -> $" {n} are public, which anyone can read: another client saved them so."
-                    match account, list.Status, list.PublishedAt with
-                    | None, _, _ -> None
-                    | Some _, AccountList.Searching, None -> Some "Looking for your bookmarks on your relays…"
-                    | Some _, AccountList.Searching, Some _ -> Some "Looking for a newer version of your bookmarks on your relays: they can change once they answer."
-                    | Some _, AccountList.Searched, None -> Some "Your relays have no bookmarks of yours. A note's or an article's menu bookmarks it."
-                    | Some _, AccountList.Searched, Some published when count = 0 -> Some $"Your bookmarks, published {Common.fullDate published}, hold nothing."
-                    | Some _, AccountList.Searched, Some published -> Some $"Published {Common.fullDate published}.{held}")
+                    match account with
+                    | None -> None
+                    | Some _ ->
+                        Some (
+                            PublishedList.statusText texts (count = 0) list.Status list.PublishedAt
+                            + (if list.Status = AccountList.Searched then held else "")))
                 line Colors.muted list.Delivery
 
                 match account with

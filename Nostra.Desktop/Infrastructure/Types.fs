@@ -1,7 +1,57 @@
 namespace Nostra.Desktop
 
 open System
+open System.Text.RegularExpressions
 open Nostra
+
+/// What someone typed or pasted where a key is wanted: the boxes that follow, mute or write to
+/// someone, add an account or give its secret key all read it with `TypedKey.read`
+[<RequireQualifiedAccess>]
+type TypedKey =
+    | Blank
+    /// Someone's public key: an npub, an nprofile (with the relays it names) or 64 hex digits
+    | Public of AuthorId * relays: string list
+    /// A secret key (nsec), or text that holds one that does not read (a typo): a box never
+    /// keeps it on screen
+    | Secret of SecretKey option
+    /// Another NIP-19 code: a note, an event, an address, a relay
+    | OtherCode
+    /// No key: a name, an address, a word...
+    | NotAKey
+
+[<RequireQualifiedAccess>]
+module TypedKey =
+
+    /// Whether the text holds a secret key (nsec), in either case, anywhere: a box hides it as it
+    /// is typed, clears it when it is refused, and Search never searches for it
+    let holdsSecret (text: string) =
+        Regex.IsMatch(text, @"\bnsec1", RegexOptions.IgnoreCase)
+
+    /// Reads a key alone, with spaces around it or after "nostr:" (NIP-21), as written or copied:
+    /// a NIP-19 code in lowercase or uppercase (bech32 is one or the other, and QR codes hold
+    /// uppercase), a hex key in either case
+    let read (text: string) : TypedKey =
+        let text = text.Trim()
+        let text = if text.StartsWith("nostr:", StringComparison.OrdinalIgnoreCase) then text.Substring "nostr:".Length else text
+        // A code in uppercase is read in lowercase; one in mixed case does not read, as bech32 says
+        let code = if text = text.ToUpperInvariant() then text.ToLowerInvariant() else text
+        if text = "" then TypedKey.Blank
+        else
+            match Shareable.decode code with
+            | Some (NPub author) -> TypedKey.Public (author, [])
+            | Some (NProfile (author, relays)) -> TypedKey.Public (author, relays)
+            | Some (NSec secret) -> TypedKey.Secret (Some secret)
+            | Some _ -> TypedKey.OtherCode
+            | None when holdsSecret text -> TypedKey.Secret None
+            | None ->
+                match AuthorId.parse (text.ToLowerInvariant()) with
+                | Ok author -> TypedKey.Public (author, [])
+                | Error _ -> TypedKey.NotAKey
+
+    /// Why a box that wants someone's public key refuses a secret key, which it clears: `toDo`
+    /// says what the box is for ("follow someone")
+    let secretRefusal (toDo: string) =
+        $"That is a secret key (nsec): it gives whoever has it your account, and was cleared from the box. To {toDo}, paste their public key (npub)."
 
 // Account represents a user identity
 type Account = {
@@ -35,27 +85,17 @@ module Account =
             Name = name |> Option.defaultValue (shortNpub account.PublicKey)
             Picture = picture }
 
-    /// The keys of an account, from an nsec, an npub or a public key in hex. Keys copied as
-    /// NIP-21 links (nostr:npub1...) are taken too. The form that adds accounts also takes
-    /// NIP-05 addresses, looked up before: its refusal names them.
+    /// The keys of an account, from an nsec, an npub, an nprofile or a public key in hex, read as
+    /// every key box reads them (`TypedKey.read`). The form that adds accounts also takes NIP-05
+    /// addresses, looked up before: its refusal names them.
     let parseKey (text: string) : Result<AuthorId * SecretKey option, string> =
-        let text =
-            let text = text.Trim()
-            if text.StartsWith "nostr:" then text.Substring "nostr:".Length else text
-        // Bech32 decoding throws on some malformed input
-        let decodeWith decode = try decode text with _ -> None
-        if text.StartsWith "nsec" then
-            match decodeWith Shareable.decodeNsec with
-            | Some secret -> Ok (SecretKey.getPubKey secret, Some secret)
-            | None -> Error "That is not a valid nsec key."
-        elif text.StartsWith "npub" then
-            match decodeWith Shareable.decodeNpub with
-            | Some publicKey -> Ok (publicKey, None)
-            | None -> Error "That is not a valid npub key."
-        else
-            match AuthorId.parse (text.ToLowerInvariant()) with
-            | Ok publicKey -> Ok (publicKey, None)
-            | Error _ -> Error "Enter an nsec, an npub, a public key in hex (64 characters) or a NIP-05 address (name@domain)."
+        match TypedKey.read text with
+        | TypedKey.Secret (Some secret) -> Ok (SecretKey.getPubKey secret, Some secret)
+        | TypedKey.Secret None -> Error "That is not a valid nsec key."
+        | TypedKey.Public (publicKey, _) -> Ok (publicKey, None)
+        | TypedKey.Blank | TypedKey.OtherCode | TypedKey.NotAKey ->
+            if text.Trim().StartsWith("npub", StringComparison.OrdinalIgnoreCase) then Error "That is not a valid npub key."
+            else Error "Enter an nsec, an npub, an nprofile, a public key in hex (64 characters) or a NIP-05 address (name@domain)."
 
 // Navigation
 type AppPage =

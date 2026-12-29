@@ -154,6 +154,32 @@ type ``Blossom servers (BUD-03)``() =
             |> Event.sign secret
         Blossom.serversOf event |> should equal [ server "https://cdn.self.hosted"; server "https://cdn.satellite.earth" ]
 
+    [<Fact>]
+    let ``Changing a server list keeps its other tags where they were`` () =
+        let tags = [
+            Tag ("alt", [ "Blossom servers" ])
+            Tag ("server", [ "https://cdn.self.hosted/" ])
+            Tag ("server", [ "wss://relay.damus.io" ])
+            Tag ("server", [ "https://cdn.satellite.earth" ])
+            Tag ("client", [ "other" ]) ]
+        // The default changed, and a server added: the servers it had keep their tags as written
+        Blossom.withServers [ server "https://cdn.satellite.earth"; server "https://cdn.self.hosted"; server "nostr.download" ] tags
+        |> should equal [
+            Tag ("alt", [ "Blossom servers" ])
+            Tag ("server", [ "https://cdn.satellite.earth" ])
+            Tag ("server", [ "https://cdn.self.hosted/" ])
+            Tag ("server", [ "https://nostr.download" ])
+            Tag ("server", [ "wss://relay.damus.io" ])
+            Tag ("client", [ "other" ]) ]
+        // Each server once, and no server left
+        Blossom.withServers [ server "https://cdn.self.hosted"; server "https://cdn.self.hosted/" ] tags
+        |> Blossom.servers |> should equal [ server "https://cdn.self.hosted" ]
+        Blossom.withServers [] tags
+        |> should equal [ Tag ("alt", [ "Blossom servers" ]); Tag ("server", [ "wss://relay.damus.io" ]); Tag ("client", [ "other" ]) ]
+        // A list without servers gets them at its end
+        Blossom.withServers [ server "nostr.download" ] [ Tag ("alt", [ "x" ]) ]
+        |> should equal [ Tag ("alt", [ "x" ]); Tag ("server", [ "https://nostr.download" ]) ]
+
 type ``Blossom authorizations (BUD-11)``() =
 
     [<Fact>]

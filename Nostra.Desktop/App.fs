@@ -206,8 +206,6 @@ module App =
         // changes it (Follows, AccountRelays)
         | NostrListReceived of Event
         | NostrRelayListReceived of AuthorId * string list
-        // An author's Blossom servers (kind 10063), and when they listed them
-        | NostrMediaServersReceived of AuthorId * DateTime * Uri list
         // The relays answered the subscription of an account's metadata, or took too long (the
         // account's key): if its lists of media servers and follows did not come, it has none
         | AccountMetadataEnded of SubscriptionId
@@ -557,10 +555,7 @@ module App =
             NdkClient.events model.Ndk
             |> List.tryFind (fun event -> event.Kind = kind && AuthorId.equals event.PubKey account)
         let storedLists =
-            [ yield! storedList Kind.BlossomServerList
-                     |> Option.map (fun event -> NostrMediaServersReceived (account, event.CreatedAt, Blossom.serversOf event))
-                     |> Option.toList
-              for kind in [ Kind.Contacts; Kind.RelayList; Kind.Metadata; Kind.SearchRelays; Kind.MuteList; Kind.Bookmarks ] do
+            [ for kind in [ Kind.BlossomServerList; Kind.Contacts; Kind.RelayList; Kind.Metadata; Kind.SearchRelays; Kind.MuteList; Kind.Bookmarks ] do
                   yield! storedList kind |> Option.map NostrListReceived |> Option.toList
               yield! storedList Kind.DirectMessageRelays |> Option.map MessageRelaysReceived |> Option.toList ]
         // The messages sent before the app first opened the account's count as read
@@ -907,10 +902,10 @@ module App =
     /// off the UI thread, and answers with what the server says of it or why none took it
     let private uploadToMediaServers (model: Model) (media: ClipboardMedia.Media) (answer: Result<Blossom.BlobDescriptor, string> -> Msg) =
         let mediaServers = model.Settings.MediaServers
-        match Navigation.currentAccount model.Navigation |> Option.bind _.SecretKey, mediaServers.Servers with
+        match Navigation.currentAccount model.Navigation |> Option.bind _.SecretKey, MediaServers.servers mediaServers with
         | None, _ ->
             Cmd.ofMsg (answer (Error "the account has no secret key here, and uploads are signed with it"))
-        | Some _, [] when mediaServers.Status = MediaServers.Searching ->
+        | Some _, [] when MediaServers.isSearching mediaServers ->
             Cmd.ofMsg (answer (Error "the list of media servers has not come from your relays yet: try again in a moment"))
         | Some _, [] ->
             Cmd.ofMsg (answer (Error "there is no media server to upload it to: add one in Settings > Media"))
@@ -1548,7 +1543,7 @@ module App =
             Cmd.batch [ saved; Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.PicturesChanged pictures))) ]
         // The SettingsMsg branch of update keeps it, as it changes the model
         | Settings.ProofOfWorkChanged _ | Settings.ApplicationsChanged _ -> Cmd.none
-        | Settings.MediaServersChanged (servers, publishedAt) ->
+        | Settings.MediaServersChanged (tags, content, publishedAt) ->
             match Navigation.currentAccount model.Navigation with
             | Some { SecretKey = Some _ } ->
                 // Ndk keeps what it publishes, and sends it to the relays that are not connected
@@ -1559,7 +1554,7 @@ module App =
                 Cmd.batch [
                     if bits > 0 then
                         Cmd.ofMsg (toMediaServers (MediaServers.DeliveryChanged $"Computing its proof of work ({bits} bits) before publishing it…"))
-                    publish model mediaServersWhat (MediaServerList (servers, publishedAt)) bits enabledRelays notSent
+                    publish model mediaServersWhat (ReplaceableList (Kind.BlossomServerList, tags, content, publishedAt)) bits enabledRelays notSent
                 ]
             | _ ->
                 Cmd.ofMsg (toMediaServers (MediaServers.DeliveryChanged "Not published: the account has no secret key here."))
@@ -1587,7 +1582,7 @@ module App =
                 let latest =
                     NdkClient.events model.Ndk
                     |> List.tryFind (fun event -> event.Kind = Kind.Contacts && AuthorId.equals event.PubKey account)
-                match latest, model.Settings.Follows.PublishedAt with
+                match latest, model.Settings.Follows.List.PublishedAt with
                 | Some event, Some shown when event.CreatedAt >= shown ->
                     let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
                     let accountRelays =
@@ -1626,7 +1621,7 @@ module App =
                 let latest =
                     NdkClient.events model.Ndk
                     |> List.tryFind (fun event -> event.Kind = Kind.Metadata && AuthorId.equals event.PubKey account)
-                match latest, model.Settings.ProfileEditor.PublishedAt with
+                match latest, model.Settings.ProfileEditor.Profile.PublishedAt with
                 | Some event, Some shown when event.CreatedAt >= shown ->
                     let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
                     let accountRelays =
@@ -1659,7 +1654,7 @@ module App =
                 // once the list is published, as for a list a relay sends.
                 let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
                 let listed (tags: Tag list) = RelayList.relays tags |> List.map _.Url
-                let relays = enabledRelays @ listed model.Settings.AccountRelays.Tags @ listed tags
+                let relays = enabledRelays @ listed model.Settings.AccountRelays.List.Tags @ listed tags
                 let notSent = Cmd.ofMsg (toAccountRelays (AccountRelays.DeliveryChanged "Not published: there is no relay to send it to."))
                 let bits = accountProofOfWork model
                 Cmd.batch [
@@ -1713,7 +1708,7 @@ module App =
                 let latest =
                     NdkClient.events model.Ndk
                     |> List.tryFind (fun event -> event.Kind = Kind.RelayList && AuthorId.equals event.PubKey account)
-                match latest, model.Settings.AccountRelays.PublishedAt with
+                match latest, model.Settings.AccountRelays.List.PublishedAt with
                 | Some event, Some shown when event.CreatedAt >= shown ->
                     let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
                     let listed = RelayList.relays event.Tags |> List.map _.Url
@@ -2361,16 +2356,11 @@ module App =
                 Cmd.ofMsg (SetStatusMessage $"Loaded {relays.Length} relays from account")
             | _ -> { model with Store = newStore }, Cmd.none
 
-        | NostrMediaServersReceived (author, publishedAt, servers) ->
-            if currentAccount model |> Option.exists (AuthorId.equals author) then
-                model, Cmd.ofMsg (toMediaServers (MediaServers.ListReceived (publishedAt, servers)))
-            else
-                model, Cmd.none
-
         | NostrListReceived event ->
             match currentAccount model with
             | Some account when AuthorId.equals account event.PubKey ->
                 match event.Kind with
+                | Kind.BlossomServerList -> model, Cmd.ofMsg (toMediaServers (MediaServers.ListReceived event))
                 | Kind.Contacts -> model, Cmd.ofMsg (toFollows (Follows.ListReceived event))
                 | Kind.RelayList -> model, Cmd.ofMsg (toAccountRelays (AccountRelays.ListReceived event))
                 | Kind.Metadata -> model, Cmd.ofMsg (toProfileEditor (ProfileEditor.ProfileReceived event))
@@ -2408,7 +2398,7 @@ module App =
 
         | ThreadShown note ->
             model.ThreadSubscription |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
-            let root = NdkClient.tryEvent note.Id model.Ndk |> Option.bind (fun event -> extractRoot event.Tags)
+            let root = NdkClient.tryEvent note.Id model.Ndk |> Option.bind (fun event -> ThreadTags.root event.Tags)
             let threadIds = [ Some note.Id; root ] |> List.choose id |> List.map EventId.toBytes |> Set.ofList
             let isParent (eventId: EventId) = note.ReplyTo |> Option.exists (fun parent -> EventId.toBytes parent = EventId.toBytes eventId)
             // An article is named by its address too, in all its versions (NIP-22, NIP-25): by
@@ -2430,7 +2420,7 @@ module App =
                 others
                 |> List.filter (fun event ->
                     namesAddress event
-                    || threadReferences event.Tags |> List.exists (fun eventId -> threadIds.Contains (EventId.toBytes eventId)))
+                    || ThreadTags.references event.Tags |> List.exists (fun eventId -> threadIds.Contains (EventId.toBytes eventId)))
             let stored =
                 parent @ NdkClient.accepted named model.Ndk
                 |> List.map (fun event ->
@@ -3120,7 +3110,7 @@ module App =
             | RelayListEvent (author, relays) ->
                 dispatch (NostrRelayListReceived (author, relays))
                 dispatch (NostrListReceived event)
-            | MediaServersEvent (author, publishedAt, servers) -> dispatch (NostrMediaServersReceived (author, publishedAt, servers))
+            | MediaServersEvent _ -> dispatch (NostrListReceived event)
             | DeletionEvent (author, eventIds) -> toFeed (Feed.ReactionsDeleted (author, eventIds))
             | OtherEvent -> ()
         let onEose subscriptionId =

@@ -96,7 +96,7 @@ module Settings =
         // The account shown wants this many bits of proof of work in its events
         | ProofOfWorkChanged of bits: int
         // The account's media servers changed: App publishes the list
-        | MediaServersChanged of System.Uri list * publishedAt: System.DateTime
+        | MediaServersChanged of tags: Tag list * content: string * publishedAt: System.DateTime
         // The account's follow list changed: App publishes it
         | FollowListChanged of Tag list * content: string * publishedAt: System.DateTime
         // App sends the account's follow list again, as published
@@ -164,10 +164,6 @@ module Settings =
             ProofOfWork = 0
             Profile = None }
 
-    let private tryDecodeNsec (text: string) =
-        try Shareable.decodeNsec (text.Trim())
-        with _ -> None
-
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
         | SwitchTab tab ->
@@ -180,9 +176,9 @@ module Settings =
             { model with SecretKeyInput = text }, NoOp
 
         | SubmitSecretKey ->
-            match tryDecodeNsec model.SecretKeyInput with
-            | Some secret -> { model with SecretKeyInput = "" }, SecretKeyEntered secret
-            | None -> { model with SecretKeyInput = ""; KeyRefusal = Some "That is not a valid nsec key." }, NoOp
+            match TypedKey.read model.SecretKeyInput with
+            | TypedKey.Secret (Some secret) -> { model with SecretKeyInput = "" }, SecretKeyEntered secret
+            | _ -> { model with SecretKeyInput = ""; KeyRefusal = Some "That is not a valid nsec key." }, NoOp
 
         | ForgetSecretKey ->
             { model with KeyRefusal = None; ShowSecretKey = false }, SecretKeyForgotten
@@ -226,7 +222,7 @@ module Settings =
             let externalMsg =
                 match extMsg with
                 | MediaServers.NoOp -> NoOp
-                | MediaServers.ListChanged (list, publishedAt) -> MediaServersChanged (list, publishedAt)
+                | MediaServers.ListChanged (tags, content, publishedAt) -> MediaServersChanged (tags, content, publishedAt)
                 | MediaServers.InspectList -> InspectList Kind.BlossomServerList
             { model with MediaServers = servers }, externalMsg
 
@@ -317,16 +313,8 @@ module Settings =
         | ProfileFeedMsg feedMsg ->
             model, Open feedMsg
 
-    let private tabButton (currentTab: SettingsTab) (tab: SettingsTab) (label: string) dispatch =
-        let isSelected = currentTab = tab
-        Button.create [
-            Button.content label
-            Button.padding (Thickness(15.0, 8.0))
-            Button.margin (Thickness(0.0, 0.0, 5.0, 0.0))
-            Button.background (if isSelected then Colors.primaryButton else Colors.cardBackground)
-            Button.foreground (if isSelected then Colors.buttonText else Colors.normalText)
-            Button.onClick (fun _ -> dispatch (SwitchTab tab))
-        ]
+    let private tabOf (currentTab: SettingsTab) (tab: SettingsTab) (label: string) dispatch =
+        Common.tab (currentTab = tab) label 0 "" (fun () -> dispatch (SwitchTab tab))
 
     /// Where the QR code of the secret key goes while the key is hidden
     let private hiddenQrCode dispatch : IView =
@@ -561,22 +549,16 @@ module Settings =
         DockPanel.create [
             DockPanel.margin Spacing.medium
             DockPanel.children [
-                headerWithBack "Settings" onBack
+                sidebarHeader "Settings" [] onBack
 
-                // Tab bar
-                StackPanel.create [
-                    StackPanel.dock Dock.Top
-                    StackPanel.orientation Orientation.Horizontal
-                    StackPanel.margin (Spacing.bottom 15.0)
-                    StackPanel.children [
-                        tabButton model.CurrentTab AccountTab "Account" dispatch
-                        tabButton model.CurrentTab RelaysTab "Relays" dispatch
-                        tabButton model.CurrentTab FollowsTab "Follows" dispatch
-                        tabButton model.CurrentTab MutesTab "Muted" dispatch
-                        tabButton model.CurrentTab MediaTab "Media" dispatch
-                        tabButton model.CurrentTab ContentTab "Content" dispatch
-                        tabButton model.CurrentTab AppearanceTab "Appearance" dispatch
-                    ]
+                Common.tabBar [ WrapPanel.dock Dock.Top; WrapPanel.margin (Spacing.bottom 10.0) ] [
+                    tabOf model.CurrentTab AccountTab "Account" dispatch
+                    tabOf model.CurrentTab RelaysTab "Relays" dispatch
+                    tabOf model.CurrentTab FollowsTab "Follows" dispatch
+                    tabOf model.CurrentTab MutesTab "Muted" dispatch
+                    tabOf model.CurrentTab MediaTab "Media" dispatch
+                    tabOf model.CurrentTab ContentTab "Content" dispatch
+                    tabOf model.CurrentTab AppearanceTab "Appearance" dispatch
                 ]
 
                 // Tab content

@@ -20,10 +20,7 @@ module EventLists =
 
     // ---- Authors ----
 
-    let nameOf (profile: UserProfile option) =
-        profile
-        |> Option.bind (fun p -> p.DisplayName |> Option.orElse p.Name)
-        |> Option.filter (String.IsNullOrWhiteSpace >> not)
+    let nameOf (profile: UserProfile option) = profile |> Option.bind Feed.profileName
 
     let shortNpub (author: AuthorId) = (NostrService.formatAuthorId author)[..15] + "…"
 
@@ -41,39 +38,7 @@ module EventLists =
     /// A round picture, or the initial of the name on the author's color, with the badge when the
     /// account shown follows them (`followed`: `Feed.follows`)
     let avatar (followed: bool) (size: float) (author: AuthorId) (profile: UserProfile option) : IView =
-        let hasPicture = profile |> Option.exists (fun p -> p.PictureData.IsSome || p.Picture.IsSome)
-        Border.create [
-            Border.width size
-            Border.height size
-            Border.cornerRadius (CornerRadius (size / 2.0))
-            Border.clipToBounds true
-            // Under the picture too, which shows it while the picture downloads, or if it fails
-            Border.background (Colors.avatarFromBytes (NostrService.authorIdToBytes author))
-            Border.child (
-                if hasPicture then
-                    // The image is made once: a picture that arrives later needs another one
-                    let source =
-                        profile
-                        |> Option.map (fun p -> $"{p.PictureData.IsSome}:{p.Picture}")
-                        |> Option.defaultValue ""
-                    Feed.profileImage profile size size Stretch.UniformToFill
-                    |> View.withKey $"picture:{size}:{source}"
-                    :> IView
-                else
-                    // Attrs.avatarText without its size: of two sizes, a redraw could keep the other
-                    TextBlock.create [
-                        TextBlock.horizontalAlignment HorizontalAlignment.Center
-                        TextBlock.verticalAlignment VerticalAlignment.Center
-                        TextBlock.foreground Colors.buttonText
-                        TextBlock.fontWeight FontWeight.Bold
-                        TextBlock.fontSize (size * 0.42)
-                        TextBlock.text (
-                            nameOf profile
-                            |> Option.map (fun name -> name[0..0].ToUpper())
-                            |> Option.defaultValue "?")
-                    ])
-        ]
-        |> Common.withFollowBadge followed size
+        Feed.profilePicture size (Some author) profile [] |> Common.withFollowBadge followed size
 
     // ---- Pieces every list has ----
 

@@ -171,23 +171,8 @@ module RelayPage =
     let private flag (key: string) (document: RelayInformation.Document) =
         document.Limitation |> List.contains (key, RelayInformation.Flag true)
 
-    let private header dispatch =
-        DockPanel.create [
-            DockPanel.dock Dock.Top
-            DockPanel.margin (Spacing.bottom 6.0)
-            DockPanel.children [
-                Button.create [
-                    Button.dock Dock.Left
-                    Button.content "← Back"
-                    Button.margin (Thickness(0.0, 0.0, 12.0, 0.0))
-                    Button.onClick (fun _ -> dispatch Back)
-                ]
-                TextBlock.create (Attrs.subheading @ [
-                    TextBlock.verticalAlignment VerticalAlignment.Center
-                    TextBlock.text "Relay"
-                ])
-            ]
-        ]
+    let private header dispatch : IView =
+        Common.pageHeader "Relay" [] (fun () -> dispatch Back)
 
     // Its icon, name and description, and what to know before using it
     let private summary (url: string) (relayDocument: RelayDocument option) (listed: RelayUsage option) (listBlocked: string option) dispatch : IView =
@@ -282,13 +267,8 @@ module RelayPage =
             let profile = Feed.profileOf store feed author
             let name =
                 profile
-                |> Option.bind (fun p -> p.DisplayName |> Option.orElse p.Name)
-                |> Option.filter (String.IsNullOrWhiteSpace >> not)
+                |> Option.bind Feed.profileName
                 |> Option.defaultWith (fun () -> (NostrService.formatAuthorId author)[..15] + "...")
-            let hasPicture = profile |> Option.exists (fun p -> p.PictureData.IsSome || p.Picture.IsSome)
-            // The image is made once: a picture that arrives later needs another one
-            let pictureKey =
-                profile |> Option.map (fun p -> $"{p.PictureData.IsSome}:{p.Picture}") |> Option.defaultValue ""
             Border.create (Common.opensOnClick (AuthorId.toHex author) (fun () -> feedDispatch (Feed.ViewAuthor author)) @ [
                 Border.background Brushes.Transparent
                 Border.horizontalAlignment HorizontalAlignment.Left
@@ -298,17 +278,7 @@ module RelayPage =
                         StackPanel.orientation Orientation.Horizontal
                         StackPanel.spacing 6.0
                         StackPanel.children [
-                            Border.create [
-                                Border.width 22.0
-                                Border.height 22.0
-                                Border.cornerRadius (CornerRadius 11.0)
-                                Border.clipToBounds true
-                                Border.background (Colors.avatarFromBytes (NostrService.authorIdToBytes author))
-                                if hasPicture then
-                                    Border.child (
-                                        Feed.profileImage profile 22.0 22.0 Stretch.UniformToFill
-                                        |> View.withKey $"owner:{pictureKey}")
-                            ]
+                            Feed.profilePicture 22.0 (Some author) profile []
                             // The badge when the account follows them
                             |> Common.withFollowBadge (Feed.follows feed author) 22.0
                             TextBlock.create [

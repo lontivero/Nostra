@@ -119,22 +119,15 @@ module ProfileEditor =
         | UploadFailed of name: string * reason: string
 
     type Model = {
-        /// The profile's content, as published: a change sets the fields edited and keeps the
-        /// others, other clients' among them
-        Content: string
-        /// Its tags, kept as they are (NIP-39 identities...)
-        Tags: Tag list
-        /// When the profile shown was published; None while none is known
-        PublishedAt: DateTime option
-        Status: AccountList.Status
+        /// The profile as published: a change sets the fields edited in its content and keeps the
+        /// others, other clients' among them, and its tags (NIP-39 identities...)
+        Profile: PublishedList.Model
         /// The form, while the profile is edited
         Draft: Draft option
         /// The files being uploaded for the picture and the banner, or why they were not
         Uploads: Map<Field, PictureUpload>
         /// The id of the next upload: the answer to one given up is ignored
         NextUpload: int
-        /// What became of the profile last published or broadcast from here
-        Delivery: string option
     }
 
     type Msg =
@@ -165,25 +158,19 @@ module ProfileEditor =
         | UploadPicture of Field * id: int * ClipboardMedia.Media
 
     let init () = {
-        Content = ""
-        Tags = []
-        PublishedAt = None
-        Status = AccountList.Searching
+        Profile = PublishedList.init ()
         Draft = None
         Uploads = Map.empty
         NextUpload = 0
-        Delivery = None
     }
 
     /// Whether the profile can be changed: not while the account's own may still arrive, as the
     /// profile published would replace it, losing what another client changed there
-    let isEditable (model: Model) = model.Status = AccountList.Searched
+    let isEditable (model: Model) = PublishedList.isEditable model.Profile
 
     /// Why the profile cannot be changed now, if it cannot
     let whyNotEditable (canPublish: bool) (model: Model) =
-        if not canPublish then Some (Common.noSecretKey "change its profile")
-        elif not (isEditable model) then Some "Looking for your profile on your relays: it can be changed once they answer."
-        else None
+        PublishedList.whyNotEditable canPublish "profile" model.Profile
 
     /// The text of a field in the form
     let valueOf (field: Field) (draft: Draft) =
@@ -222,8 +209,12 @@ module ProfileEditor =
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
         | Edit when isEditable model ->
-            let values = fieldsOf model.Content
-            { model with Draft = Some { Values = values; Started = values }; Uploads = Map.empty; Delivery = None }, NoOp
+            let values = fieldsOf model.Profile.Content
+            { model with
+                Draft = Some { Values = values; Started = values }
+                Uploads = Map.empty
+                Profile = { model.Profile with Delivery = None } },
+            NoOp
         | Edit -> model, NoOp
 
         | Cancel -> { model with Draft = None; Uploads = Map.empty }, NoOp
@@ -247,20 +238,17 @@ module ProfileEditor =
                 | [] -> { model with Draft = None; Uploads = Map.empty }, NoOp
                 | changed ->
                     // Into the profile as it is now: a newer one may have come while it was edited
-                    let content = Profile.Fields.withChanges changed model.Content
-                    // Taken as published at once, so the next change is dated after it
-                    let publishedAt = AccountList.publicationTime DateTime.UtcNow model.PublishedAt
-                    { model with
-                        Content = content
-                        PublishedAt = Some publishedAt
-                        Draft = None
-                        Uploads = Map.empty
-                        Delivery = None },
-                    ProfileChanged (content, model.Tags, publishedAt)
+                    let content = Profile.Fields.withChanges changed model.Profile.Content
+                    match PublishedList.change model.Profile.Tags content model.Profile with
+                    | Some (profile, publishedAt) ->
+                        { model with Profile = profile; Draft = None; Uploads = Map.empty },
+                        ProfileChanged (content, profile.Tags, publishedAt)
+                    // The profile says so already
+                    | None -> { model with Draft = None; Uploads = Map.empty }, NoOp
             | _ -> model, NoOp
 
         | Broadcast ->
-            if model.PublishedAt.IsSome then model, BroadcastProfile else model, NoOp
+            if PublishedList.isPublished model.Profile then model, BroadcastProfile else model, NoOp
 
         | PictureChosen (field, name, chosen) ->
             match model.Draft, chosen with
@@ -288,13 +276,12 @@ module ProfileEditor =
             | _ -> model, NoOp
 
         // Relays send outdated versions
-        | ProfileReceived event when event.Kind = Kind.Metadata && AccountList.isNewer event model.PublishedAt ->
-            { model with Content = event.Content; Tags = event.Tags; PublishedAt = Some event.CreatedAt }, NoOp
+        | ProfileReceived event when event.Kind = Kind.Metadata -> { model with Profile = PublishedList.receive event model.Profile }, NoOp
         | ProfileReceived _ -> model, NoOp
 
-        | SearchEnded -> { model with Status = AccountList.Searched }, NoOp
+        | SearchEnded -> { model with Profile = PublishedList.searchEnded model.Profile }, NoOp
 
-        | DeliveryChanged text -> { model with Delivery = Some text }, NoOp
+        | DeliveryChanged text -> { model with Profile = PublishedList.delivered text model.Profile }, NoOp
 
     // ---- View ----
 
@@ -410,7 +397,7 @@ module ProfileEditor =
     /// > Content) and `canPublish` whether the account has its secret key here.
     let own (model: Model) (canPublish: bool) (author: AuthorId) (shown: UserProfile option) (pictures: PictureChoice) dispatch : Author.Own =
         let lines =
-            model.Delivery |> Option.map (line Colors.muted) |> Option.toList
+            model.Profile.Delivery |> Option.map (line Colors.muted) |> Option.toList
         match model.Draft with
         | None ->
             { Buttons = [
@@ -418,7 +405,7 @@ module ProfileEditor =
                     "Change your name, picture, banner, about and addresses. Save publishes your profile on your relays."
                     (fun () -> dispatch Edit)
                 headButton "broadcast-profile" false "Broadcast"
-                    (if model.PublishedAt.IsNone then Some "No profile of yours was found to send." else None)
+                    (if PublishedList.isPublished model.Profile then None else Some "No profile of yours was found to send.")
                     "Send your profile again, as published, to the app's relays and to the relays of your relay list: those that lost it or never had it get it."
                     (fun () -> dispatch Broadcast) ]
               Lines = lines

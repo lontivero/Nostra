@@ -30,18 +30,10 @@ let displayResponse (contacts : Map<byte[], Contact>) (addContact: ContactKey ->
 
         if not (receivedEvents.Contains eventId) then
             let contactKey =
-                if event.Kind = Kind.ChannelMessage then
-                    let eventId =
-                            event.Tags
-                            |> List.choose (function
-                                | Tag ("e", [channel; _; "root"]) -> Some (EventId.parse channel)
-                                | _ -> None)
-                            |> List.head
-                            |> Result.requiresOk
-
-                    EventId.toBytes eventId
-                else
-                    AuthorId.toBytes event.PubKey
+                match event.Kind, ThreadTags.root event.Tags with
+                // A channel's messages (NIP-28) name the channel's creation as their root
+                | Kind.ChannelMessage, Some channel -> EventId.toBytes channel
+                | _ -> AuthorId.toBytes event.PubKey
             let maybeContact = contacts |> Map.tryFind contactKey
             let author = maybeContact
                          |> Option.map (fun c -> c.metadata.displayName |> Option.defaultValue c.metadata.name)

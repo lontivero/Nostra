@@ -175,23 +175,7 @@ module EventInfo =
                 |> Option.map (fun (kind, author, identifier) -> Shareable.encodeNaddr (kind, author, identifier, List.truncate 3 event.Relays))
             let row = lazy (Feed.feedRow store model event)
 
-            let header =
-                DockPanel.create [
-                    DockPanel.dock Dock.Top
-                    DockPanel.margin (Spacing.bottom 6.0)
-                    DockPanel.children [
-                        Button.create [
-                            Button.dock Dock.Left
-                            Button.content "← Back"
-                            Button.margin (Thickness(0.0, 0.0, 12.0, 0.0))
-                            Button.onClick (fun _ -> dispatch Feed.CloseEventInfo)
-                        ]
-                        TextBlock.create (Attrs.subheading @ [
-                            TextBlock.verticalAlignment VerticalAlignment.Center
-                            TextBlock.text "Event Info"
-                        ])
-                    ]
-                ]
+            let header = Common.pageHeader "Event Info" [] (fun () -> dispatch Feed.CloseEventInfo)
 
             let client = clientOf event
 

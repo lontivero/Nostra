@@ -93,20 +93,43 @@ module Blossom =
     let endpoint (server: Uri) (path: string) =
         Uri $"{serverText server}/{path}"
 
-    /// The servers of a user's server list (BUD-03, kind 10063), in its order: the one they trust
-    /// most first. What is not an http or https address is left out, and so are repeats.
-    let serversOf (event: Event) : Uri list =
-        event.Tags
-        |> List.choose (function
-            | Tag ("server", url :: _) -> parseServer url
-            | _ -> None)
-        |> List.distinct
+    // The server a "server" tag names, if it names one
+    let private serverOf (tag: Tag) =
+        match tag with
+        | Tag ("server", url :: _) -> parseServer url
+        | _ -> None
+
+    /// The servers the tags of a user's server list name (BUD-03, kind 10063), in their order: the
+    /// one they trust most first. What is not an http or https address is left out, and so are repeats.
+    let servers (tags: Tag list) : Uri list =
+        tags |> List.choose serverOf |> List.distinct
+
+    /// The servers of a user's server list, as `servers` reads them
+    let serversOf (event: Event) : Uri list = servers event.Tags
+
+    /// The tags of a server list with these servers, in this order: they take the place of its
+    /// "server" tags, where the first one was (at the end, in a list without one). A server it
+    /// had keeps its tag as written; its other tags stay as they were, and so do "server" tags
+    /// that name no server.
+    let withServers (servers: Uri list) (tags: Tag list) : Tag list =
+        let names = serverOf >> Option.isSome
+        let serverTags =
+            servers
+            |> List.distinct
+            |> List.map (fun server ->
+                tags
+                |> List.tryFind (fun tag -> serverOf tag = Some server)
+                |> Option.defaultValue (Tag ("server", [ serverText server ])))
+        match tags |> List.tryFindIndex names with
+        | None -> tags @ serverTags
+        | Some first ->
+            let before, after = List.splitAt first tags
+            before @ serverTags @ (after |> List.filter (names >> not))
 
     /// A user's server list (BUD-03), the server they trust most first. Its kind is replaceable:
     /// the list a user publishes replaces the one they published before.
     let createServerListEvent (servers: Uri list) : Event.UnsignedEvent =
-        let tags = servers |> List.distinct |> List.map (fun server -> Tag ("server", [ serverText server ]))
-        Event.create Kind.BlossomServerList tags ""
+        Event.create Kind.BlossomServerList (withServers servers []) ""
 
     // Authorization
 

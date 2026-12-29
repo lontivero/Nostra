@@ -68,7 +68,6 @@ module Styles =
 
         // Account and popup colors
         let mutedText = SolidColorBrush(Color.FromRgb(114uy, 118uy, 125uy)) :> IBrush
-        let avatarPlaceholder = SolidColorBrush(Color.FromRgb(88uy, 101uy, 242uy)) :> IBrush
         let popupBackground = SolidColorBrush(Color.FromRgb(47uy, 49uy, 54uy)) :> IBrush
         let borderColor = SolidColorBrush(Color.FromRgb(60uy, 63uy, 68uy)) :> IBrush
 

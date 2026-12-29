@@ -131,10 +131,6 @@ module Search =
 
     let private hexKeyPattern = Regex(@"^[0-9a-fA-F]{64}$", RegexOptions.Compiled)
 
-    /// Whether the text holds a secret key (nsec), which must never be searched for
-    let containsSecretKey (text: string) =
-        Regex.IsMatch(text, @"\bnsec1", RegexOptions.IgnoreCase)
-
     let private accepted =
         "Type words to find the notes and people that say them, or paste an npub, nprofile, note, nevent or naddr, a NIP-05 address (name@domain) or a hex public key."
 
@@ -151,7 +147,7 @@ module Search =
             | Some (ShareableEntity.Note eventId) -> Ok (Note (eventId, [], None))
             | Some (NEvent (eventId, relays, author, _)) -> Ok (Note (eventId, relays, author))
             | Some (NAddr (kind, author, identifier, relays)) -> Ok (Address (kind, author, identifier, relays))
-            | Some (NSec _) -> Error "That is a secret key (nsec)."
+            | Some (NSec _) -> Error (TypedKey.secretRefusal "find someone")
             | Some (NRelay _) -> Error "An nrelay names a relay, not a profile or a note: add relays in Settings > Relays."
             | None -> Error $"{code.Value.Substring(0, min 12 code.Value.Length)}... is not a valid code: part of it may be missing."
         elif hexKeyPattern.IsMatch text then
@@ -227,12 +223,12 @@ module Search =
             let query = model.Query.Trim()
             if query = "" then
                 model, NoOp
-            elif containsSecretKey query then
+            elif TypedKey.holdsSecret query then
                 // Not kept in the box, where it could be shown or searched for later
                 { model with
                     Query = ""
                     Found = None
-                    Status = NotFound "That is a secret key (nsec): it was not searched for, and was cleared from the box. Paste it only where you mean to log in." },
+                    Status = NotFound (TypedKey.secretRefusal "find someone") },
                 NoOp
             else
                 match parse query with
@@ -378,25 +374,11 @@ module Search =
             ]
         ]
 
-    let private tabButton (current: ResultsTab) (tab: ResultsTab) (label: string) dispatch : IView =
-        Button.create [
-            Button.background (if current = tab then Colors.selectedBackground else Brushes.Transparent)
-            Button.foreground (if current = tab then Colors.selectedText else Colors.normalText)
-            Button.padding (Thickness(12.0, 5.0))
-            Button.margin (Thickness(0.0, 0.0, 6.0, 0.0))
-            Button.content label
-            Button.onClick (fun _ -> dispatch (ShowTab tab))
-        ]
-
     let private tabsView (feed: Feed.Model) (model: Model) (found: Found) dispatch : IView =
-        StackPanel.create [
-            StackPanel.dock Dock.Top
-            StackPanel.orientation Orientation.Horizontal
-            StackPanel.margin (Thickness(4.0, 6.0, 0.0, 10.0))
-            StackPanel.children [
-                tabButton model.Tab NotesTab $"Notes ({(unmutedNotes feed found).Length})" dispatch
-                tabButton model.Tab PeopleTab $"People ({(unmutedPeople feed found).Length})" dispatch
-            ]
+        let tabOf (tab: ResultsTab) (label: string) = Common.tab (model.Tab = tab) label 0 "" (fun () -> dispatch (ShowTab tab))
+        Common.tabBar [ WrapPanel.dock Dock.Top; WrapPanel.margin (Thickness(0.0, 6.0, 0.0, 5.0)) ] [
+            tabOf NotesTab $"Notes ({(unmutedNotes feed found).Length})"
+            tabOf PeopleTab $"People ({(unmutedPeople feed found).Length})"
         ]
 
     // The notes found, drawn with the feed's cards: the cached copy has every relay it came from
@@ -418,7 +400,7 @@ module Search =
         DockPanel.create [
             DockPanel.margin Spacing.medium
             DockPanel.children [
-                headerWithBack "Search" onBack
+                sidebarHeader "Search" [] onBack
                 searchInputView model isConnected dispatch
                 statusView feed model dispatch
                 match model.Found with
