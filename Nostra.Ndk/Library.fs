@@ -625,7 +625,6 @@ module RelayPool =
 // SPAM FILTER - What happens to an event a relay sends
 // ============================================================================
 module SpamFilter =
-    open System.Text.RegularExpressions
 
     type Verdict =
         /// Kept and passed on to the application
@@ -649,8 +648,12 @@ module SpamFilter =
         /// Ndk has say: the second step of the accounts' web of trust. The authors whose list Ndk
         /// does not have count as following no one.
         FollowersAmongFollows: AuthorId -> int
+        /// The latest profile Ndk has of an author (kind 0): none when it has none. Ndk has the
+        /// profiles the application asked for, and those it stored before.
+        ProfileOf: AuthorId -> Profile option
     }
 
+    /// What happens to an event. `SpamRules` makes one of rules written in CEL.
     type SpamFilter = FilterContext -> Event -> Verdict
 
     /// An event a filter hid, with where it came from and why
@@ -665,80 +668,6 @@ module SpamFilter =
     let hiddenLimit = 500
 
     let acceptAll : SpamFilter = fun _ _ -> Accept
-
-    /// What a rule says of an event: a verdict, or None to leave it to the next rule
-    type Rule = FilterContext -> Event -> Verdict option
-
-    /// The verdict of the first rule that has one, and Accept when none has
-    let ofRules (rules: Rule list) : SpamFilter =
-        fun context event ->
-            rules
-            |> List.tryPick (fun rule -> rule context event)
-            |> Option.defaultValue Accept
-
-    module Rule =
-        /// The rule, for events of these kinds only
-        let forKinds (kinds: Kind list) (rule: Rule) : Rule =
-            fun context event ->
-                if List.contains event.Kind kinds then rule context event else None
-
-        /// Accepts the events of the accounts and of the authors they follow
-        let trustFollows : Rule =
-            fun context event ->
-                let author = AuthorId.toBytes event.PubKey
-                let isAuthor (someone: AuthorId) = AuthorId.toBytes someone = author
-                let trusted =
-                    context.Accounts
-                    |> List.exists (fun account -> isAuthor account || context.FollowsOf account |> List.exists isAuthor)
-                if trusted then Some Accept else None
-
-        /// Accepts the events of the accounts' web of trust, and hides the others: an author
-        /// belongs to it when an account follows them, or when at least `followers` of the authors
-        /// the accounts follow do. Following costs a bot nothing; being followed by people the
-        /// accounts trust is what it cannot do for itself.
-        let webOfTrust (followers: int) : Rule =
-            fun context event ->
-                match trustFollows context event with
-                | Some verdict -> Some verdict
-                | None ->
-                    let count = context.FollowersAmongFollows event.PubKey
-                    if count >= followers then Some Accept
-                    elif count = 0 then Some (Hide "outside the web of trust: no followed author follows them")
-                    else Some (Hide $"outside the web of trust: {count} followed authors follow them, under {followers}")
-
-        /// Hides events with less proof of work (NIP-13) than this many bits
-        let minProofOfWork (bits: int) : Rule =
-            fun _ event ->
-                let work = Event.proofOfWork event |> Option.defaultValue 0
-                if work < bits then Some (Hide $"proof of work of {work} bits, under {bits}") else None
-
-        /// Hides events that tag more than this many authors
-        let maxMentions (count: int) : Rule =
-            fun _ event ->
-                let mentions = Tag.findAuthors event.Tags |> List.distinctBy AuthorId.toBytes |> List.length
-                if mentions > count then Some (Hide $"mentions {mentions} authors, over {count}") else None
-
-        /// Hides events with more than this many hashtags ("t" tags, whatever their case)
-        let maxHashtags (count: int) : Rule =
-            fun _ event ->
-                let hashtags =
-                    event.Tags
-                    |> List.choose (function Tag ("t", value :: _) -> Some (value.ToLowerInvariant()) | _ -> None)
-                    |> List.distinct
-                    |> List.length
-                if hashtags > count then Some (Hide $"has {hashtags} hashtags, over {count}") else None
-
-        /// Hides events dated more than `margin` after the clock's time: lists show the newest
-        /// first, so they would stay at the top
-        let notFromTheFuture (clock: unit -> DateTime) (margin: TimeSpan) : Rule =
-            fun _ event ->
-                if event.CreatedAt - clock () > margin then Some (Hide $"dated {event.CreatedAt:u}, in the future")
-                else None
-
-        /// Hides events whose content matches the pattern
-        let contentMatches (pattern: Regex) : Rule =
-            fun _ event ->
-                if pattern.IsMatch event.Content then Some (Hide $"content matches {pattern}") else None
 
 
 // ============================================================================
@@ -2170,6 +2099,7 @@ module Update =
                 FollowsOf = fun author -> (getOrCreateUser author state).Contacts
                 FollowersAmongFollows = fun author ->
                     state.FollowersAmongFollows |> Map.tryFind (AuthorId.toBytes author) |> Option.defaultValue 0
+                ProfileOf = fun author -> state.Users |> Map.tryFind (AuthorId.toBytes author) |> Option.bind _.Profile
             }
             try state.SpamFilter context event
             with ex -> SpamFilter.Hide $"the spam filter failed: {ex.Message}"
@@ -2649,20 +2579,39 @@ module Update =
 
                 subscribe Application "related" SubscriptionOptions.defaults Map.empty filters state
 
+    // The author whose profile a message may have brought: rules read it (author.name)
+    let private profileAuthor (msg: Msg) =
+        match msg with
+        | EventReceived (_, _, event) when event.Kind = Kind.Metadata -> Some event.PubKey
+        | _ -> None
+
     /// Judges the hidden events again when what the filter goes by changed: the filter, the
-    /// accounts or their web of trust (a follow list arrived). Those it accepts now are received
-    /// as if they had just arrived, oldest first, and marked seen again; those it drops are
-    /// forgotten. A note hidden because the follow lists were not in yet shows up once they are.
-    let private judgeHiddenAgain (before: LibraryState) (state: LibraryState) =
+    /// accounts or their web of trust (a follow list arrived), and an author's when Ndk kept a
+    /// new profile of theirs (`profileAuthor`). Those it accepts now are received as if they had
+    /// just arrived, oldest first, and marked seen again; those it drops are forgotten. A note
+    /// hidden because the follow lists were not in yet shows up once they are.
+    let private judgeHiddenAgain (profileAuthor: AuthorId option) (before: LibraryState) (state: LibraryState) =
         let changed =
             not (obj.ReferenceEquals (before.SpamFilter, state.SpamFilter))
             || not (obj.ReferenceEquals (before.Accounts, state.Accounts))
             || not (obj.ReferenceEquals (before.FollowersAmongFollows, state.FollowersAmongFollows))
-        if not changed || List.isEmpty state.Hidden then
+        // Only that author's: profiles arrive by hundreds
+        let newProfileOf =
+            profileAuthor
+            |> Option.map AuthorId.toBytes
+            |> Option.filter (fun author ->
+                let profileIn (s: LibraryState) = s.Users |> Map.tryFind author |> Option.bind _.ProfileFrom
+                profileIn before <> profileIn state)
+        let judgedAgain (hidden: SpamFilter.HiddenEvent) =
+            changed || newProfileOf |> Option.exists (fun author -> AuthorId.toBytes hidden.Event.PubKey = author)
+        if not (changed || newProfileOf.IsSome) || List.isEmpty state.Hidden then
             state, []
         else
             let verdicts =
-                state.Hidden |> List.map (fun hidden -> hidden, judge hidden.Relay hidden.SubscriptionId hidden.Event state)
+                state.Hidden
+                |> List.map (fun hidden ->
+                    if judgedAgain hidden then hidden, judge hidden.Relay hidden.SubscriptionId hidden.Event state
+                    else hidden, SpamFilter.Hide hidden.Reason)
             let stillHidden =
                 verdicts |> List.choose (function hidden, SpamFilter.Hide reason -> Some { hidden with Reason = reason } | _ -> None)
             let accepted =
@@ -2680,7 +2629,7 @@ module Update =
     /// longer get is forgotten, as are the logins of the relays no longer connected.
     let update (msg: Msg) (state: LibraryState) : LibraryState * Effect list =
         let newState, effects = step msg state
-        let judged, releaseEffects = judgeHiddenAgain state newState
+        let judged, releaseEffects = judgeHiddenAgain (profileAuthor msg) state newState
         let answered, closeEffects = closeAnsweredRelayLists judged
         let reconciled, poolEffects = reconcile answered
         reconciled |> forgetClosed |> forgetAuthentication, effects @ releaseEffects @ closeEffects @ poolEffects

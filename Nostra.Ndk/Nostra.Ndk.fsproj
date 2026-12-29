@@ -8,10 +8,19 @@
 
     <ItemGroup>
         <Compile Include="Library.fs"/>
+        <Compile Include="SpamRules.fs"/>
     </ItemGroup>
 
     <ItemGroup>
       <ProjectReference Include="..\Nostra\Nostra.fsproj" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <PackageReference Include="Cel.Core" />
+      <PackageReference Include="Cel.Parser" />
+      <PackageReference Include="Cel.Checker" />
+      <PackageReference Include="Cel.Runtime" />
+      <PackageReference Include="Cel.Extensions" />
     </ItemGroup>
 
 </Project>

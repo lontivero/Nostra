@@ -17,6 +17,7 @@ module Settings =
         | RelaysTab
         | FollowsTab
         | MutesTab
+        | SpamTab
         | MediaTab
         | ContentTab
         | AppearanceTab
@@ -48,6 +49,8 @@ module Settings =
         ShowSecretKey: bool
         // Which pictures are shown, and kept on disk. App saves them in the settings file.
         Pictures: PictureSettings
+        // The spam rules (spam-rules.cel), which App writes and applies
+        SpamRules: SpamRulesEditor.Model
         // What events open with (Settings > Content), which App saves in config.json
         Applications: Applications.Model
         // The bits of proof of work (NIP-13) the account shown gives the events it publishes. App
@@ -78,6 +81,7 @@ module Settings =
         | ChoosePicture of PictureKind * PictureChoice
         | SetProofOfWork of bits: int
         | ApplicationsMsg of Applications.Msg
+        | SpamRulesMsg of SpamRulesEditor.Msg
         | ProfileMsg of Author.Msg
         // What the account's page opens: a relay's page, an event's info, its notes...
         | ProfileFeedMsg of Feed.Msg
@@ -93,6 +97,10 @@ module Settings =
         | PicturesChanged of PictureSettings
         // The applications events open with changed: App saves them in config.json
         | ApplicationsChanged of ExternalApp list
+        // The spam rules were edited: App writes them in spam-rules.cel and applies them
+        | SaveSpamRules of string
+        // App reads spam-rules.cel again and applies it
+        | ReloadSpamRules
         // The account shown wants this many bits of proof of work in its events
         | ProofOfWorkChanged of bits: int
         // The account's media servers changed: App publishes the list
@@ -128,7 +136,7 @@ module Settings =
         // The newest of the account's events of a kind (one of its lists) is to be shown in Event Info
         | InspectList of Kind
 
-    let init (pictures: PictureSettings) (sharedRelays: string list) (apps: ExternalApp list) = {
+    let init (pictures: PictureSettings) (sharedRelays: string list) (apps: ExternalApp list) (spamRules: SpamRulesEditor.Model) = {
         CurrentTab = AccountTab
         Relays = Relays.init sharedRelays
         AccountRelays = AccountRelays.init ()
@@ -143,6 +151,7 @@ module Settings =
         ShowSecretKey = false
         Pictures = pictures
         Applications = Applications.init apps
+        SpamRules = spamRules
         ProofOfWork = 0
         Profile = None
     }
@@ -203,6 +212,15 @@ module Settings =
                 | Applications.NoOp -> NoOp
                 | Applications.Save list -> ApplicationsChanged list
             { model with Applications = apps }, externalMsg
+
+        | SpamRulesMsg subMsg ->
+            let rules, extMsg = SpamRulesEditor.update subMsg model.SpamRules
+            let externalMsg =
+                match extMsg with
+                | SpamRulesEditor.NoOp -> NoOp
+                | SpamRulesEditor.SaveRules text -> SaveSpamRules text
+                | SpamRulesEditor.ReloadRules -> ReloadSpamRules
+            { model with SpamRules = rules }, externalMsg
 
         | SecretKeyRefused reason ->
             { model with KeyRefusal = Some reason }, NoOp
@@ -556,6 +574,7 @@ module Settings =
                     tabOf model.CurrentTab RelaysTab "Relays" dispatch
                     tabOf model.CurrentTab FollowsTab "Follows" dispatch
                     tabOf model.CurrentTab MutesTab "Muted" dispatch
+                    tabOf model.CurrentTab SpamTab "Spam" dispatch
                     tabOf model.CurrentTab MediaTab "Media" dispatch
                     tabOf model.CurrentTab ContentTab "Content" dispatch
                     tabOf model.CurrentTab AppearanceTab "Appearance" dispatch
@@ -600,6 +619,9 @@ module Settings =
                             match account with
                             | Some account -> MuteEditor.view model.Mutes account.SecretKey.IsSome profileOf (Feed.follows feed) (MutesMsg >> dispatch)
                             | None -> noAccount "Muted" "Add an account to see what it muted here: its mute list (NIP-51)."
+
+                        | SpamTab ->
+                            SpamRulesEditor.view model.SpamRules (SpamRulesMsg >> dispatch)
 
                         | MediaTab ->
                             let canPublish = account |> Option.exists _.SecretKey.IsSome

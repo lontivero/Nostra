@@ -326,8 +326,9 @@ module App =
 
     /// The app on `ndk`, with the accounts saved in `accountsFile` and the settings in the
     /// settings.json beside it, and the relays in the config.json there (written from the shipped
-    /// one the first time). An accounts file that cannot be read is moved aside, so saving
-    /// the accounts added next does not overwrite it. Settings that cannot be read are the defaults.
+    /// one the first time), and the spam rules in the spam-rules.cel there (the same). An accounts
+    /// file that cannot be read is moved aside, so saving the accounts added next does not
+    /// overwrite it. Settings that cannot be read are the defaults.
     let initWith (ndk: NdkClient.NdkClient) (accountsFile: string) =
         printfn "[TRACE] App.init() starting"
         let saved, status =
@@ -351,6 +352,18 @@ module App =
         let config, problems = AppConfig.load AppConfig.shippedPath (AppConfig.pathNextTo accountsFile)
         for problem in problems do
             eprintfn "The configuration could not be read whole (%s): what it lacks is the shipped one's, or no relay." problem
+        // The spam rules, before anything is connected, so that no event comes unjudged: the first
+        // run writes the shipped spam-rules.cel there
+        let spamRulesFile = SpamRulesFile.pathNextTo accountsFile
+        let spamRules = SpamRulesFile.load NdkClient.spamRuleLanguage SpamRulesFile.shippedPath spamRulesFile
+        NdkClient.setSpamRules spamRules.Rules ndk
+        match spamRules.Failure, spamRules.Problems with
+        | Some failure, _ -> eprintfn "The spam rules could not be read (%s): the default ones apply." failure
+        | None, [] -> ()
+        | None, problems ->
+            eprintfn "The spam rules in %s have problems: the default ones apply until they are fixed. %s"
+                spamRulesFile (problems |> List.map Nostra.Ndk.SpamRules.Problem.text |> String.concat " ")
+        let shippedSpamRules = SpamRulesFile.shippedText SpamRulesFile.shippedPath |> Result.toOption
         let notificationsFile = NotificationsStore.pathNextTo accountsFile
         let notificationsSeen =
             match NotificationsStore.load notificationsFile with
@@ -377,7 +390,7 @@ module App =
           Bookmarks = Bookmarks.init ()
           Articles = NoteList.init FollowedArticles
           Search = Search.init ()
-          Settings = Settings.init settings.Pictures config.SharedRelays config.Applications
+          Settings = Settings.init settings.Pictures config.SharedRelays config.Applications (SpamRulesEditor.init spamRulesFile shippedSpamRules spamRules)
           Stats = { EventsReceived = 0; EventsStored = 0; RelaysConnected = 0; ActiveSubscriptions = 0 }
           StatusMessage = status
           PendingMetadataSubscriptions = Map.empty
@@ -1601,7 +1614,7 @@ module App =
             // The feed's copy draws the notes
             Cmd.batch [ saved; Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.PicturesChanged pictures))) ]
         // The SettingsMsg branch of update keeps it, as it changes the model
-        | Settings.ProofOfWorkChanged _ | Settings.ApplicationsChanged _ -> Cmd.none
+        | Settings.ProofOfWorkChanged _ | Settings.ApplicationsChanged _ | Settings.SaveSpamRules _ | Settings.ReloadSpamRules -> Cmd.none
         | Settings.MediaServersChanged (tags, content, publishedAt) ->
             match Navigation.currentAccount model.Navigation with
             | Some { SecretKey = Some _ } ->
@@ -2112,6 +2125,24 @@ module App =
                 | Error reason ->
                     { model with Settings = newSettings },
                     Cmd.ofMsg (SettingsMsg (Settings.ApplicationsMsg (Applications.NotSaved reason)))
+            // Written in spam-rules.cel, then applied: Ndk judges again what the rules hid before
+            | Settings.SaveSpamRules text, _ ->
+                let path = SpamRulesFile.pathNextTo model.AccountsFile
+                let answer =
+                    match SpamRulesFile.save path text with
+                    | Ok () ->
+                        let loaded = SpamRulesFile.ofText NdkClient.spamRuleLanguage SpamRulesFile.shippedPath text None
+                        NdkClient.setSpamRules loaded.Rules model.Ndk
+                        SpamRulesEditor.Loaded (loaded.Text, loaded.Problems, loaded.Applied, loaded.Failure)
+                    | Error reason -> SpamRulesEditor.NotSaved reason
+                { model with Settings = newSettings }, Cmd.ofMsg (SettingsMsg (Settings.SpamRulesMsg answer))
+            // Read again, as changed elsewhere, and applied
+            | Settings.ReloadSpamRules, _ ->
+                let loaded =
+                    SpamRulesFile.load NdkClient.spamRuleLanguage SpamRulesFile.shippedPath (SpamRulesFile.pathNextTo model.AccountsFile)
+                NdkClient.setSpamRules loaded.Rules model.Ndk
+                { model with Settings = newSettings },
+                Cmd.ofMsg (SettingsMsg (Settings.SpamRulesMsg (SpamRulesEditor.Loaded (loaded.Text, loaded.Problems, loaded.Applied, loaded.Failure))))
             | _ ->
                 let cmd = handleSettingsExternal model extMsg
                 let model = { model with Settings = newSettings }

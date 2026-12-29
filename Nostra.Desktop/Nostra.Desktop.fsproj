@@ -48,6 +48,7 @@
         <Compile Include="Infrastructure\DomainStore.fs" />
         <Compile Include="Infrastructure\RelayTraffic.fs" />
         <Compile Include="Infrastructure\NdkClient.fs" />
+        <Compile Include="Infrastructure\SpamRulesFile.fs" />
         <Compile Include="Infrastructure\NostrService.fs" />
         <Compile Include="Infrastructure\PictureCache.fs" />
         <Compile Include="Infrastructure\Vlc.fs" />
@@ -83,6 +84,7 @@
         <Compile Include="Views\MuteEditor.fs" />
         <Compile Include="Views\ProfileEditor.fs" />
         <Compile Include="Views\Applications.fs" />
+        <Compile Include="Views\SpamRulesEditor.fs" />
         <Compile Include="Views\Settings.fs" />
         <Compile Include="Views\Notifications.fs" />
         <Compile Include="Views\Mentions.fs" />
@@ -100,6 +102,11 @@
     <!-- The relays the app uses, which the code does not name (Infrastructure/AppConfig.fs) -->
     <ItemGroup>
         <None Include="config.json" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+
+    <!-- The default spam rules, which the first run copies next to the accounts file (Infrastructure/SpamRulesFile.fs) -->
+    <ItemGroup>
+        <None Include="spam-rules.cel" CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>
 
     <!-- The window's icon (MainWindow) -->

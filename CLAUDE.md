@@ -9,11 +9,11 @@ records instead of classes, pipelines, Option/Result, companion modules next to 
 | Project | What it is | Depends on |
 |---|---|---|
 | `Nostra` | Protocol: keys, events, tags, filters (NIP-50 search: `Filter.search`; the versions of what an naddr names: `Filter.address`; `Filter.matches` whether an event matches a filter, as NIP-01 says relays judge it), NIP-19 (`Shareable`, naddr included; `Shareable.codeFor` and `codeOf`, the code other apps know an event by: a profile's npub, a replaceable or addressable event's naddr, else its nevent), NIP-13 proof of work (`Event.proofOfWork`, mined with `Event.withProofOfWork`), NIP-11 relay information (`RelayInformation`; `fetch` asks a relay for its document, with the Accept and User-Agent relays want), NIP-02 follow lists (`FollowList`: who a list follows, and following or unfollowing an author while keeping its other tags), NIP-65 relay lists (`RelayList`: its relays and their use, changing one while keeping the other tags, and `parseUrl` for what a user types), lists of "relay" tags (`RelayTags`, NIP-51: the relays someone receives private messages on, kind 10050, or searches on, kind 10007 `Kind.SearchRelays`), profiles (`Profile`; `Profile.Fields` reads and changes the text fields of a kind 0's content, keeping its other fields as written, and the deprecated `displayName` and `username` with theirs), NIP-51 lists with private items (`Lists.fs`: `PrivateItems` encrypts a list's private tags for its author with NIP-44 and reads them, NIP-04 too; `MuteList`, kind 10000 `Kind.MuteList`, its authors, hashtags, words and threads; `BookmarkList`, kind 10003 `Kind.Bookmarks`, its notes and articles: `BookmarkList.Item`, a note by its id ("e"), an article by its address ("a"), every version), NIP-25 reactions (`Event.createReaction`, with an "a" tag for an event with an address; `Reaction.create` adds a custom emoji's picture; read with `Reaction.reactedEvent`, the last "e", `reactedAuthor`, the last "p", `reactedAddress` and `emojiPicture`), NIP-18 reposts (`Event.createRepost`; generic reposts, `Kind.GenericRepost`, kind 16: of an event other than a text note, such as an article; read with `Repost`: `isKind` 6 or 16, `sharedEvent`, `heldEvent` the event its content holds when it is the one named and its signature holds, `sharedAuthor`, `sharedKind`, `sharedAddress`, the "a" of either kind), NIP-57 zap receipts (`Zap.ofReceipt`: who paid, how much, from the invoice's prefix (`Bolt11.amountMillisats`) or else the amount the request asked, the comment and the event zapped, by its id and its address, `Address`: the receipt's "a" or its request's), NIP-05 addresses (`Nip05`: `parse` what is typed, `lookup` the key a domain gives a name, following no redirection, as NIP-05 says) and NIP-09 deletion requests (`Event.createDeletionRequest`), NIP-22 comments (`Event.createComment`: "A"/"E", "K", "P" name the root, "a" and "e", "k", "p" the parent; a comment on a comment keeps its root), threads (`ThreadTags`, NIP-10 and NIP-22: a note's or comment's `parent`, `root` and `references`, and `rootTag` the root tag a reply copies, which `Event.createReplyEvent` writes), events' addresses (`Event.addressOf`, `Event.address`: "kind:pubkey:d", NIP-01, read with `Event.parseAddress`; `Event.hasAddress` whether an event is a version of one), kinds by their number (`Kind.isReplaceable`, `isAddressable`, `isEphemeral`) and which version of a replaceable or addressable event replaces another (`Event.replaces`: the later, or of one second the lower id, as relays keep them; `Event.newestVersion` of several; `Event.replacementTime` dates a new version in whole seconds, after the one it replaces), NIP-30 custom emoji (`CustomEmoji`: `ofTags` the pictures of an event's "emoji" tags by shortcode, `split` a text where it writes one, `ofReaction`, `tag`), NIP-42 logins (`Event.createAuthentication`, kind 22242, sent with `RelayClient.authenticate` as `CMAuth`; a relay's challenge is `RMAuth`), private messages (see below), note content (`Content`, `Markdown`; `Markdown.withoutHtml`; `Markdown.referenceTags` the tags a note needs for what its Markdown shows), NIP-23 articles (`Article`, kind 30023 `Kind.Article`: `ofTags` its "d" (`Identifier`), title, summary, picture and first publication, `text` its Markdown without HTML, `body` its blocks without the title heading and picture its head shows), relay client (it sends a User-Agent, `Client.userAgent`: nostr.wine refused a websocket without one, with 403), Blossom media servers (`Blossom`, see below), Lightning invoices and offers (`Bolt11`, `Bolt12`, see below) | none |
-| `Nostra.Ndk` | Relay pool, accounts, subscriptions, dedup, event store. One file: `Library.fs` | Nostra |
+| `Nostra.Ndk` | Relay pool, accounts, subscriptions, dedup, event store, in `Library.fs`; spam rules written in CEL, in `SpamRules.fs` | Nostra, Cel.* |
 | `Nostra.Desktop` | Avalonia + FuncUI Elmish client | Nostra, Nostra.Ndk |
 | `Nostra.Relay` | sqlite relay | Nostra |
 | `Nostra.Client` | CLI client | Nostra |
-| `Nostra.Tests` | xUnit + FsUnit; `NdkTests.fs` tests Ndk's pure `Update.update` | Nostra, Nostra.Ndk, Nostra.Relay (not Desktop) |
+| `Nostra.Tests` | xUnit + FsUnit; `NdkTests.fs` tests Ndk's pure `Update.update`, `SpamRulesTests.fs` its CEL rules and the app's default ones | Nostra, Nostra.Ndk, Nostra.Relay (not Desktop) |
 
 F# compiles files in `.fsproj` order. A new file must be listed after everything it uses.
 
@@ -275,16 +275,16 @@ Concepts:
   `Drop` forgets it. A filtered event is not left marked seen (`ForgetSeen`), so a later
   subscription asking for it by id hears it. Not judged: the accounts' events, events a
   subscription asks for by id or author, and events not from a relay. A filter that throws hides
-  the event. `ofRules` makes a filter from `Rule`s (the first verdict wins): `trustFollows`,
-  `webOfTrust`, `notFromTheFuture`, `maxHashtags`, `minProofOfWork`, `maxMentions`,
-  `contentMatches`, `forKinds`. The Desktop app sets `NdkClient.spamFilter`.
+  the event. `SpamRules` makes a filter of rules written in CEL (see Spam rules); the Desktop app
+  sets the ones of its spam-rules.cel (`NdkClient.setSpamRules`).
   - Web of trust: `State.FollowersAmongFollows` counts, for each author, how many of the authors
     the accounts follow follow them, from the follow lists in `Users` (counted again when the
     accounts or their lists change, kept up to date as the others' lists arrive). The app has to
-    ask for those lists. `webOfTrust n` accepts the accounts, their follows and the authors `n` of
-    their follows follow, and hides the rest.
+    ask for those lists. Rules read it as `author.followers`.
   - When the filter, the accounts or the counts change, `update` judges the hidden events again
-    (`judgeHiddenAgain`): those accepted now are received as if they had just arrived.
+    (`judgeHiddenAgain`): those accepted now are received as if they had just arrived. A profile
+    Ndk keeps (rules read it: `author.name`) judges again its author's hidden events alone
+    (`profileAuthor`): profiles arrive by hundreds.
   - Events loaded from the store were judged when they arrived, by the filter of that time if
     any, and relays sending them again are ignored. `judgeHeld` (`Library.Accepted`,
     `NdkClient.accepted`) judges them by the filter as it is now: the app does it for what it
@@ -331,6 +331,39 @@ Concepts:
 - Callbacks (events, EOSE, all-EOSE, notices, publish answers) go through one queue (`notifier`)
   and arrive in the order the agent produced them: an event a relay sent before its EOSE reaches
   the app before the all-EOSE. Ndk's other effects still run concurrently.
+
+## Spam rules (`Nostra.Ndk/SpamRules.fs`)
+
+A spam filter (`SpamFilter.SpamFilter`) made of rules written in CEL, the Common Expression
+Language (github.com/google/cel-spec), through the packages Cel.Core, Cel.Parser, Cel.Checker,
+Cel.Runtime and Cel.Extensions (1.0.3, github.com/suhdev/csharp-cel). Cel.Core alone is the AST,
+types and values: the parser, checker and evaluator are the others. The library has no
+`CelExpression` facade at 1.0.3 (its newer DotnetCel.* packages do): `compile` parses, checks and
+makes an `Evaluator` itself.
+- A text of rules, in order. A rule starts at the start of a line with its decision (`accept`,
+  `hide`, `drop`: `Decision`), a reason in quotes (optional: "the rule at line N" without), a
+  colon, then its condition: CEL, true or false, on the rest of the line and the indented lines
+  after it. `//` comments anywhere (CEL reads them in a condition). The first rule whose
+  condition holds decides; none: Accept. A condition that fails (an error value, an exception)
+  hides the event: "the rule at line N failed: ...".
+- `language variables` (a `Language`): the variables conditions read, each declared with its CEL
+  type (`Variable`: dotted name, type, description, `Read` from the `FilterContext` and the
+  event), the strings, sets and math extensions, and `size()` as a method of texts, lists and maps
+  (`SizeMethods`: the library has only `size(x)`). `variables clock` are Ndk's: `event.id`,
+  `pubkey`, `kind`, `created_at` (a timestamp), `content`, `tags`, `mentions` (the "p" keys, once
+  each), `hashtags` (lowercase, once each), `pow`; `author.followed`, `author.followers` (the web
+  of trust), `author.name`, `author.picture` (the profile Ndk holds, `FilterContext.ProfileOf`, ""
+  without one; a profile is judged by its own); `relay`, `subscription.id`, `now`. An app adds its
+  own (the Desktop's `subscription.search`, `subscription.relay_feed`).
+- `parse language text`: a `RuleSet`, or every `Problem` (line and column of the text, from 1):
+  the rules' form, and what CEL's parser and checker say, at the text's place (a rule's first
+  line is compiled with spaces in place of its header). An undeclared name is told whole, with
+  the closest variable ("there is no event.knd: event.kind?"), as CEL names only its first part.
+  A condition of another type than bool (or dyn) is refused.
+- `filter rules`: each event's values are read as conditions first ask for them, once
+  (`Values`, an `IActivation`). One evaluation took about 3.6 µs.
+- Tests: `SpamRulesTests.fs`, with the Desktop's spam-rules.cel (linked into `TestData`) and its
+  two variables declared again.
 
 ## Nostra.Desktop
 
@@ -414,11 +447,12 @@ wiring in `MainWindow`. Folders, in compile order:
   `setSigner` gives Ndk an account's secret key to log in with (NIP-42), or takes it back.
   Ndk takes its all-EOSE and CLOSED callbacks when it is created (`createWith`), so they go through
   references (`AllEoseHandler`, `SubscriptionClosedHandler`) that `attach` sets.
-  `createWith` sets the app's spam filter (`spamFilter`: follows trusted; others' notes and comments hidden
-  when dated over 15 min ahead, with over 30 mentions or 20 hashtags, or by an author none of the
-  account's follows follows, except what Search finds: `isSearchSubscription`, ids prefixed "search-").
-  A relay's feed is not judged at all: its first rule accepts what comes on it (`isRelayFeedSubscription`,
-  ids prefixed "notes-relay-"). `isUncurated` names both. Nothing shows hidden notes yet. `seenOn` gives the relays a note came from. `subscribeOn` also sends a subscription to the
+  The spam filter is the rules of spam-rules.cel (see Spam rules in Settings), which `App.initWith`
+  sets (`setSpamRules`) before anything connects: `createWith` leaves Ndk accepting everything.
+  `spamRuleLanguage` is Ndk's variables and the app's (`appRuleVariables`): `subscription.search`,
+  what Search finds (`isSearchSubscription`, ids prefixed "search-"), and `subscription.relay_feed`, a
+  relay's feed (`isRelayFeedSubscription`, ids prefixed "notes-relay-"). `isUncurated` names both:
+  the default rules accept them. Nothing shows hidden notes yet. `seenOn` gives the relays a note came from. `subscribeOn` also sends a subscription to the
   relays it names (up to 8), which Ndk connects for it, and `subscribeOnly` sends it to them alone.
   `subscribeWith` takes Ndk's `SubscriptionOptions`; `subscribeByOutbox` is `subscribeOn` with the
   outbox model (see Nostra.Ndk), which the thread subscription uses.
@@ -427,6 +461,12 @@ wiring in `MainWindow`. Folders, in compile order:
   version). `Filter.authors []` and `Filter.ids []` name nothing, so they match everyone's events:
   a read of an empty list of authors or ids must not ask.
   `Traffic` is the `RelayTraffic.Recorder` of its connections (`createWith` wraps the connector).
+- `Infrastructure/SpamRulesFile.fs`: `spam-rules.cel`, next to the accounts file (`pathNextTo`): the
+  spam rules, in CEL. The app ships with its default rules, `Nostra.Desktop/spam-rules.cel`, copied
+  beside its binaries and its config.json (`shippedPath`); the first run, or one after the user
+  removed the file, writes their text there (`load`). `ofText` gives what applies (`Loaded`,
+  `Applied`): the file's rules when they have no problems, else the shipped ones, else none
+  (everything accepted). `save` writes through a file beside it.
 - `Infrastructure/NostrService.fs`: filters and subscriptions (`fetchAccountMetadata`,
   `subscribeMetadataOnly`, `subscribeEventsOnly`, `subscribeThread` (with `threadFilters`), `subscribeCounts` (with `countsFilters`), `subscribeSeenOn`,
   `subscribeAuthorPage`, `subscribeNoteList`, `subscribeFollowedArticles`, `subscribeLookup`, `subscribeSearch`, `fetchProfiles`, `fetchEvents`, `fetchFollowLists`,
@@ -539,7 +579,8 @@ wiring in `MainWindow`. Folders, in compile order:
     brought from the fediverse is on the bridge's relays only. The card is keyed by the note it shows (`View.withKey`): it kept the handlers of
     its first render, and a click opened the repost's thread.
   - Settings' tabs (`Settings.SettingsTab`, declared in their order): Account, which Settings opens
-    on, Relays, Follows, Muted (see Mute list and bookmarks), Media, Content and Appearance (empty yet).
+    on, Relays, Follows, Muted (see Mute list and bookmarks), Spam (see Spam rules in Settings), Media,
+    Content and Appearance (empty yet).
   - Settings > Account is the account's own author page (`Author.content`, see Author page): its
     banner, name, follows, public key, nprofile, relays and events, with a "Secret key" card after
     the nprofile, its nsec in bech32 and hex with a QR code. The nsec is masked until "Show"
@@ -941,8 +982,9 @@ them ("Feed" on its page). Its `NoteSource` says which (`ByAuthor`, `ArticlesBy`
   author (notes or articles) the ones they write to and those a pasted code named. A hashtag is asked for as a "t"
   tag, lowercase and as written: relays do not find a note that only writes it in its text.
   A relay's notes are asked of that relay alone (`NdkClient.subscribeOnly`), and shown as the relay
-  sends them: the spam filter does not judge its subscription (ids prefixed "notes-relay-",
-  `NdkClient.relayFeedPrefix`), nor its stored notes. The mute list still applies. An author's reposts
+  sends them: the default spam rules accept what its subscription brings
+  (`subscription.relay_feed`, ids prefixed "notes-relay-", `NdkClient.relayFeedPrefix`), and its
+  stored notes are not judged again. The mute list still applies. An author's reposts
   go to the page as its notes do, and count for the note they share (`Feed.RepostReceived`).
 - `NoteList.shown`: the list shows notes only down to the `pageSize`th newest it received until
   the time asked. A relay with more notes than a page can only miss notes older than that, so
@@ -1060,6 +1102,29 @@ They are saved in settings.json (`SettingsStore`).
   Banners are cached by the loader (`PictureCache.banners`), for a week.
 - The loader's memory cache is keyed by source, so a picture whose choice changes between
   `Display` and `DisplayAndCache` is downloaded again.
+
+**Spam rules in Settings** (Settings > Spam, `SpamRulesEditor.fs`). What judges what relays send
+(Ndk's spam filter, see Spam rules) is the rules of spam-rules.cel (`SpamRulesFile`), written in CEL:
+the user edits them here or in any editor.
+- The default rules (the shipped file): a relay's feed accepted, then the accounts and their
+  follows; notes and comments (kinds 1 and 1111) hidden when dated over 15 min ahead, with over 30
+  mentions or 20 hashtags; what Search finds accepted; notes and comments with a link ("http") by
+  an author none of the account's follows follows hidden (`author.followers < 1`): a stranger's
+  note without one shows. The F# filter they replaced hid every stranger's note.
+  `SpamRulesTests.fs` checks they read and judge so. A change to them changes the user's file only
+  on its first run, or with "Restore defaults".
+- `App.initWith` loads the file, before anything connects, and sets its rules
+  (`NdkClient.setSpamRules`); a file with problems is not applied: the shipped rules are, and the
+  tab says so in the warning color (`status`).
+- The tab: the file's path (copyable), what applies, the text in a monospace box, checked as it is
+  typed (`check`: `SpamRules.parse`, a millisecond or two), the problems under it in red (a click
+  puts the caret at the place: `goTo`, the box found by its name), and Save (written and applied:
+  App's `SaveSpamRules`, answered with `Loaded`; disabled with the reason while there are problems),
+  Revert, "Reload from file" (`ReloadSpamRules`: read again and applied, for an edit made
+  elsewhere: the file is not watched) and "Restore defaults" (the shipped text in the box). Applying
+  rules makes Ndk judge the hidden events again: those accepted now arrive.
+- "Reference" shows beside the box what conditions read (`SpamRules.variablesOf`, with types and
+  descriptions) and what they can do (examples), and opens the language's definition.
 
 **Open with** (Settings > Content, "Opening events", `Applications.fs`). Applications are pairs of
 a name and a URI (`ExternalApp`, in `Types.fs`): an event opens in the browser at the URI followed
@@ -1423,7 +1488,7 @@ is who was paid; a zap of the profile has no note) and NIP-04 direct messages (k
 app does not read: the card points to Messages. Private messages (NIP-17) are not notifications:
 they have a page of their own (see Private messages). Generic reposts (kind 16, as of
 an article) are not notifications: only the Articles page reads them.
-The spam filter does not judge reposts, reactions or zaps (its rules are for notes and comments):
+The default spam rules do not judge reposts, reactions or zaps (they are for notes and comments):
 those of authors the account does not follow notify too.
 - `showAccount` opens `subscribeNotifications` (ids prefixed "notifications-", a limit for each
   group of kinds so reactions leave room for replies; kept until Ndk removes the account). NIP-04

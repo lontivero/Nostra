@@ -305,7 +305,7 @@ module NostrService =
         purposes |> List.tryPick (fun (prefix, purpose) -> if subscriptionId.StartsWith prefix then Some purpose else None)
 
     /// The subscription of the follow lists of the authors an account follows: Ndk keeps them for
-    /// the account's web of trust (see `NdkClient.spamFilter`), and the app shows nothing of them
+    /// the account's web of trust (spam-rules.cel's `author.followers`), and the app shows nothing of them
     let isFollowListsSubscription (subscriptionId: SubscriptionId) =
         subscriptionId.StartsWith "follows-"
 

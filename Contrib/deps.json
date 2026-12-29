@@ -1,5 +1,30 @@
 [
   {
+    "pname": "Cel.Checker",
+    "version": "1.0.3",
+    "hash": "sha256-K2rNqiHT/XSEmxxcqXTH6If4EyKrVvbI5TgT1l+c/IQ="
+  },
+  {
+    "pname": "Cel.Core",
+    "version": "1.0.3",
+    "hash": "sha256-Vppg3u+o8OkpyBBxN+Zg8VWfvj/eaqh5qtmXgKRX5ok="
+  },
+  {
+    "pname": "Cel.Extensions",
+    "version": "1.0.3",
+    "hash": "sha256-BSLZH7nAL+A8+EFzzKUOIyYUkwMsYz0MgLBDci8UZpw="
+  },
+  {
+    "pname": "Cel.Parser",
+    "version": "1.0.3",
+    "hash": "sha256-Cm/KAStQwNxSkkhYXj0tdURWe3L7sdP1yLYczouuFvo="
+  },
+  {
+    "pname": "Cel.Runtime",
+    "version": "1.0.3",
+    "hash": "sha256-ydL18lb4PpI9r1YmQ9XJlRZWNTIDk5knrZYTmUoJkIs="
+  },
+  {
     "pname": "coverlet.collector",
     "version": "3.2.0",
     "hash": "sha256-2aM3pKX5toQQRLKpH5ArzND2Rgq1fSpMsLxcEDbat+M="
