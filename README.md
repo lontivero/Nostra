@@ -22,7 +22,8 @@ A desktop client for nostr, written in F# with [Avalonia](https://avaloniaui.net
 
 * **Home feed** of the accounts you follow. Notes show their Markdown, mentions, hashtags,
   pictures, videos, link previews (posts on X too), custom emoji (NIP-30) and the notes they
-  quote, two levels deep. Notes that arrive while you scroll wait at the top.
+  quote, two levels deep. A Lightning invoice (BOLT11) or offer (BOLT12) shows its amount and
+  expiry, with a QR code to pay it from your wallet. Notes that arrive while you scroll wait at the top.
 * **Threads**: the replies as a tree, and tabs for the note's zaps, reposts, reactions and the
   relays it came from. Comments (NIP-22) show as replies, and can be replied to and reacted to.
 * **Articles** (NIP-23): a page of the articles the people you follow publish or repost, an
