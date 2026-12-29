@@ -1604,6 +1604,33 @@ module Feed =
             (if System.DateTime.UtcNow - clickedAt <= linkWait then [ OpenLinked opened ] else [])
         | _ -> model, []
 
+    /// The note a repost holds in its content (NIP-18), cached as if a relay had sent it, when the
+    /// cache lacks it: the repost's card then needs no relay. A kind 6 holds its note as a rule,
+    /// and some notes are on no relay the app asks: a post a bridge brought from the fediverse is
+    /// on the bridge's relays. `quoteDepth` is where the repost's quotes are drawn, so its note.
+    let private withHeldNote (quoteDepth: int option) (repost: FeedEvent) (model: Model) =
+        if not (NostrService.isRepost repost.Kind) || (repostedNote model.EventCache repost).IsSome then model, []
+        else
+            match NostrService.heldByRepost repost with
+            | None -> model, []
+            | Some note ->
+                let key = EventId.toBytes note.Id
+                let cached = toCache note model
+                // Recorded as a quote, as asking for it would have: it stays out of the feed
+                let quoted =
+                    match quoteDepth with
+                    | Some depth when depth <= maxQuoteDepth + 1 && not (model.QuotedNotes.ContainsKey key) ->
+                        model.QuotedNotes |> Map.add key depth
+                    | _ -> model.QuotedNotes
+                let model, requests =
+                    askForWhatItShows (quoteDepth |> Option.map (fun depth -> depth + quotesBelow note)) cached
+                        { model with
+                            EventCache = model.EventCache |> withCached cached
+                            QuotedNotes = quoted
+                            Interactions = countReply note model.Interactions }
+                let model, opened = openedOnArrival cached model
+                model, requests @ opened
+
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
         | EventReceived event ->
@@ -1631,6 +1658,8 @@ module Feed =
             let quoteDepth =
                 (if isFeedNote then Some 0 else quotedAt)
                 |> Option.map (fun depth -> depth + quotesBelow event)
+            // A repost's note, when it holds it: cached first, so it is not asked for
+            let model, held = withHeldNote quoteDepth eventWithAuthor model
             let model, requests =
                 askForWhatItShows quoteDepth eventWithAuthor
                     { model with
@@ -1639,19 +1668,20 @@ module Feed =
                         EventCache = model.EventCache |> withCached eventWithAuthor
                         Interactions = countReply event model.Interactions }
             let model, opened = openedOnArrival eventWithAuthor model
-            model, batch (requests @ opened)
+            model, batch (held @ requests @ opened)
 
         | ThreadNotesReceived notes ->
             notes
             |> List.fold (fun (model, requests) note ->
                 let cached = toCache note model
+                let model, held = withHeldNote (Some (quotesBelow note)) cached model
                 let model, more =
                     askForWhatItShows (Some (quotesBelow note)) cached
                         { model with
                             EventCache = model.EventCache |> withCached cached
                             Interactions = countReply note model.Interactions }
                 let model, opened = openedOnArrival cached model
-                model, requests @ more @ opened) (model, [])
+                model, requests @ held @ more @ opened) (model, [])
             |> fun (model, requests) -> model, batch requests
 
         | RepostReceived repost ->
