@@ -70,6 +70,7 @@
         <Compile Include="Views\VideoPlayer.fs" />
         <Compile Include="Views\Navigation.fs" />
         <Compile Include="Views\Relays.fs" />
+        <Compile Include="Views\PublishedList.fs" />
         <Compile Include="Views\AccountRelays.fs" />
         <Compile Include="Views\RelayTagList.fs" />
         <Compile Include="Views\MediaServers.fs" />

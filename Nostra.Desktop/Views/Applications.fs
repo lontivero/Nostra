@@ -71,17 +71,6 @@ module Applications =
 
     // ---- View ----
 
-    // A line of text, hidden when there is none. Every child is always there: FuncUI matches
-    // children by position, and a shift would make a new text box, which loses the focus.
-    let private note (color: IBrush) (text: string option) : IView =
-        // Not Attrs.caption, which has a foreground: of two, a patch keeps the first
-        TextBlock.create (Attrs.wrappedText @ [
-            TextBlock.fontSize FontSizes.small
-            TextBlock.foreground color
-            TextBlock.text (text |> Option.defaultValue "")
-            TextBlock.isVisible text.IsSome
-        ])
-
     let private appRow (app: ExternalApp) dispatch : IView =
         Border.create [
             Border.background Colors.inputBackground
@@ -159,12 +148,12 @@ module Applications =
                         ]
                     ]
                 ]
-                note Colors.error model.Problem
-                note Colors.muted (
+                Common.note Colors.error model.Problem
+                Common.note Colors.muted (
                     match model.UriInput.Trim() with
                     | "" -> None
                     | uri -> Some $"A note will open as {uri}nevent1…")
-                note Colors.muted (if model.Apps.IsEmpty then Some "No applications yet." else None)
+                Common.note Colors.muted (if model.Apps.IsEmpty then Some "No applications yet." else None)
                 StackPanel.create [
                     StackPanel.spacing 6.0
                     StackPanel.children [ for app in model.Apps -> appRow app dispatch ]

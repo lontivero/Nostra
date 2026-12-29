@@ -18,19 +18,12 @@ open Styles
 module RelayTagList =
 
     type Model = {
-        /// The list's tags, as published: a change adds or removes "relay" tags and keeps the rest
-        Tags: Tag list
-        /// The list's content, kept as it is
-        Content: string
-        /// When the list shown was published; None while none is known
-        PublishedAt: DateTime option
-        Status: AccountList.Status
+        /// The list as published: a change adds or removes "relay" tags and keeps the rest
+        List: PublishedList.Model
         /// The relay being typed
         NewRelay: string
         /// Why the relay typed was not added
         Refusal: string option
-        /// What became of the list last published from here
-        Delivery: string option
     }
 
     type Msg =
@@ -57,34 +50,23 @@ module RelayTagList =
         | InspectList
 
     let init () = {
-        Tags = []
-        Content = ""
-        PublishedAt = None
-        Status = AccountList.Searching
+        List = PublishedList.init ()
         NewRelay = ""
         Refusal = None
-        Delivery = None
     }
 
-    /// Whether the list can be changed: not while the account's own may still arrive, as the list
-    /// published would replace it
-    let isEditable (model: Model) = model.Status = AccountList.Searched
-
-    let relays (model: Model) = RelayTags.relays model.Tags
+    let relays (model: Model) = RelayTags.relays model.List.Tags
 
     /// What the app knows of the account's list: None while it looks for it and has none
     let known (model: Model) =
-        match model.Status, model.PublishedAt with
+        match model.List.Status, model.List.PublishedAt with
         | AccountList.Searching, None -> None
         | _ -> Some (relays model)
 
-    // The list is taken as published at once, so the next change is dated after it
     let private change (tags: Tag list) (model: Model) =
-        if not (isEditable model) || tags = model.Tags then model, NoOp
-        else
-            let publishedAt = AccountList.publicationTime DateTime.UtcNow model.PublishedAt
-            { model with Tags = tags; PublishedAt = Some publishedAt; Refusal = None; Delivery = None },
-            ListChanged (tags, model.Content, publishedAt)
+        match PublishedList.change tags model.List.Content model.List with
+        | None -> model, NoOp
+        | Some (list, publishedAt) -> { model with List = list; Refusal = None }, ListChanged (tags, list.Content, publishedAt)
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
@@ -98,45 +80,32 @@ module RelayTagList =
             | None when model.NewRelay.Trim() = "" -> model, NoOp
             | None ->
                 { model with Refusal = Some "That is not a relay's address: type its domain (relay.example.com) or its wss:// address." }, NoOp
-            | Some url when RelayTags.contains url model.Tags ->
+            | Some url when RelayTags.contains url model.List.Tags ->
                 { model with Refusal = Some "That relay is in your list already." }, NoOp
             | Some url ->
-                let changed, external = change (RelayTags.withRelay url model.Tags) model
+                let changed, external = change (RelayTags.withRelay url model.List.Tags) model
                 (if external = NoOp then changed else { changed with NewRelay = "" }), external
 
-        | Remove url -> change (RelayTags.without url model.Tags) model
+        | Remove url -> change (RelayTags.without url model.List.Tags) model
 
         | ShowRelay url -> model, OpenRelay url
 
         | ShowInfo ->
-            if model.PublishedAt.IsSome then model, InspectList else model, NoOp
+            if PublishedList.isPublished model.List then model, InspectList else model, NoOp
 
-        | ListReceived event ->
-            // Not an older version, from a relay that did not have the latest
-            if AccountList.isNewer event model.PublishedAt then
-                { model with Tags = event.Tags; Content = event.Content; PublishedAt = Some event.CreatedAt }, NoOp
-            else
-                model, NoOp
+        | ListReceived event -> { model with List = PublishedList.receive event model.List }, NoOp
 
-        | SearchEnded -> { model with Status = AccountList.Searched }, NoOp
+        | SearchEnded -> { model with List = PublishedList.searchEnded model.List }, NoOp
 
-        | DeliveryChanged text -> { model with Delivery = Some text }, NoOp
+        | DeliveryChanged text -> { model with List = PublishedList.delivered text model.List }, NoOp
 
     // ---- What each list says ----
 
-    /// What a list's section says of it
+    /// What a list's section says of it, besides its head
     type Texts = {
-        /// Its title, followed by the count of its relays
-        Title: string
-        /// Its Info button's key
-        Key: string
-        Description: string
+        List: PublishedList.Texts
         /// The relay the box suggests typing
         Example: string
-        /// The account's relays have no list of its
-        NoList: string
-        /// Its list names no relay; the text follows "Your list, published (date), names no relay"
-        Empty: string
         /// Advice for a list of that many relays
         Advice: int -> string option
         /// A NIP its relays must support, as their information documents (NIP-11) say
@@ -147,16 +116,19 @@ module RelayTagList =
 
     /// The relays the account receives private messages on (NIP-17, kind 10050)
     let messageRelays = {
-        Title = "Message relays"
-        Key = "message-relays"
-        Description =
-            "Where you receive private messages (NIP-17), published on your relays. Others send you "
-            + "messages there and nowhere else, and the copies of what you send go there too, so that your "
-            + "other clients have them. Keep it small, 1 to 3 relays, preferably ones that serve messages "
-            + "only to whom they are for, after a login."
+        List = {
+            Title = "Message relays"
+            Name = "list of message relays"
+            InfoKey = "message-relays"
+            Description =
+                "Where you receive private messages (NIP-17), published on your relays. Others send you "
+                + "messages there and nowhere else, and the copies of what you send go there too, so that your "
+                + "other clients have them. Keep it small, 1 to 3 relays, preferably ones that serve messages "
+                + "only to whom they are for, after a login."
+            NoList = "Your relays have no list of yours: no one can send you private messages. The relays you add start one."
+            Empty = "names no relay: no one can send you private messages."
+            Broadcast = None }
         Example = "wss://inbox.example.com"
-        NoList = "Your relays have no list of yours: no one can send you private messages. The relays you add start one."
-        Empty = ": no one can send you private messages."
         Advice = fun count ->
             if count > 3 then Some "NIP-17 advises 1 to 3 relays: each message to you is sent to every one of them." else None
         Needs = None
@@ -164,14 +136,17 @@ module RelayTagList =
 
     /// The relays the account searches on (NIP-51 kind 10007, NIP-50 search)
     let searchRelays = {
-        Title = "Search relays"
-        Key = "search-relays"
-        Description =
-            "Where Search looks for notes and people by what they say (NIP-50), published on your relays so "
-            + "that your other clients search there too. Only relays that support search can answer."
+        List = {
+            Title = "Search relays"
+            Name = "list of search relays"
+            InfoKey = "search-relays"
+            Description =
+                "Where Search looks for notes and people by what they say (NIP-50), published on your relays so "
+                + "that your other clients search there too. Only relays that support search can answer."
+            NoList = "Your relays have no list of yours. The relays you add start one."
+            Empty = "names no relay."
+            Broadcast = None }
         Example = "wss://search.example.com"
-        NoList = "Your relays have no list of yours. The relays you add start one."
-        Empty = "."
         Advice = fun count ->
             if count > 10 then Some "Each search goes to every relay of the list: a few relays are enough." else None
         Needs = Some 50
@@ -179,17 +154,6 @@ module RelayTagList =
         KeptConnected = false }
 
     // ---- View ----
-
-    // A line of text, hidden when there is none. Every child is always there: FuncUI matches
-    // children by position, and a shift would make a new text box, which loses the focus.
-    let private note (color: IBrush) (text: string option) : IView =
-        // Not Attrs.caption, which has a foreground: of two, a patch keeps the first
-        TextBlock.create (Attrs.wrappedText @ [
-            TextBlock.fontSize FontSizes.small
-            TextBlock.foreground color
-            TextBlock.text (text |> Option.defaultValue "")
-            TextBlock.isVisible text.IsSome
-        ])
 
     /// The relays of the list whose information document does not list the NIP it needs. A relay
     /// whose document has not come, or failed, is not named.
@@ -207,67 +171,33 @@ module RelayTagList =
     /// has its secret key here. `documentOf` gives a relay's information document (NIP-11), and
     /// `statusOf` how Ndk gets on with it.
     let view (texts: Texts) (model: Model) (canPublish: bool) (documentOf: string -> RelayDocument option) (statusOf: string -> RelayStatus) dispatch : IView =
-        let editable = canPublish && isEditable model
+        let blocked = PublishedList.whyNotEditable canPublish texts.List.Name model.List
         let relays = relays model
         StackPanel.create [
             StackPanel.orientation Orientation.Vertical
             StackPanel.spacing 10.0
             StackPanel.children [
-                EventLists.settingsHeader (if model.PublishedAt.IsSome then $"{texts.Title} ({relays.Length})" else texts.Title) [
-                    EventLists.infoButton texts.Key model.PublishedAt.IsSome (fun () -> dispatch ShowInfo)
-                ]
-                note Colors.muted (Some texts.Description)
-
-                // Right under the description: the texts after it, shown or not, cannot move it
-                DockPanel.create [
-                    DockPanel.children [
-                        Button.create [
-                            Button.dock Dock.Right
-                            Button.content "Add"
-                            Button.margin (Thickness(10.0, 0.0, 0.0, 0.0))
-                            Button.isEnabled (editable && model.NewRelay.Trim() <> "")
-                            Button.onClick (fun _ -> dispatch AddTyped)
-                        ]
-                        TextBox.create [
-                            TextBox.placeHolderText $"Add a relay: {texts.Example}"
-                            TextBox.text model.NewRelay
-                            TextBox.isEnabled editable
-                            TextBox.onTextChanged (UpdateNewRelay >> dispatch)
-                            TextBox.onKeyDown (fun e ->
-                                if e.Key = Avalonia.Input.Key.Enter then
-                                    dispatch AddTyped)
-                        ]
-                    ]
-                ]
-                note Colors.error model.Refusal
-
-                note Colors.warning (
-                    if canPublish then None
-                    else Some "This account has no secret key here: its list can be seen, not changed.")
-
-                note Colors.muted (
-                    match model.Status, model.PublishedAt with
-                    | AccountList.Searching, None -> Some "Looking for your list on your relays…"
-                    | AccountList.Searching, Some _ -> Some "Looking for a newer version of your list on your relays: it can be changed once they answer."
-                    | AccountList.Searched, None -> Some texts.NoList
-                    | AccountList.Searched, Some published when relays.IsEmpty -> Some $"Your list, published {Common.fullDate published}, names no relay{texts.Empty}"
-                    | AccountList.Searched, Some published -> Some $"Published {Common.fullDate published}.")
-
-                note Colors.warning (texts.Advice relays.Length)
-
-                note Colors.warning (
+                PublishedList.header texts.List relays.Length (PublishedList.isPublished model.List) (fun () -> dispatch ShowInfo) ignore
+                Common.note Colors.muted (Some texts.List.Description)
+                // Right under the description: the lines after it, shown or not, cannot move it
+                PublishedList.addBox texts.List "Add" $"Add a relay: {texts.Example}" model.NewRelay blocked
+                    (UpdateNewRelay >> dispatch) (fun () -> dispatch AddTyped)
+                Common.note Colors.error model.Refusal
+                PublishedList.blockedNote blocked canPublish model.List.Status
+                PublishedList.statusNote texts.List relays.IsEmpty model.List
+                Common.note Colors.warning (texts.Advice relays.Length)
+                Common.note Colors.warning (
                     match lacking texts documentOf relays, texts.Needs with
                     | [], _ | _, None -> None
                     | lacking, Some nip ->
                         let names = String.Join(", ", lacking |> List.map Common.relayHost)
                         Some $"{names}: its information document does not list NIP-{nip}, which this list needs. It may not answer.")
-
-                note Colors.muted model.Delivery
+                Common.note Colors.muted model.List.Delivery
 
                 EventLists.rows [
                     for url in relays ->
                         EventLists.listedRelayRow url (documentOf url) (if texts.KeptConnected then Some (statusOf url) else None) (fun () -> dispatch (ShowRelay url))
-                            (if editable then Some (fun () -> dispatch (Remove url)) else None)
+                            (if blocked.IsNone then Some (fun () -> dispatch (Remove url)) else None)
                 ]
             ]
         ]

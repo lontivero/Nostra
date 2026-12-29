@@ -503,22 +503,7 @@ module Author =
         ]
 
     let private header dispatch : IView =
-        DockPanel.create [
-            DockPanel.dock Dock.Top
-            DockPanel.margin (Spacing.bottom 6.0)
-            DockPanel.children [
-                Button.create [
-                    Button.dock Dock.Left
-                    Button.content "← Back"
-                    Button.margin (Thickness(0.0, 0.0, 12.0, 0.0))
-                    Button.onClick (fun _ -> dispatch Back)
-                ]
-                TextBlock.create (Attrs.subheading @ [
-                    TextBlock.verticalAlignment VerticalAlignment.Center
-                    TextBlock.text "Profile"
-                ])
-            ]
-        ]
+        Common.pageHeader "Profile" [] (fun () -> dispatch Back)
 
     /// What the page shows, without its title and outside a ScrollViewer: Settings > Account shows
     /// the account's own, with what it adds (`own`). `followed` holds the accounts the current

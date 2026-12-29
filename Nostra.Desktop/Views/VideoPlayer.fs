@@ -526,29 +526,14 @@ module VideoPlayer =
         | _ -> url
 
     let private header (model: Model) dispatch : IView =
-        DockPanel.create [
-            DockPanel.dock Dock.Top
-            DockPanel.margin (Spacing.bottom 6.0)
-            DockPanel.children [
-                Button.create [
-                    Button.dock Dock.Left
-                    Button.content "← Back"
-                    Button.margin (Thickness(0.0, 0.0, 12.0, 0.0))
-                    Button.onClick (fun _ -> dispatch Back)
-                ]
-                Button.create [
-                    Button.dock Dock.Right
-                    Button.content "Open in browser"
-                    Button.padding (Thickness(10.0, 4.0))
-                    ToolTip.tip "Open the video in the web browser"
-                    Button.onClick (fun _ -> Feed.openUrlInBrowser model.Url)
-                ]
-                TextBlock.create (Attrs.subheading @ Attrs.ellipsisText @ [
-                    TextBlock.verticalAlignment VerticalAlignment.Center
-                    TextBlock.text $"Video: {fileName model.Url}"
-                ])
+        Common.pageHeader $"Video: {fileName model.Url}" [
+            Button.create [
+                Button.content "Open in browser"
+                Button.padding (Thickness(10.0, 4.0))
+                ToolTip.tip "Open the video in the web browser"
+                Button.onClick (fun _ -> Feed.openUrlInBrowser model.Url)
             ]
-        ]
+        ] (fun () -> dispatch Back)
 
     let view (model: Model) dispatch : IView =
         DockPanel.create [

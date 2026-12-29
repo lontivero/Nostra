@@ -90,10 +90,7 @@ module Mentions =
             |> String
 
     /// The name an author is shown by: their display name, or else their name
-    let nameOf (profile: UserProfile) =
-        [ profile.DisplayName; profile.Name ]
-        |> List.choose id
-        |> List.tryFind (String.IsNullOrWhiteSpace >> not)
+    let nameOf (profile: UserProfile) = Feed.profileName profile
 
     /// Their NIP-05 address as shown: the domain alone for "_@domain"
     let private shownNip05 (address: string) =
@@ -255,22 +252,7 @@ module Mentions =
     // A round picture, or the initial of the name on the author's color, with the badge when the
     // account follows them
     let private avatar (followed: bool) (size: float) (profile: UserProfile) : IView =
-        Border.create [
-            Border.width size
-            Border.height size
-            Border.cornerRadius (CornerRadius (size / 2.0))
-            Border.clipToBounds true
-            Border.background (Colors.avatarFromBytes (AuthorId.toBytes profile.AuthorId))
-            Border.child (
-                if profile.PictureData.IsSome || profile.Picture.IsSome then
-                    Feed.profileImage (Some profile) size size Stretch.UniformToFill :> IView
-                else
-                    TextBlock.create (Attrs.avatarText @ [
-                        TextBlock.fontSize (size * 0.42)
-                        TextBlock.text (nameOf profile |> Option.map (fun name -> name[0..0].ToUpper()) |> Option.defaultValue "?")
-                    ]))
-        ]
-        |> Common.withFollowBadge followed size
+        Feed.profilePicture size (Some profile.AuthorId) (Some profile) [] |> Common.withFollowBadge followed size
 
     // An author of the list: picture, name, and their @name or NIP-05 address
     let private itemView (isSelected: bool) (followed: bool) (profile: UserProfile) (reference: string) : IView =

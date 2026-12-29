@@ -55,14 +55,19 @@ module Common =
         Button.opacity (if blocked.IsSome then 0.4 else 1.0)
     ]
 
-    let header headerContent =
-        TextBlock.create (Attrs.heading @ [
-            TextBlock.dock Dock.Top
-            TextBlock.text headerContent
-            TextBlock.margin (Spacing.bottom 15.0)
+    /// A line of small text in a color, hidden when there is none. The line is there all the
+    /// same: FuncUI matches children by position, and a line coming and going would shift the
+    /// controls after it, making a text box after it a new one, which loses the focus.
+    let note (color: IBrush) (text: string option) : IView =
+        // Not Attrs.caption, which has a foreground: of two, a patch keeps the first
+        TextBlock.create (Attrs.wrappedText @ [
+            TextBlock.fontSize FontSizes.small
+            TextBlock.foreground color
+            TextBlock.text (text |> Option.defaultValue "")
+            TextBlock.isVisible text.IsSome
         ])
 
-    /// The Back button at the left of a page's title, as Home's pages have it
+    /// The Back button at the left of a page's title (`sidebarHeader`, `pageHeader`)
     let backButton (onBack: unit -> unit) =
         Button.create [
             Button.dock Dock.Left
@@ -72,19 +77,105 @@ module Common =
             Button.onClick (fun _ -> onBack ())
         ]
 
-    /// A page's title, with the Back button at its left
-    let headerWithBack (title: string) (onBack: unit -> unit) =
+    // "← Back" at the left of a page's title, and the page's actions at its right
+    let private headerWith (bottom: float) (title: IView) (actions: IView list) (onBack: unit -> unit) : IView =
         DockPanel.create [
             DockPanel.dock Dock.Top
-            DockPanel.margin (Spacing.bottom 15.0)
+            DockPanel.margin (Spacing.bottom bottom)
             DockPanel.children [
                 backButton onBack
-                TextBlock.create (Attrs.heading @ [
-                    TextBlock.verticalAlignment VerticalAlignment.Center
-                    TextBlock.text title
-                ])
+                StackPanel.create [
+                    StackPanel.dock Dock.Right
+                    StackPanel.orientation Orientation.Horizontal
+                    StackPanel.verticalAlignment VerticalAlignment.Center
+                    StackPanel.spacing 6.0
+                    StackPanel.children actions
+                ]
+                title
             ]
         ]
+
+    /// The head of a page of the sidebar's (Search, Settings...): "← Back", its title, and its
+    /// actions at its right
+    let sidebarHeader (title: string) (actions: IView list) (onBack: unit -> unit) : IView =
+        let title =
+            TextBlock.create (Attrs.heading @ Attrs.ellipsisText @ [
+                TextBlock.verticalAlignment VerticalAlignment.Center
+                TextBlock.text title
+            ])
+        headerWith 12.0 title actions onBack
+
+    /// The head of a page over the feed (a thread, an author's page...): "← Back", its title, a
+    /// level down from the sidebar pages', and its actions at its right
+    let pageHeader (title: string) (actions: IView list) (onBack: unit -> unit) : IView =
+        let title =
+            TextBlock.create (Attrs.subheading @ Attrs.ellipsisText @ [
+                TextBlock.verticalAlignment VerticalAlignment.Center
+                TextBlock.text title
+            ])
+        headerWith 6.0 title actions onBack
+
+    /// A count in a red badge, of what is new or unread ("99+" past 99), hidden at 0. `tip` says
+    /// what it counts.
+    let countBadge (count: int) (tip: string) : IView =
+        Border.create [
+            Border.minWidth 20.0
+            Border.height 18.0
+            Border.padding (Thickness(6.0, 0.0))
+            Border.cornerRadius (CornerRadius 9.0)
+            Border.verticalAlignment VerticalAlignment.Center
+            Border.background Colors.notificationBadge
+            Border.isVisible (count > 0)
+            ToolTip.tip tip
+            Border.child (
+                TextBlock.create [
+                    TextBlock.text (if count > 99 then "99+" else string count)
+                    TextBlock.fontSize FontSizes.tiny
+                    TextBlock.fontWeight FontWeight.Bold
+                    TextBlock.foreground Brushes.White
+                    TextBlock.horizontalAlignment HorizontalAlignment.Center
+                    TextBlock.verticalAlignment VerticalAlignment.Center
+                ])
+        ]
+
+    /// A tab of a bar (`tabBar`): its label, and a count of what is new in it (`countBadge`, with
+    /// `countTip`) when there is some. A rectangle on the cards' color; the tab shown is in the
+    /// accent color, which it keeps under the pointer. `onClick` must choose the same tab at every
+    /// render: FuncUI keeps the handler a button was created with.
+    let tab (selected: bool) (label: string) (count: int) (countTip: string) (onClick: unit -> unit) : IView =
+        Button.create [
+            Button.padding (Thickness(15.0, 8.0))
+            Button.margin (Thickness(0.0, 0.0, 5.0, 5.0))
+            Button.background (if selected then Colors.primaryButton else Colors.cardBackground)
+            Button.foreground (if selected then Colors.buttonText else Colors.normalText)
+            Button.onClick (fun _ -> onClick ())
+            // The theme gives a hovered or pressed button its own colors. Set once, as the
+            // button is made: a tab is made anew when it is chosen or left (its key).
+            Button.init (fun button ->
+                if selected then
+                    button.Resources["ButtonBackgroundPointerOver"] <- Colors.primaryButton
+                    button.Resources["ButtonBackgroundPressed"] <- Colors.primaryButton
+                    button.Resources["ButtonForegroundPointerOver"] <- Colors.buttonText
+                    button.Resources["ButtonForegroundPressed"] <- Colors.buttonText)
+            Button.content (
+                StackPanel.create [
+                    StackPanel.orientation Orientation.Horizontal
+                    StackPanel.spacing 6.0
+                    StackPanel.children [
+                        TextBlock.create [
+                            TextBlock.verticalAlignment VerticalAlignment.Center
+                            TextBlock.text label
+                        ]
+                        countBadge count countTip
+                    ]
+                ])
+        ]
+        |> View.withKey (if selected then "selected-tab" else "tab")
+        :> IView
+
+    /// Tabs (`tab`), one after the other, on more lines when they do not fit
+    let tabBar (attrs: IAttr<WrapPanel> list) (tabs: IView list) : IView =
+        WrapPanel.create ([ WrapPanel.orientation Orientation.Horizontal; WrapPanel.children tabs ] @ attrs)
 
     let monospace = FontFamily("Cascadia Mono, Consolas, DejaVu Sans Mono, monospace")
 

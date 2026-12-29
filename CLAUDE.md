@@ -92,7 +92,8 @@ F# compiles files in `.fsproj` order. A new file must be listed after everything
 
 Blossom servers keep files ("blobs") by their SHA-256 (specs: github.com/hzrd149/blossom, the BUDs).
 - A user's servers are a replaceable event, kind 10063 (`Kind.BlossomServerList`, BUD-03): "server"
-  tags in order, the most trusted first. `createServerListEvent`, `serversOf`. `parseServer` reads
+  tags in order, the most trusted first. `createServerListEvent`, `serversOf` (`servers` of its tags),
+  `withServers` (a list's tags with other servers, its other tags kept). `parseServer` reads
   what a user types (a host alone is https); `serverText` drops the trailing slash.
 - No account on the server: each request carries an authorization, a kind 24242 event
   (`createAuthorization`, BUD-11) with a "t" verb, an "expiration" and, for an upload, the blob's "x"
@@ -303,7 +304,12 @@ Elmish MVU. `App.fs` holds the composed `Model` and `Msg`, `update`, the view an
 wiring in `MainWindow`. Folders, in compile order:
 
 - `Domain/`: `Profile`, `Note`, cached variants, view models.
-- `Infrastructure/Types.fs`: `Account` (with `Account.parseKey` for nsec, npub or hex public key),
+- `Infrastructure/Types.fs`: `TypedKey`, what is typed where a key is wanted, read the same by every
+  box (`TypedKey.read`: an npub, an nprofile with its relays, an nsec or a hex key, after "nostr:" or
+  not, in lowercase or uppercase, as QR codes hold bech32; text holding an nsec that does not read
+  is a secret too). A box that wants someone's public key refuses a secret key with
+  `TypedKey.secretRefusal` and clears it (`holdsSecret`, which also hides it as it is typed in the
+  account form). `Account` (with `Account.parseKey` for nsec, npub, nprofile or hex public key, through `TypedKey.read`),
   `FeedEvent` (with `Media`, what its "imeta" tags say of the files it links to: `Content.mediaOf`, and `Emoji`, the pictures of its custom emoji: `CustomEmoji.ofTags`, and `Hashtags` and `Root`, its "t" tags and its thread, which a mute list can hide, and `Article`, what an article's tags say, see Articles, and `ReplyToAddress` and `RootAddress`, the addresses a comment's "a" and "A" tags name, and `RepostedAddress`, the address a generic repost's "a" tag names; `FeedEvent.address` an article's own, `threadAddress` its thread's, `listKey` what a list shows once), `AppPage`, `NoteSource` (what a list of notes shows), the relay and stats types, `AccountList` (what Settings' lists of the account share: their search `Status`, `publicationTime`, `isNewer`), and what others did with a note:
   `Reaction` (with the `Address` its "a" tag names), `Zap`, `NoteRepost`, collected per note in
   `NoteInteractions` (by the id they name, and by the address when they name one: `ofEvent` gives
@@ -397,8 +403,13 @@ wiring in `MainWindow`. Folders, in compile order:
   (`bellIcon`, `envelopeIcon`) so that they take a color.
   `History` holds the pages shown before the current one, the latest first (at most `historyLimit`, 20).
   The other pages (Articles, Notifications, Messages, Bookmarks, Search, Settings) have a "← Back" button left of their
-  title (`Common.backButton`, `Common.headerWithBack`) that sends `GoBack`, to Home when the history
-  is empty. Home, the feed, has none: its pages have their own.
+  title (`Common.sidebarHeader`: the title, and its actions on the right; nothing under the title)
+  that sends `GoBack`, to Home when the history is empty. Home, the feed, has none:
+  its pages have their own (`Common.pageHeader`: Back, a smaller title and its actions). Every
+  "← Back" is `Common.backButton`, drawn by those two.
+  Tabs are `Common.tab`s in a `Common.tabBar` (Settings, Search, Messages, a thread): rectangles
+  on the cards' color, the one shown in the accent color, which it keeps under the pointer, with a
+  red count (`Common.countBadge`, as the sidebar's bell and envelope have) when something in it is new.
   `Home` contains `Feed`, the compose box, the thread (`Thread.fs`), an author's page (`Author.fs`) and
   lists of notes (`NoteList.fs`: an author's, or a hashtag's), a relay's page (`RelayPage.fs`), a list's page (`ListPage.fs`), the image viewer (`ImageViewer.fs`)
   and the video player (`VideoPlayer.fs`).
@@ -408,7 +419,8 @@ wiring in `MainWindow`. Folders, in compile order:
     made when the image is created), and for pages of details `infoCard` (a card with a title,
     actions and a description), `sideBySide`, `withQrCode` (a QR code beside fields) and
     `besideFields` (another picture there, such as the hidden secret key's placeholder).
-    `emojiFont` and `emojiShown` draw an emoji alone in color (see Reactions).
+    `emojiFont` and `emojiShown` draw an emoji alone in color (see Reactions). `note` is a line of
+    small text in a color, hidden (not left out) when there is none.
     `blockedBy` (and `blockedUntil`, for an action that also waits for a text or an upload) is how
     every action that cannot be done now looks: shown, disabled, with the reason on hover
     (`ShowOnDisabled`); a control given it takes no other `isEnabled` or tip. `iconButton` fades
@@ -437,6 +449,13 @@ wiring in `MainWindow`. Folders, in compile order:
     `avatar` is the round profile picture. A follow row leaves `rowRoom` on its right for the
     scroll bar; its list's ScrollViewer reaches that far past the controls above it, so the rows
     end where they do.
+  - Every profile picture is drawn by `Feed.profilePicture` (from a profile as shown, `profileOf`)
+    or `Feed.profilePictureOf` (from a name and the picture's bytes or URL, as the account
+    switcher has them): round, the picture over the author's own color (`Colors.avatarFromBytes`),
+    which shows while it loads or if it fails, or without one the first letter of the name (a text
+    element: a name that starts with an emoji shows it whole), "?" without a name. The image is
+    keyed by its source: seven copies drew it before, and five kept the old picture when a
+    profile's picture changed while shown. Callers add a click (`Common.opensOnClick`) and the badge.
   - Every profile picture of an author the account shown follows has a badge (`Common.followBadge`,
     as Amethyst marks them): a shield in the accent color, `Colors.primaryButton`, with a white
     check, 13 across on a picture of 40 (never under 8), just past the picture's top right edge.
@@ -998,19 +1017,19 @@ reposts, reactions and their deletions, its profile and its lists of media serve
 its pictures and videos to, the default one first. The list is the account's kind 10063 event
 (BUD-03) on its relays, not a setting of the app's: other clients go by the same list, and a server
 needs no login, as each upload is signed (see Blossom).
-- App fetches it with the account's profile (`fetchAccountMetadata`), and `showAccount` sends the one
-  Ndk stored (`NdkClient.events`) as `NostrMediaServersReceived`. Settings gets it as `ListReceived`,
-  which keeps the newest version only: relays may send older ones.
-- `ListStatus`: `Searching` until a list arrives, every relay answered the account-metadata
-  subscription (`AccountMetadataEnded`, at all-EOSE, by `NdkClient.subscriptionOwner`) or 10 s went
-  by (`AccountListsSearchEnded`); then `Known`. The list cannot change while `Searching`: the list
-  published would replace the account's own, still on its way.
+- It works as the follow list does (`PublishedList`, see Follows): the event's tags and content as
+  published, a change of its "server" tags that keeps the rest (`Blossom.withServers`). App fetches
+  it with the account's profile (`fetchAccountMetadata`), and it comes as `ListReceived` (the event,
+  from `NostrListReceived`: Ndk's stored one at `showAccount`, then the relays'), which keeps the
+  newest version only: relays may send older ones.
+- `Searching` until every relay answered the account-metadata subscription (`AccountMetadataEnded`,
+  at all-EOSE, by `NdkClient.subscriptionOwner`) or 10 s went by (`AccountListsSearchEnded`). The
+  stored list shows meanwhile, and uploads use it, but it cannot change: the list published would
+  replace the account's own, still on its way.
 - Each change (Add, "Make default" puts a server first, ✕) is published at once (`ListChanged`,
-  then Settings' `MediaServersChanged`). The page dates the change (`publicationTime`: whole
-  seconds, a second after the list it replaces) and takes it as known at once, so two quick changes
-  cannot be dated the same second, which relays break by the lower id. App sends it to the app's
-  enabled relays too, connected or not: Ndk keeps it, and sends it when they connect. What the relays
-  did with it shows under the list (`DeliveryChanged`, from the deliveries of `mediaServersWhat`).
+  then Settings' `MediaServersChanged`, a `ReplaceableList` of kind 10063). App sends it to the
+  app's enabled relays too, connected or not: Ndk keeps it, and sends it when they connect. What the
+  relays did with it shows under the list (`DeliveryChanged`, from the deliveries of `mediaServersWhat`).
 - Without the account's secret key, the list is shown and its buttons hidden.
 - Its rows are `EventLists.serverRow`s, as a list's own page draws a list of media servers.
   "Info" beside the title shows the list's event in Event Info (see Event Info).
@@ -1042,16 +1061,25 @@ a click opens their page (`OpenAuthor`, through App's `openInHome`). The newest 
 A filter finds authors by name, address, petname or key (the list is a `VirtualList`: it can
 name thousands). The rows are `EventLists`', as a list's own page draws a follow list, with
 Unfollow. "Info", beside "Broadcast", shows the list's event in Event Info.
-- `Follows.Model` keeps the list's tags and content as published. A change adds or removes "p"
-  tags (`Nostra.FollowList`) and keeps the rest: the relays and petnames of the others, tags of other
+- `Follows.Model`'s `List` keeps the list's tags and content as published: a `PublishedList.Model`,
+  as every list of Settings' that the account publishes as an event of its own (follows, relays,
+  message and search relays, media servers, its profile). A change adds or removes "p" tags
+  (`Nostra.FollowList`) and keeps the rest: the relays and petnames of the others, tags of other
   kinds and the content (where old clients put their relays). The account's list comes as
   `ListReceived` (the event, from `NostrListReceived`: Ndk's stored one at `showAccount`,
-  then the relays'), which keeps the newest version only.
-- `Searching` until every relay answered the account-metadata subscription or 10 s went by, as for
-  the media servers (`AccountMetadataEnded`, `AccountListsSearchEnded`). The stored list shows
-  meanwhile, but cannot change: a newer one published by another client may still be on its way,
-  and the list published would replace it, losing what was followed there. Unlike the media
-  servers, a stored list does not end the search.
+  then the relays'), which keeps the newest version only (`PublishedList.receive`).
+- `Searching` until every relay answered the account-metadata subscription or 10 s went by
+  (`AccountMetadataEnded`, `AccountListsSearchEnded`). The stored list shows meanwhile, but cannot
+  change: a newer one published by another client may still be on its way, and the list published
+  would replace it, losing what was followed there. A stored list does not end the search.
+- A change is dated by `PublishedList.change` (`AccountList.publicationTime`: whole seconds, a
+  second after the version it replaces) and taken as published at once, so two quick changes
+  cannot be dated the same second, which relays break by the lower id.
+- `PublishedList` also draws what the lists' heads share, in Settings and on the Bookmarks page:
+  `header` (the title with its count, Info, and Broadcast where the list has one), `addBox` (the
+  box and its button, disabled with the reason while the list cannot change: `whyNotEditable`, the
+  same words for every list), `blockedNote`, `statusText` (searching, published, or none), and
+  `undoLine` ("Follow again", "Add again"). Each list's `Texts` say what it is.
 - Changes: the box takes an npub, an nprofile (its first relay goes in the tag) or a hex key (an
   nsec is refused and cleared); Unfollow on each row, then "Follow again" for the author just
   unfollowed, which puts back their tags as they were; Follow and Unfollow on an author's page
@@ -1335,7 +1363,7 @@ them up.
   and its notes to itself (`isChat`); "Requests", the others, where strangers' messages and spam go.
   Answering one makes it a chat.
 - Starting a room: the box right of the tabs takes npubs, nprofiles, hex keys and NIP-05 addresses,
-  several for a group (`parseMembers`, at most `maxRoomSize`, 10; an nsec is refused). A name, or
+  several for a group (`parseMembers`, at most `maxRoomSize`, 10; an nsec is refused and cleared). A name, or
   the start of an address, lists under the box up to `maxSuggested` (6) people the app knows
   (`suggestionsFor`: `Feed.knownProfiles`, matched as mentions are, by name or NIP-05 address);
   the arrows move the choice, Enter, Tab or a click picks one, shown above the box with an ×
@@ -1401,7 +1429,7 @@ to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App 
 0. `App.init` loads the saved accounts into Navigation (`withSavedAccounts`). Without any, Home
    shows a welcome screen instead of the feed, with the form to add one
    (`Navigation.addAccountForm`, which the account switcher has too, both bound to the same
-   text): an nsec, an npub, a hex public key or a NIP-05 address. An address is looked up first
+   text): an nsec, an npub, an nprofile, a hex public key or a NIP-05 address. An address is looked up first
    (`LookUpAccount`, App's `lookupNip05`, answered with `AccountAddressResolved`, ignored once
    the text changed) and adds a read-only account.
 1. `StartSession` (sent once Ndk is attached) connects the relays, names the other accounts after

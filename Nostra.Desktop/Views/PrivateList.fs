@@ -68,15 +68,12 @@ module PrivateList =
     /// Why the list cannot change now, if it cannot. `what` names it ("mute list", "bookmarks").
     /// `canPublish`: the account has its secret key here.
     let whyNotEditable (canPublish: bool) (what: string) (model: Model) =
-        if not canPublish then Some (Common.noSecretKey $"change its {what}")
-        elif model.Status = AccountList.Searching then
-            Some $"Looking for your {what} on your relays: it can change once they answer."
-        else
-            match model.Private with
-            | Read _ -> None
-            | Sealed -> Some $"Your {what} holds private items this account cannot read here."
-            | Unreadable reason ->
-                Some $"The private items of your {what} cannot be read ({reason}). It is not changed here, so as not to lose them."
+        match PublishedList.whyBlocked canPublish what model.Status, model.Private with
+        | Some reason, _ -> Some reason
+        | None, Read _ -> None
+        | None, Sealed -> Some $"Your {what} holds private items this account cannot read here."
+        | None, Unreadable reason ->
+            Some $"The private items of your {what} cannot be read ({reason}). It is not changed here, so as not to lose them."
 
     // The list is taken as published at once, so the next change is dated after it
     let private change (publicTags: Tag list) (privateTags': Tag list) (model: Model) =

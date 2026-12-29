@@ -189,22 +189,7 @@ module NoteList =
         ]
 
     let private header (title: string) dispatch : IView =
-        DockPanel.create [
-            DockPanel.dock Dock.Top
-            DockPanel.margin (Spacing.bottom 6.0)
-            DockPanel.children [
-                Button.create [
-                    Button.dock Dock.Left
-                    Button.content "← Back"
-                    Button.margin (Thickness(0.0, 0.0, 12.0, 0.0))
-                    Button.onClick (fun _ -> dispatch Back)
-                ]
-                TextBlock.create (Attrs.subheading @ Attrs.ellipsisText @ [
-                    TextBlock.verticalAlignment VerticalAlignment.Center
-                    TextBlock.text title
-                ])
-            ]
-        ]
+        Common.pageHeader title [] (fun () -> dispatch Back)
 
     /// What names the list, which also keys it
     let private keyOfSource = function
@@ -248,7 +233,7 @@ module NoteList =
         DockPanel.create [
             DockPanel.margin Spacing.medium
             DockPanel.children [
-                Common.headerWithBack "Articles" onBack
+                Common.sidebarHeader "Articles" [] onBack
                 match account with
                 | None -> notice "Add an account to see the articles of the people it follows."
                 | Some account ->

@@ -35,8 +35,8 @@ module NostrService =
         | ProfileEvent of AuthorId * Nostra.Profile
         | ContactsEvent of AuthorId * AuthorId list
         | RelayListEvent of AuthorId * string list
-        /// An author's Blossom servers (BUD-03), the one they trust most first, and when they listed them
-        | MediaServersEvent of AuthorId * DateTime * Uri list
+        /// An author's list of Blossom servers (BUD-03): Settings > Media reads the account's
+        | MediaServersEvent of AuthorId
         /// An author asks for events of theirs to be deleted (NIP-09)
         | DeletionEvent of AuthorId * EventId list
         | OtherEvent
@@ -251,7 +251,7 @@ module NostrService =
         | Kind.RelayList ->
             RelayListEvent (event.PubKey, RelayList.relays event.Tags |> List.map _.Url)
         | Kind.BlossomServerList ->
-            MediaServersEvent (event.PubKey, event.CreatedAt, Blossom.serversOf event)
+            MediaServersEvent event.PubKey
         | Kind.Text ->
             NoteEvent (toFeedEvent [relayUrl] event)
         // A comment (NIP-22) shows as a reply to the event it answers, by its id or its address
@@ -869,10 +869,9 @@ module NostrService =
         /// A reply to a text note (NIP-10), or a comment on any other event (NIP-22): an article, a comment
         | Reply of parent: Event * relayHint: string * content: string * media: Blossom.BlobDescriptor list
         | Repost of note: Event * relayHint: string
-        /// The account's Blossom servers (BUD-03), dated after the list it replaces
-        | MediaServerList of servers: Uri list * createdAt: DateTime
         /// One of the account's lists Settings changes (its follow list, kind 3; its relay list, kind
-        /// 10002): all its tags and its content, dated after the list it replaces
+        /// 10002; its media servers, kind 10063...): all its tags and its content, dated after the
+        /// list it replaces
         | ReplaceableList of kind: Kind * tags: Tag list * content: string * createdAt: DateTime
         /// A reaction to a note (NIP-25): "+", "-", an emoji, or a custom emoji (NIP-30): its
         /// shortcode between colons, with its picture
@@ -907,8 +906,6 @@ module NostrService =
             Event.createComment parent relayHint content |> Markdown.withReferenceTags |> withMedia content media
         | Repost (note, relayHint) ->
             Event.createRepost note relayHint
-        | MediaServerList (servers, createdAt) ->
-            { Blossom.createServerListEvent servers with CreatedAt = createdAt }
         | ReplaceableList (kind, tags, content, createdAt) ->
             { Event.create kind tags content with CreatedAt = createdAt }
         | Reaction (note, relayHint, content, emojiPicture) ->

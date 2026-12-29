@@ -88,21 +88,9 @@ module ListPage =
 
     // Back, the kind of list, and Info, which shows the event as it was signed
     let private header (event: FeedEvent) feedDispatch dispatch : IView =
-        DockPanel.create [
-            DockPanel.dock Dock.Top
-            DockPanel.margin (Spacing.bottom 10.0)
-            DockPanel.children [
-                Common.backButton (fun () -> dispatch Back)
-                Border.create [
-                    Border.dock Dock.Right
-                    Border.child (EventLists.infoButton (EventId.toHex event.Id) true (fun () -> feedDispatch (Feed.ViewEventInfo event)))
-                ]
-                TextBlock.create (Attrs.subheading @ Attrs.ellipsisText @ [
-                    TextBlock.verticalAlignment VerticalAlignment.Center
-                    TextBlock.text (Feed.kindName event.Kind)
-                ])
-            ]
-        ]
+        Common.pageHeader (Feed.kindName event.Kind) [
+            EventLists.infoButton (EventId.toHex event.Id) true (fun () -> feedDispatch (Feed.ViewEventInfo event))
+        ] (fun () -> dispatch Back)
 
     // Whose list it is, which opens their page, and when they published it
     let private authorLine (store: DomainStore) (feed: Feed.Model) (event: FeedEvent) feedDispatch : IView =

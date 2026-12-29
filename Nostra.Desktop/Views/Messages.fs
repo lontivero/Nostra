@@ -253,18 +253,16 @@ module Messages =
     /// (name@domain, lowercase, or a domain's "_@domain"), with "nostr:" or "@" before it or not
     let parseMember (word: string) : Result<Member, string> =
         let notSomeone = $"{word} is not someone's key nor a NIP-05 address: type an npub, an nprofile, a hex public key or name@domain, or pick someone in the list."
-        let word = if word.StartsWith "nostr:" then word.Substring 6 else word
-        match Shareable.decode word with
-        | Some (NPub author) | Some (NProfile (author, _)) -> Ok (Key author)
-        | Some (NSec _) -> Error "That is a secret key (nsec): never share it. Type their public key (npub) instead."
-        | Some _ -> Error notSomeone
-        | None ->
-            match AuthorId.parse word with
-            | Ok author -> Ok (Key author)
-            | Error _ ->
-                match NostrService.tryNip05Address word with
-                | Some address -> Ok (Address address)
-                | None -> Error notSomeone
+        match TypedKey.read word with
+        | TypedKey.Public (author, _) -> Ok (Key author)
+        // Before the refusal that repeats the word: a secret key is never shown
+        | TypedKey.Secret _ -> Error (TypedKey.secretRefusal "write to someone")
+        | TypedKey.Blank | TypedKey.OtherCode -> Error notSomeone
+        | TypedKey.NotAKey ->
+            let word = if word.StartsWith("nostr:", StringComparison.OrdinalIgnoreCase) then word.Substring "nostr:".Length else word
+            match NostrService.tryNip05Address word with
+            | Some address -> Ok (Address address)
+            | None -> Error notSomeone
 
     /// The people typed for a new room, apart by spaces or commas
     let parseMembers (text: string) : Result<Member list, string> =
@@ -400,7 +398,8 @@ module Messages =
         | StartRoom ->
             let typed = if model.NewRoom.Trim() = "" then Ok [] else parseMembers model.NewRoom
             match model.Account, typed with
-            | _, Error refusal -> { model with NewRoomRefusal = Some refusal }, []
+            // A secret key is not kept on screen
+            | _, Error refusal -> { model with NewRoomRefusal = Some refusal; NewRoom = (if TypedKey.holdsSecret model.NewRoom then "" else model.NewRoom) }, []
             | Some account, Ok typed ->
                 let keys = model.Picked @ (typed |> List.choose (function Key author -> Some author | Address _ -> None)) |> List.distinctBy AuthorId.toHex
                 let addresses = typed |> List.choose (function Address address -> Some address | Key _ -> None)
@@ -463,15 +462,6 @@ module Messages =
     let private subjectOf (room: string) (model: Model) =
         messagesOf room model |> List.rev |> List.tryPick _.Subject
 
-    // A line of text, hidden when there is none: the children keep their places
-    let private note (color: IBrush) (text: string option) : IView =
-        TextBlock.create (Attrs.wrappedText @ [
-            TextBlock.fontSize FontSizes.small
-            TextBlock.foreground color
-            TextBlock.text (text |> Option.defaultValue "")
-            TextBlock.isVisible text.IsSome
-        ])
-
     /// The pictures of a room's people: the first one's, and a count of the others
     let private roomPicture (size: float) (store: DomainStore) (feed: Feed.Model) (others: AuthorId list) (account: AuthorId option) : IView =
         let first = others |> List.tryHead |> Option.orElse account
@@ -508,27 +498,6 @@ module Messages =
             ]
         ]
 
-    let private countBadge (count: int) (tip: string) : IView =
-        Border.create [
-            Border.minWidth 20.0
-            Border.height 18.0
-            Border.padding (Thickness(6.0, 0.0))
-            Border.margin (Thickness(6.0, 0.0, 0.0, 0.0))
-            Border.cornerRadius (CornerRadius 9.0)
-            Border.verticalAlignment VerticalAlignment.Center
-            Border.background Colors.notificationBadge
-            Border.isVisible (count > 0)
-            ToolTip.tip tip
-            Border.child (
-                TextBlock.create [
-                    TextBlock.text (if count > 99 then "99+" else string count)
-                    TextBlock.fontSize FontSizes.tiny
-                    TextBlock.fontWeight FontWeight.Bold
-                    TextBlock.foreground Brushes.White
-                    TextBlock.horizontalAlignment HorizontalAlignment.Center
-                    TextBlock.verticalAlignment VerticalAlignment.Center
-                ])
-        ]
 
     /// A chat in the list, as a card: its people's picture, their names, how many of its messages
     /// are unread and how old the newest is; under them, the newest message and how many there are.
@@ -873,7 +842,7 @@ module Messages =
                                                     ])
                                             ]
                                         ]
-                                        note Colors.muted (subjectOf room model |> Option.map (fun subject -> $"Subject: {subject}"))
+                                        Common.note Colors.muted (subjectOf room model |> Option.map (fun subject -> $"Subject: {subject}"))
                                     ]
                                 ]
                             ]
@@ -889,8 +858,8 @@ module Messages =
                             StackPanel.spacing 4.0
                             StackPanel.margin (Thickness(0.0, 0.0, 0.0, 6.0))
                             StackPanel.children [
-                                note Colors.warning cannotSend
-                                note Colors.warning (
+                                Common.note Colors.warning cannotSend
+                                Common.note Colors.warning (
                                     if cannotSend.IsNone && not unreachable.IsEmpty then
                                         Some $"""{String.concat ", " unreachable} {(if unreachable.Length = 1 then "has" else "have")} no relays for private messages (kind 10050), and will not get what you send."""
                                     else None)
@@ -959,24 +928,8 @@ module Messages =
             ]
         ]
 
-    let private tabButton (current: Tab) (tab: Tab) (label: string) (count: int) dispatch : IView =
-        Button.create [
-            Button.background (if current = tab then Colors.selectedBackground else Brushes.Transparent)
-            Button.padding (Thickness(12.0, 5.0))
-            Button.margin (Thickness(0.0, 0.0, 6.0, 0.0))
-            Button.onClick (fun _ -> dispatch (SelectTab tab))
-            Button.content (
-                StackPanel.create [
-                    StackPanel.orientation Orientation.Horizontal
-                    StackPanel.children [
-                        TextBlock.create [
-                            TextBlock.text label
-                            TextBlock.foreground (if current = tab then Colors.selectedText else Colors.normalText)
-                        ]
-                        countBadge count $"{count} unread"
-                    ]
-                ])
-        ]
+    let private tabOf (current: Tab) (tab: Tab) (label: string) (count: int) dispatch : IView =
+        Common.tab (current = tab) label count $"{count} unread" (fun () -> dispatch (SelectTab tab))
 
     /// How many of the people the app knows are listed for a name typed in the new room's box
     let maxSuggested = 6
@@ -1136,7 +1089,7 @@ module Messages =
                         ]
                     ]
                 ]
-                note Colors.muted (
+                Common.note Colors.muted (
                     model.Lookup
                     |> Option.map (fun lookup ->
                         let waiting = lookup.Addresses |> Map.filter (fun _ found -> found.IsNone) |> Map.keys |> String.concat ", "
@@ -1176,23 +1129,7 @@ module Messages =
             DockPanel.create [
                 DockPanel.isVisible model.Open.IsNone
                 DockPanel.children [
-                    DockPanel.create [
-                        DockPanel.dock Dock.Top
-                        DockPanel.margin (Spacing.bottom 10.0)
-                        DockPanel.children [
-                            Common.backButton onBack
-                            StackPanel.create [
-                                StackPanel.verticalAlignment VerticalAlignment.Center
-                                StackPanel.spacing 2.0
-                                StackPanel.children [
-                                    TextBlock.create (Attrs.heading @ [ TextBlock.text "Messages" ])
-                                    TextBlock.create (Attrs.caption @ [
-                                        TextBlock.text "Private messages (NIP-17): only the people of a room can read them, and no one else can tell who wrote to whom."
-                                    ])
-                                ]
-                            ]
-                        ]
-                    ]
+                    Common.sidebarHeader "Messages" [] onBack
                     StackPanel.create [
                         StackPanel.dock Dock.Top
                         StackPanel.spacing 6.0
@@ -1202,15 +1139,13 @@ module Messages =
                             // The tabs, and the box that starts a chat
                             DockPanel.create [
                                 DockPanel.children [
-                                    StackPanel.create [
-                                        StackPanel.dock Dock.Left
-                                        StackPanel.orientation Orientation.Horizontal
-                                        StackPanel.verticalAlignment VerticalAlignment.Top
-                                        StackPanel.margin (Thickness(0.0, 0.0, 16.0, 0.0))
-                                        StackPanel.children [
-                                            tabButton model.Tab Chats "Chats" (unreadIn chats) dispatch
-                                            tabButton model.Tab Requests "Requests" (unreadIn requests) dispatch
-                                        ]
+                                    Common.tabBar [
+                                        WrapPanel.dock Dock.Left
+                                        WrapPanel.verticalAlignment VerticalAlignment.Top
+                                        WrapPanel.margin (Thickness(0.0, 0.0, 16.0, 0.0))
+                                    ] [
+                                        tabOf model.Tab Chats "Chats" (unreadIn chats) dispatch
+                                        tabOf model.Tab Requests "Requests" (unreadIn requests) dispatch
                                     ]
                                     StackPanel.create [
                                         StackPanel.dock Dock.Right
@@ -1218,17 +1153,17 @@ module Messages =
                                         StackPanel.spacing 4.0
                                         StackPanel.children [
                                             newRoomView store feed follows model dispatch
-                                            note Colors.error model.NewRoomRefusal
+                                            Common.note Colors.error model.NewRoomRefusal
                                         ]
                                     ]
                                     Panel.create []
                                 ]
                             ]
-                            note Colors.muted (
+                            Common.note Colors.muted (
                                 match model.Tab with
                                 | Requests -> Some "Messages from people you do not follow, in rooms you have not written in. Answer one to make it a chat."
                                 | Chats -> None)
-                            note Colors.muted (
+                            Common.note Colors.muted (
                                 if model.Loading then Some "Opening your stored messages…"
                                 elif model.Unopened > 0 then
                                     Some (
@@ -1287,7 +1222,7 @@ module Messages =
                 | None ->
                     DockPanel.create [
                         DockPanel.children [
-                            Common.headerWithBack "Messages" onBack
+                            Common.sidebarHeader "Messages" [] onBack
                             emptyView "No account" "Add an account to see its private messages." None
                         ]
                     ]

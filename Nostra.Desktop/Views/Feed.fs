@@ -106,6 +106,57 @@ module Feed =
         | None ->
             Image.create []
 
+    // The letter a profile picture shows without a picture: the first of the name, "?" without one.
+    // A text element, not a char: a name may start with an emoji, two chars.
+    let private initialOf (name: string option) =
+        name
+        |> Option.map _.Trim()
+        |> Option.filter ((<>) "")
+        |> Option.map (fun name -> System.Globalization.StringInfo.GetNextTextElement(name, 0).ToUpperInvariant())
+        |> Option.defaultValue "?"
+
+    /// A round profile picture, `size` across: the picture (its bytes when the app has them, else
+    /// its URL) over the author's own color, which shows while it loads or if it fails, or without
+    /// one the first letter of `name` on that color. Every profile picture of the app is drawn
+    /// here. The image is keyed by its source: FuncUI runs an image's init once, and a picture
+    /// that changed while shown kept the old one. `attrs` go on its Border, such as a click.
+    let profilePictureOf (size: float) (author: AuthorId option) (name: string option) (data: byte[] option) (url: string option) (attrs: Types.IAttr<Border> list) : Types.IView<Border> =
+        Border.create (attrs @ [
+            Border.width size
+            Border.height size
+            Border.cornerRadius (CornerRadius (size / 2.0))
+            Border.clipToBounds true
+            Border.background (
+                match author with
+                | Some author -> Colors.avatarFromBytes (AuthorId.toBytes author)
+                | None -> Colors.borderColor)
+            Border.child (
+                match data, url with
+                | Some bytes, _ ->
+                    imageFromBytes bytes size size Stretch.UniformToFill |> View.withKey $"picture:{size}:bytes:{url}" :> Types.IView
+                | None, Some url ->
+                    imageFromUrl url size size Stretch.UniformToFill |> View.withKey $"picture:{size}:{url}" :> Types.IView
+                | None, None ->
+                    // Attrs.avatarText without its size: given twice, a redraw could keep the other
+                    TextBlock.create [
+                        TextBlock.horizontalAlignment HorizontalAlignment.Center
+                        TextBlock.verticalAlignment VerticalAlignment.Center
+                        TextBlock.foreground Colors.buttonText
+                        TextBlock.fontWeight FontWeight.Bold
+                        TextBlock.fontSize (size * 0.4)
+                        TextBlock.text (initialOf name)
+                    ])
+        ])
+
+    /// The name a profile shows: its display name, else its name (the first of them not blank)
+    let profileName (profile: UserProfile) =
+        [ profile.DisplayName; profile.Name ] |> List.choose id |> List.tryFind (System.String.IsNullOrWhiteSpace >> not)
+
+    /// An author's profile picture, from their profile as shown (`profileOf`: without its picture
+    /// when profile pictures are not displayed). `author` is None for no one known (an anonymous zap).
+    let profilePicture (size: float) (author: AuthorId option) (profile: UserProfile option) (attrs: Types.IAttr<Border> list) : Types.IView<Border> =
+        profilePictureOf size author (profile |> Option.bind profileName) (profile |> Option.bind _.PictureData) (profile |> Option.bind _.Picture) attrs
+
     /// An image downloaded in the background, in a box of fixed height. The picture arrives after
     /// the note is drawn, each time the note scrolls into view: if the box took the picture's
     /// height, the note would grow then and the feed would jump. `source` is its URL, or says
@@ -2374,40 +2425,13 @@ module Feed =
     /// name on the author's color, with the badge when the account shown follows them. A click on
     /// it, or on its badge, opens the author's page, not the thread.
     let private cardPicture dispatch (row: FeedRow) (size: float) (profile: UserProfile option) (name: string option) (author: AuthorId) (attrs: Types.IAttr<Border> list) : Types.IView<Border> =
-        let hasPicture = profile |> Option.exists (fun p -> p.PictureData.IsSome || p.Picture.IsSome)
         Border.create (Common.opensOnClick (AuthorId.toHex author) (fun () -> dispatch (ViewAuthor author)) @ attrs @ [
             Border.verticalAlignment VerticalAlignment.Top
             Border.child (
-                Panel.create [
-                    Panel.children [
-                        Border.create [
-                            Border.width size
-                            Border.height size
-                            Border.cornerRadius (CornerRadius (size / 2.0))
-                            Border.verticalAlignment VerticalAlignment.Top
-                            Border.background (if hasPicture then Brushes.Transparent :> IBrush else Colors.avatarFromBytes (NostrService.authorIdToBytes author))
-                            Border.clipToBounds true
-                            Border.child (
-                                if hasPicture then
-                                    profileImage profile size size Stretch.UniformToFill :> Types.IView
-                                else
-                                    // Attrs.avatarText without its size: given twice, a redraw could keep the other
-                                    TextBlock.create [
-                                        TextBlock.horizontalAlignment HorizontalAlignment.Center
-                                        TextBlock.verticalAlignment VerticalAlignment.Center
-                                        TextBlock.foreground Colors.buttonText
-                                        TextBlock.fontWeight FontWeight.Bold
-                                        TextBlock.fontSize (size * 0.4)
-                                        TextBlock.text (
-                                            name
-                                            |> Option.map (fun n -> if n.Length > 0 then n.[0..0].ToUpper() else "?")
-                                            |> Option.defaultValue "?")
-                                    ])
-                        ]
-                        // Last, so that the picture keeps its control when it comes or goes
-                        if row.Followed.Contains (AuthorId.toHex author) then Common.followBadge size
-                    ]
-                ])
+                profilePictureOf size (Some author) name (profile |> Option.bind _.PictureData) (profile |> Option.bind _.Picture) [
+                    Border.verticalAlignment VerticalAlignment.Top
+                ]
+                |> Common.withFollowBadge (row.Followed.Contains (AuthorId.toHex author)) size)
         ])
 
     /// How wide the picture of a reposted note's author is, over the reposter's

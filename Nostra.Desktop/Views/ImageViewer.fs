@@ -292,37 +292,16 @@ module ImageViewer =
 
     let private header (model: Model) (loaded: bool) dispatch : IView =
         let count = model.Urls.Length
-        DockPanel.create [
-            DockPanel.dock Dock.Top
-            DockPanel.margin (Spacing.bottom 6.0)
-            DockPanel.children [
-                Button.create [
-                    Button.dock Dock.Left
-                    Button.content "← Back"
-                    Button.margin (Thickness(0.0, 0.0, 12.0, 0.0))
-                    Button.onClick (fun _ -> dispatch Back)
-                ]
-                StackPanel.create [
-                    StackPanel.dock Dock.Right
-                    StackPanel.orientation Orientation.Horizontal
-                    StackPanel.spacing 6.0
-                    StackPanel.children [
-                        if count > 1 then
-                            toolButton "◀" "The note's previous picture" (model.Index > 0) (fun () -> dispatch Previous)
-                            toolButton "▶" "The note's next picture" (model.Index < count - 1) (fun () -> dispatch Next)
-                        toolButton "−" "Zoom out (or turn the mouse wheel)" loaded (fun () -> dispatch (ZoomBy ZoomOut))
-                        toolButton "+" "Zoom in (or turn the mouse wheel)" loaded (fun () -> dispatch (ZoomBy ZoomIn))
-                        toolButton "Fit" "As large as fits (or double-click)" loaded (fun () -> dispatch (ZoomBy Fit))
-                        toolButton "1:1" "At its own size, one pixel of the picture to one of the screen" loaded (fun () -> dispatch (ZoomBy ActualSize))
-                        toolButton "Open in browser" "Open the picture in the web browser" true (fun () -> Feed.openUrlInBrowser (current model))
-                    ]
-                ]
-                TextBlock.create (Attrs.subheading @ Attrs.ellipsisText @ [
-                    TextBlock.verticalAlignment VerticalAlignment.Center
-                    TextBlock.text (if count > 1 then $"Picture {model.Index + 1} of {count}" else "Picture")
-                ])
-            ]
-        ]
+        Common.pageHeader (if count > 1 then $"Picture {model.Index + 1} of {count}" else "Picture") [
+            if count > 1 then
+                toolButton "◀" "The note's previous picture" (model.Index > 0) (fun () -> dispatch Previous)
+                toolButton "▶" "The note's next picture" (model.Index < count - 1) (fun () -> dispatch Next)
+            toolButton "−" "Zoom out (or turn the mouse wheel)" loaded (fun () -> dispatch (ZoomBy ZoomOut))
+            toolButton "+" "Zoom in (or turn the mouse wheel)" loaded (fun () -> dispatch (ZoomBy ZoomIn))
+            toolButton "Fit" "As large as fits (or double-click)" loaded (fun () -> dispatch (ZoomBy Fit))
+            toolButton "1:1" "At its own size, one pixel of the picture to one of the screen" loaded (fun () -> dispatch (ZoomBy ActualSize))
+            toolButton "Open in browser" "Open the picture in the web browser" true (fun () -> Feed.openUrlInBrowser (current model))
+        ] (fun () -> dispatch Back)
 
     let private notice (text: string) : IView =
         TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [
