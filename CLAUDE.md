@@ -400,6 +400,13 @@ wiring in `MainWindow`. Folders, in compile order:
   the subscriptions each connected relay gets (`relaySubscriptions`: None while it is not connected)
   and the accounts that logged in on it or tried to (`relayLogins`, NIP-42), set from every relay
   snapshot.
+- `Infrastructure/RelayTraffic.fs`: what goes between the app and its relays, as it goes, for the
+  relay traffic panel (see Relay traffic). `recording` wraps Ndk's connector, so every connection
+  is recorded: the messages sent (REQ, CLOSE, EVENT, AUTH), those received, and connections as
+  they open and end (`Message`). A relay's EVENTs for one subscription make one entry while they
+  come (`EventBatch`, within `batchGap`, 3 s, its newest `batchKept` events kept); an EOSE or CLOSED
+  says how long the REQ took and how many events it brought (`Answer`). The newest `limit` (3,000)
+  entries are kept. Written from Ndk's threads under a lock; `read` copies them, with a `version`.
 - `Infrastructure/NdkClient.fs`: the app's wrapper around Ndk. `Handlers` receives the callbacks.
   `Owners` maps each subscription id to its account. `watch` polls a relay snapshot every second
   (`Snapshot`: the relays' statuses, counts, `RelaySubscriptions`, Ndk's `subscriptionsOn` for
@@ -419,6 +426,7 @@ wiring in `MainWindow`. Folders, in compile order:
   its subscription asks relays), `tryEvent` and `tryLatest` (an account's list, an naddr's newest
   version). `Filter.authors []` and `Filter.ids []` name nothing, so they match everyone's events:
   a read of an empty list of authors or ids must not ask.
+  `Traffic` is the `RelayTraffic.Recorder` of its connections (`createWith` wraps the connector).
 - `Infrastructure/NostrService.fs`: filters and subscriptions (`fetchAccountMetadata`,
   `subscribeMetadataOnly`, `subscribeEventsOnly`, `subscribeThread` (with `threadFilters`), `subscribeCounts` (with `countsFilters`), `subscribeSeenOn`,
   `subscribeAuthorPage`, `subscribeNoteList`, `subscribeFollowedArticles`, `subscribeLookup`, `subscribeSearch`, `fetchProfiles`, `fetchEvents`, `fetchFollowLists`,
@@ -438,6 +446,8 @@ wiring in `MainWindow`. Folders, in compile order:
     (jf.x.com/images/media-preview/<id>), asked for only when the post has a pic.x.com link. The
     embed has no profile picture: the card shows the author's initial.
 - `Views/`: one module per screen. `Navigation` is the sidebar and owns the account list and `CurrentAccount`.
+  Its summary of the relays, above the account (events, relays, subscriptions), is a button that
+  opens and closes the relay traffic panel (`ToggleRelayTraffic`), lit while it is open.
   A page chosen in its menu is `Choose` (`PageChosen`): shown from its start, drawn anew even
   when it waits hidden (`Choices` counts the choices of each page, in its key; see Pages over the feed).
   Its menu's icons are emoji, except the notifications bell and the messages envelope, paths
@@ -1330,7 +1340,8 @@ its text on GitHub); its limitations, fees and policies; and the document's JSON
   login, or Closed with the relay's reason),
   each filter's fields in words (a few accounts by name, or how many) and, on "Show request"
   (`ShownRequests`, `ToggleRequest`), the REQ the relay got as JSON, to copy. The description gives
-  the relay's `max_subscriptions` when its document states one.
+  the relay's `max_subscriptions` when its document states one. The filters in words, the progress
+  badge, whom it is for and the JSON box are `SubscriptionViews`', which the traffic panel draws too.
 - At the bottom, "Notices and errors": the latest 20 things the relay told the app or that went
   wrong with it, since the app started (`RelayLogEntry`, in the store's `RelayLogs`): its NOTICEs, the
   subscriptions it ended with a reason (CLOSED; an empty CLOSED answering the app's CLOSE is not
@@ -1339,6 +1350,34 @@ its text on GitHub); its limitations, fees and policies; and the document's JSON
   send `RelayLogged`; a failed connection is found in the relay snapshot, when a relay's status
   turns to `Failed` (`Model.RelayStatuses` holds the last snapshot's), and a failed login when a
   snapshot first has it (the store's `relayLogins` holds the last snapshot's).
+
+**Relay traffic** (`TrafficPanel.fs`). A panel at the bottom of the window, under the pages and
+right of the sidebar, so the app stays usable over it: what the app sends to its relays and what
+they answer, as it goes, from `RelayTraffic`. A click on the sidebar's summary of the relays opens
+and closes it (`Navigation.RelayTrafficToggled`, App's `TrafficMsg`); so does its ✕. Its top edge
+resizes it (up to 80% of the window, `Resize`, as the compose box's bar does).
+- On the left, the relays (those Ndk holds and those the log names, connected first) with their
+  status dot, the subscriptions they get now and the messages recorded; a click shows that relay's
+  traffic alone (`ChooseRelay`).
+- "Log": an entry a line (time, ↑ sent or ↓ received, the message as relays name it, the relay,
+  what it says), the newest at the bottom, following what comes while it shows the bottom. A click
+  expands it (`ToggleEntry`): a REQ's purpose, owner, filters in words (`SubscriptionViews`), its
+  answer (EOSE or CLOSED: when, after how long, how many events) and its JSON; an EVENT sent and
+  the relay's OK; a batch of received EVENTs by kind, its newest events each with an Info (Event
+  Info, `InspectEvent`: the event itself, which Ndk may not hold); the relay opens its page. A box
+  finds entries by what they say or the ids they name, and chips hide kinds of messages
+  (`Category`: subscriptions, received events, publishing, logins, connections). "Pause" stops
+  reading the log, which still records.
+- "Subscriptions": what each relay gets now, from the store's `relaySubscriptions` (the last relay
+  snapshot's), by subscription: on how many relays and their progress; expanded, the relays (each
+  colored by its progress, opening its page) grouped by the filters they got, as the outbox model
+  gives each its part.
+- App keeps `Model.Traffic`. While the panel is open and not paused, MainWindow's subscription
+  ("relay-traffic") looks at the recorder's version every 300 ms on the UI thread and sends
+  `TrafficPanel.Read` when it changed. Closed, the panel is not drawn: its place in the content's
+  grid stays, empty.
+- The log's rows are a `VirtualList`. `rowsOf` keeps the rows of the last render while the entries,
+  filters and expanded entries are the same (`lastRows`): the list then skips them.
 
 **Search** (`Search.fs`). `Search.parse` reads what is pasted: an npub, nprofile, note, nevent or
 naddr (alone, after `nostr:`, or in a link), a hex public key or a NIP-05 address; other text is
@@ -1603,6 +1642,9 @@ to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App 
   twice the spacing (`inLine`), so their lines are as tall as the others.
 - `Shareable.decode` (and `decodeNpub`, `decodeNsec`...) returns None for malformed text: it
   used to throw.
+- In a list expression, one explicit yield (`yield`, or `for x in xs -> ...`) turns off the
+  implicit yields of the other lines, which are then dropped with warning FS3221 only. Write
+  `for x in xs do ...` beside other elements.
 - A control given the same property twice (`Attrs.caption @ [ TextBlock.foreground Colors.error ]`:
   `caption` and `tinyText` have a foreground) gets the last when it is created, but a later render's
   patch kept the first: a red error turned grey. Give such a line its font size, not the style.
