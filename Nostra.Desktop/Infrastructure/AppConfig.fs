@@ -109,21 +109,39 @@ module AppConfig =
               match defaults with Error problem when own |> Option.forall Result.isError -> problem | _ -> () ]
         { SharedRelays = listOf _.Shared; SearchRelays = listOf _.Search; Applications = listOf _.Applications }, problems
 
+    // The applications as config.json writes them
+    let private encodeApplications (apps: ExternalApp list) : JsonValue =
+        apps
+        |> List.map (fun app -> Encode.object [ "name", Encode.string app.Name; "uri", Encode.string app.Uri ])
+        |> Encode.list
+
+    // A file's fields with `apps` as its "applications", in their place, or last when it had none
+    let private withApplications (apps: ExternalApp list) (fields: (string * JsonValue) list) =
+        let applications = encodeApplications apps
+        if fields |> List.exists (fun (key, _) -> key = "applications") then
+            fields |> List.map (fun (key, value) -> key, (if key = "applications" then applications else value))
+        else
+            fields @ [ "applications", applications ]
+
     /// Writes the applications in `path`, as its "applications", in one step (a crash while
-    /// writing leaves the previous file). The rest of the file stays as it is; a file that is not
-    /// JSON is not replaced.
+    /// writing leaves the previous file). The file is read as JSON values, not as a `Config`: the
+    /// rest of it stays as written, its keys in their order, with what the decoders would leave
+    /// out and the lists it lacks (the shipped file's). A file that is not a JSON object is not
+    /// replaced.
     let saveApplications (path: string) (apps: ExternalApp list) : Result<unit, string> =
         try
-            let entry (app: ExternalApp) =
-                Newtonsoft.Json.Linq.JObject([| box (Newtonsoft.Json.Linq.JProperty("name", app.Name)); box (Newtonsoft.Json.Linq.JProperty("uri", app.Uri)) |])
-            let config =
-                if File.Exists path then Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText path)
-                else Newtonsoft.Json.Linq.JObject()
-            config["applications"] <- Newtonsoft.Json.Linq.JArray(apps |> List.map (entry >> box) |> Array.ofList)
-            Path.GetDirectoryName path |> Option.ofObj |> Option.iter (Directory.CreateDirectory >> ignore)
-            let temporary = path + ".tmp"
-            File.WriteAllText(temporary, config.ToString() + Environment.NewLine)
-            File.Move(temporary, path, true)
-            Ok ()
+            let fields =
+                if File.Exists path then File.ReadAllText path |> Decode.fromString (Decode.keyValuePairs Decode.value)
+                else Ok []
+            match fields with
+            | Error error ->
+                // Thoth explains on several lines
+                Error (path + ": " + error.ReplaceLineEndings(" "))
+            | Ok fields ->
+                Path.GetDirectoryName path |> Option.ofObj |> Option.iter (Directory.CreateDirectory >> ignore)
+                let temporary = path + ".tmp"
+                File.WriteAllText(temporary, Encode.toString 2 (Encode.object (withApplications apps fields)) + Environment.NewLine)
+                File.Move(temporary, path, true)
+                Ok ()
         with error ->
             Error (path + ": " + error.Message.ReplaceLineEndings(" "))
