@@ -2408,7 +2408,7 @@ module App =
 
         | ThreadShown note ->
             model.ThreadSubscription |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
-            let root = NdkClient.tryEvent note.Id model.Ndk |> Option.bind (fun event -> extractRoot event.Tags)
+            let root = NdkClient.tryEvent note.Id model.Ndk |> Option.bind (fun event -> ThreadTags.root event.Tags)
             let threadIds = [ Some note.Id; root ] |> List.choose id |> List.map EventId.toBytes |> Set.ofList
             let isParent (eventId: EventId) = note.ReplyTo |> Option.exists (fun parent -> EventId.toBytes parent = EventId.toBytes eventId)
             // An article is named by its address too, in all its versions (NIP-22, NIP-25): by
@@ -2430,7 +2430,7 @@ module App =
                 others
                 |> List.filter (fun event ->
                     namesAddress event
-                    || threadReferences event.Tags |> List.exists (fun eventId -> threadIds.Contains (EventId.toBytes eventId)))
+                    || ThreadTags.references event.Tags |> List.exists (fun eventId -> threadIds.Contains (EventId.toBytes eventId)))
             let stored =
                 parent @ NdkClient.accepted named model.Ndk
                 |> List.map (fun event ->

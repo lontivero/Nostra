@@ -185,23 +185,8 @@ module Event =
     [<CompiledName("CreateReply")>]
     let createReplyEvent (parent: Event) (relayHint: string) content =
         let parentAuthor = AuthorId.toHex parent.PubKey
-        let eventRefs =
-            parent.Tags
-            |> List.choose (function
-                | Tag ("e", eventId :: rest) -> Some (eventId, rest)
-                | _ -> None)
-        let marker (_, rest) = rest |> List.tryItem 1 |> Option.filter ((<>) "")
-        // The parent's root: its "root" tag, or its first "e" tag when it uses the deprecated
-        // positional form (no markers). A parent without either is the root itself.
-        let root =
-            match eventRefs |> List.tryFind (fun ref -> marker ref = Some "root") with
-            | Some (eventId, rest) -> Some (Tag ("e", eventId :: rest))
-            | None when eventRefs |> List.forall (marker >> Option.isNone) ->
-                eventRefs
-                |> List.tryHead
-                |> Option.map (fun (eventId, rest) ->
-                    Tag ("e", [ eventId; List.tryHead rest |> Option.defaultValue ""; "root" ]))
-            | None -> None
+        // The parent's root, as its tags name it. A parent without one is the root itself.
+        let root = ThreadTags.rootTag parent.Tags
         let parentRef marker = Tag ("e", [ EventId.toHex parent.Id; relayHint; marker; parentAuthor ])
         let eventTags =
             match root with
