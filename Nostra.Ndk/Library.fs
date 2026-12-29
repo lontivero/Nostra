@@ -648,6 +648,9 @@ module SpamFilter =
         /// Ndk has say: the second step of the accounts' web of trust. The authors whose list Ndk
         /// does not have count as following no one.
         FollowersAmongFollows: AuthorId -> int
+        /// The latest profile Ndk has of an author (kind 0): none when it has none. Ndk has the
+        /// profiles the application asked for, and those it stored before.
+        ProfileOf: AuthorId -> Profile option
     }
 
     /// What happens to an event. `SpamRules` makes one of rules written in CEL.
@@ -2096,6 +2099,7 @@ module Update =
                 FollowsOf = fun author -> (getOrCreateUser author state).Contacts
                 FollowersAmongFollows = fun author ->
                     state.FollowersAmongFollows |> Map.tryFind (AuthorId.toBytes author) |> Option.defaultValue 0
+                ProfileOf = fun author -> state.Users |> Map.tryFind (AuthorId.toBytes author) |> Option.bind _.Profile
             }
             try state.SpamFilter context event
             with ex -> SpamFilter.Hide $"the spam filter failed: {ex.Message}"
@@ -2575,20 +2579,39 @@ module Update =
 
                 subscribe Application "related" SubscriptionOptions.defaults Map.empty filters state
 
+    // The author whose profile a message may have brought: rules read it (author.name)
+    let private profileAuthor (msg: Msg) =
+        match msg with
+        | EventReceived (_, _, event) when event.Kind = Kind.Metadata -> Some event.PubKey
+        | _ -> None
+
     /// Judges the hidden events again when what the filter goes by changed: the filter, the
-    /// accounts or their web of trust (a follow list arrived). Those it accepts now are received
-    /// as if they had just arrived, oldest first, and marked seen again; those it drops are
-    /// forgotten. A note hidden because the follow lists were not in yet shows up once they are.
-    let private judgeHiddenAgain (before: LibraryState) (state: LibraryState) =
+    /// accounts or their web of trust (a follow list arrived), and an author's when Ndk kept a
+    /// new profile of theirs (`profileAuthor`). Those it accepts now are received as if they had
+    /// just arrived, oldest first, and marked seen again; those it drops are forgotten. A note
+    /// hidden because the follow lists were not in yet shows up once they are.
+    let private judgeHiddenAgain (profileAuthor: AuthorId option) (before: LibraryState) (state: LibraryState) =
         let changed =
             not (obj.ReferenceEquals (before.SpamFilter, state.SpamFilter))
             || not (obj.ReferenceEquals (before.Accounts, state.Accounts))
             || not (obj.ReferenceEquals (before.FollowersAmongFollows, state.FollowersAmongFollows))
-        if not changed || List.isEmpty state.Hidden then
+        // Only that author's: profiles arrive by hundreds
+        let newProfileOf =
+            profileAuthor
+            |> Option.map AuthorId.toBytes
+            |> Option.filter (fun author ->
+                let profileIn (s: LibraryState) = s.Users |> Map.tryFind author |> Option.bind _.ProfileFrom
+                profileIn before <> profileIn state)
+        let judgedAgain (hidden: SpamFilter.HiddenEvent) =
+            changed || newProfileOf |> Option.exists (fun author -> AuthorId.toBytes hidden.Event.PubKey = author)
+        if not (changed || newProfileOf.IsSome) || List.isEmpty state.Hidden then
             state, []
         else
             let verdicts =
-                state.Hidden |> List.map (fun hidden -> hidden, judge hidden.Relay hidden.SubscriptionId hidden.Event state)
+                state.Hidden
+                |> List.map (fun hidden ->
+                    if judgedAgain hidden then hidden, judge hidden.Relay hidden.SubscriptionId hidden.Event state
+                    else hidden, SpamFilter.Hide hidden.Reason)
             let stillHidden =
                 verdicts |> List.choose (function hidden, SpamFilter.Hide reason -> Some { hidden with Reason = reason } | _ -> None)
             let accepted =
@@ -2606,7 +2629,7 @@ module Update =
     /// longer get is forgotten, as are the logins of the relays no longer connected.
     let update (msg: Msg) (state: LibraryState) : LibraryState * Effect list =
         let newState, effects = step msg state
-        let judged, releaseEffects = judgeHiddenAgain state newState
+        let judged, releaseEffects = judgeHiddenAgain (profileAuthor msg) state newState
         let answered, closeEffects = closeAnsweredRelayLists judged
         let reconciled, poolEffects = reconcile answered
         reconciled |> forgetClosed |> forgetAuthentication, effects @ releaseEffects @ closeEffects @ poolEffects

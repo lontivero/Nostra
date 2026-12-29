@@ -38,7 +38,8 @@ let context (subscription: SubscriptionId) : SpamFilter.FilterContext =
       SubscriptionId = subscription
       Accounts = []
       FollowsOf = fun _ -> []
-      FollowersAmongFollows = fun _ -> 0 }
+      FollowersAmongFollows = fun _ -> 0
+      ProfileOf = fun _ -> None }
 
 let noteBy (secret: SecretKey) (createdAt: DateTime) (tags: Tag list) (content: string) =
     { Event.createNote content with CreatedAt = createdAt; Tags = tags } |> Event.sign secret
@@ -191,6 +192,27 @@ let ``Conditions read the event, its author and where it came from`` () =
     holds "!author.followed && author.followers == 0" |> should equal true
     holds "relay == \"wss://relay.example.com\"" |> should equal true
     holds "subscription.id == \"search-2\" && subscription.search && !subscription.relay_feed" |> should equal true
+
+[<Fact>]
+let ``Conditions read the author's name and picture, of a profile its own`` () =
+    let author = SecretKey.createNewRandom ()
+    let profile : Profile = { Name = "alice"; About = ""; Picture = "https://example.com/alice.png"; Additional = [] }
+    let holding =
+        { context "feed" with
+            ProfileOf = fun someone ->
+                if AuthorId.toBytes someone = AuthorId.toBytes (SecretKey.getPubKey author) then Some profile else None }
+    let holds event condition = filterOf $"hide \"yes\": {condition}" holding event = SpamFilter.Hide "yes"
+    let profileSaying content =
+        { Event.createNote content with Kind = Kind.Metadata; CreatedAt = now } |> Event.sign author
+
+    holds (noteBy author now [] "hi") "author.name == \"alice\" && author.picture == \"https://example.com/alice.png\""
+    |> should equal true
+    // An author whose profile Ndk does not hold
+    holds (note [] "hi") "author.name == \"\" && author.picture == \"\"" |> should equal true
+    // A profile is judged by what it says
+    holds (profileSaying """{"name":"bob","picture":"https://example.com/bob.png"}""") "author.name == \"bob\" && author.picture.endsWith(\"bob.png\")"
+    |> should equal true
+    holds (profileSaying "not json") "author.name == \"\"" |> should equal true
 
 [<Fact>]
 let ``A value is read when a condition first asks for it, once per event`` () =

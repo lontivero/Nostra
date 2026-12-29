@@ -374,6 +374,12 @@ module SpamRules =
         let timestamp (time: DateTime) = box (CelTimestamp((time - DateTime.UnixEpoch).Ticks * 100L))
         let strings = CelTypes.List CelTypes.String
         let isKey (text: string) = text.Length = 64 && text |> Seq.forall Uri.IsHexDigit
+        // A profile is judged by what it says, not by the one it would replace
+        let profileOf (context: SpamFilter.FilterContext) (event: Event) =
+            if event.Kind = Kind.Metadata then
+                Thoth.Json.Net.Decode.fromString Profile.Decode.profile event.Content |> Result.toOption
+            else
+                context.ProfileOf event.PubKey
         [ variable "event.id" CelTypes.String "Its id, in hex" (fun _ event -> box (EventId.toHex event.Id))
           variable "event.pubkey" CelTypes.String "Its author's public key, in hex" (fun _ event -> box (AuthorId.toHex event.PubKey))
           variable "event.kind" CelTypes.Int "Its kind: 0 a profile, 1 a note, 6 a repost, 7 a reaction, 1111 a comment, 30023 an article..."
@@ -408,6 +414,12 @@ module SpamRules =
           variable "author.followers" CelTypes.Int
               "How many of the authors the accounts follow follow its author (the web of trust), by the follow lists Ndk holds"
               (fun context event -> box (int64 (context.FollowersAmongFollows event.PubKey)))
+          variable "author.name" CelTypes.String
+              "Its author's name (their profile's \"name\"), \"\" when Ndk holds no profile of theirs; a profile's own"
+              (fun context event -> box (profileOf context event |> Option.map _.Name |> Option.defaultValue ""))
+          variable "author.picture" CelTypes.String
+              "The address of its author's profile picture, \"\" when they have none or Ndk holds no profile of theirs; a profile's own"
+              (fun context event -> box (profileOf context event |> Option.map _.Picture |> Option.defaultValue ""))
           variable "relay" CelTypes.String "The relay that sent it, as \"wss://relay.example.com\""
               (fun context _ -> box (RelayInformation.normalizeUrl context.Relay.OriginalString))
           variable "subscription.id" CelTypes.String "The id of the subscription it came on" (fun context _ -> box context.SubscriptionId)

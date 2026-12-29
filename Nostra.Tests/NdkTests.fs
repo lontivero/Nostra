@@ -1758,7 +1758,7 @@ hide "content says airdrop": event.content.matches("(?i)airdrop")
             { Event.createNote "#nostr" with Tags = hashtags |> List.map (fun t -> Tag.create "t" [ t ]) }
             |> Event.sign (SecretKey.createNewRandom ())
         let filter = spamRules """hide "over 2 hashtags": event.hashtags.size() > 2"""
-        let context : SpamFilter.FilterContext = { Relay = testUri1; SubscriptionId = "feed"; Accounts = []; FollowsOf = (fun _ -> []); FollowersAmongFollows = (fun _ -> 0) }
+        let context : SpamFilter.FilterContext = { Relay = testUri1; SubscriptionId = "feed"; Accounts = []; FollowsOf = (fun _ -> []); FollowersAmongFollows = (fun _ -> 0); ProfileOf = (fun _ -> None) }
 
         filter context (tagged [ "nostr"; "Nostr"; "art" ]) |> should equal SpamFilter.Accept
         filter context (tagged [ "nostr"; "art"; "photo" ]) |> should equal (SpamFilter.Hide "over 2 hashtags")
@@ -1767,7 +1767,7 @@ hide "content says airdrop": event.content.matches("(?i)airdrop")
     let ``Notes dated ahead of the margin are hidden`` () =
         let now = DateTime(2026, 12, 24, 12, 0, 0, DateTimeKind.Utc)
         let filter = spamRulesAt (fun () -> now) """hide "dated in the future": event.created_at > now + duration("15m")"""
-        let context : SpamFilter.FilterContext = { Relay = testUri1; SubscriptionId = "feed"; Accounts = []; FollowsOf = (fun _ -> []); FollowersAmongFollows = (fun _ -> 0) }
+        let context : SpamFilter.FilterContext = { Relay = testUri1; SubscriptionId = "feed"; Accounts = []; FollowsOf = (fun _ -> []); FollowersAmongFollows = (fun _ -> 0); ProfileOf = (fun _ -> None) }
 
         filter context (createTestEvent (now.AddMinutes 14.0) "soon") |> should equal SpamFilter.Accept
         filter context (createTestEvent (DateTime(2030, 1, 1)) "pinned") |> should equal (SpamFilter.Hide "dated in the future")
@@ -1898,6 +1898,27 @@ hide "outside the web of trust": author.followers < {followers}
 
         released.Hidden |> should be Empty
         passedOn note effects |> should equal true
+
+    [<Fact>]
+    let ``A note hidden before its author's profile came is judged again when it does`` () =
+        let authorSecret, _ = newAuthor ()
+        let note = noteBy authorSecret
+        let otherNote = noteBy (SecretKey.createNewRandom ())
+        let profile = { Event.createNote """{"name":"alice"}""" with Kind = Kind.Metadata } |> Event.sign authorSecret
+        let state, _ =
+            createConnectedState [testUri1]
+            |> updateAll [
+                SetSpamFilter (spamRules """hide "no name": author.name == "" """)
+                EventReceived (testUri1, "thread", note)
+                EventReceived (testUri1, "thread", otherNote) ]
+        state.Hidden |> List.length |> should equal 2
+
+        let released, effects = update (EventReceived (testUri1, "profiles", profile)) state
+
+        passedOn profile effects |> should equal true
+        passedOn note effects |> should equal true
+        passedOn otherNote effects |> should equal false
+        released.Hidden |> List.map _.Event.Id |> should equal [ otherNote.Id ]
 
     [<Fact>]
     let ``Events Ndk holds can be judged again by the filter as it is now`` () =

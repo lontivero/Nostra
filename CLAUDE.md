@@ -282,7 +282,9 @@ Concepts:
     accounts or their lists change, kept up to date as the others' lists arrive). The app has to
     ask for those lists. Rules read it as `author.followers`.
   - When the filter, the accounts or the counts change, `update` judges the hidden events again
-    (`judgeHiddenAgain`): those accepted now are received as if they had just arrived.
+    (`judgeHiddenAgain`): those accepted now are received as if they had just arrived. A profile
+    Ndk keeps (rules read it: `author.name`) judges again its author's hidden events alone
+    (`profileAuthor`): profiles arrive by hundreds.
   - Events loaded from the store were judged when they arrived, by the filter of that time if
     any, and relays sending them again are ignored. `judgeHeld` (`Library.Accepted`,
     `NdkClient.accepted`) judges them by the filter as it is now: the app does it for what it
@@ -350,8 +352,9 @@ makes an `Evaluator` itself.
   (`SizeMethods`: the library has only `size(x)`). `variables clock` are Ndk's: `event.id`,
   `pubkey`, `kind`, `created_at` (a timestamp), `content`, `tags`, `mentions` (the "p" keys, once
   each), `hashtags` (lowercase, once each), `pow`; `author.followed`, `author.followers` (the web
-  of trust); `relay`, `subscription.id`, `now`. An app adds its own (the Desktop's `subscription.search`,
-  `subscription.relay_feed`).
+  of trust), `author.name`, `author.picture` (the profile Ndk holds, `FilterContext.ProfileOf`, ""
+  without one; a profile is judged by its own); `relay`, `subscription.id`, `now`. An app adds its
+  own (the Desktop's `subscription.search`, `subscription.relay_feed`).
 - `parse language text`: a `RuleSet`, or every `Problem` (line and column of the text, from 1):
   the rules' form, and what CEL's parser and checker say, at the text's place (a rule's first
   line is compiled with spaces in place of its header). An undeclared name is told whole, with
