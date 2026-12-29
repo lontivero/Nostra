@@ -1,0 +1,51 @@
+// Nostra's spam rules, in CEL, the Common Expression Language (github.com/google/cel-spec).
+//
+// Every event a relay sends is judged by these rules, in order, except the accounts' own and
+// what the app asks for by id or by author (the feed, an author's page, a thread's note). The
+// first rule whose condition holds decides; an event no rule decides is accepted.
+//
+// A rule starts at the start of a line with what it does with the event:
+//   accept  it is shown
+//   hide    it is kept aside, with the reason in quotes: a change (of these rules, of a follow
+//           list) may accept it later
+//   drop    it is forgotten
+// then a colon, then its condition, true or false, on the rest of the line and on the indented
+// lines after it. A condition that fails (an index out of range...) hides the event.
+//
+// Conditions read the event (event.kind, event.content, event.created_at, event.tags,
+// event.mentions, event.hashtags, event.pow, event.pubkey, event.id), its author
+// (author.followed, author.followers), where it came from (relay, subscription.id,
+// subscription.search, subscription.relay_feed) and the time (now). Settings > Spam lists them.
+// Notes are kind 1, comments (NIP-22) 1111.
+//
+// Settings > Spam edits this file and applies it. Edited elsewhere, it applies when the app
+// starts, or on "Reload from file" there. A file with problems is not applied: the app's default
+// rules are, and Settings > Spam says what is wrong.
+
+// A relay's feed ("Feed" on a relay's page) shows the relay as it is.
+accept: subscription.relay_feed
+
+// The accounts and the authors they follow.
+accept: author.followed
+
+// Notes and comments dated ahead (strfry's default limit is 15 minutes): lists show the newest
+// first, so they would stay at the top.
+hide "dated in the future":
+    event.kind in [1, 1111] && event.created_at > now + duration("15m")
+
+// Replies deep in a thread mention its people, but rarely that many.
+hide "mentions over 30 authors":
+    event.kind in [1, 1111] && event.mentions.size() > 30
+
+hide "over 20 hashtags":
+    event.kind in [1, 1111] && event.hashtags.size() > 20
+
+// What a search finds is from anyone: the web of trust below would leave only the authors the
+// account's follows follow.
+accept: subscription.search
+
+// The web of trust: notes and comments with a link, by an author none of the authors the account
+// follows follows. The app asks for their follow lists: a note hidden before they arrive shows up
+// when they do.
+hide "outside the web of trust":
+    event.kind in [1, 1111] && author.followers < 1 && event.content.contains("http")

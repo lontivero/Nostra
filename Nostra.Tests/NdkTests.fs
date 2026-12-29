@@ -25,6 +25,15 @@ let createTestEventWithKind (kind: Kind) (content: string) =
     { Event.createNote content with Kind = kind }
     |> Event.sign secret
 
+/// The spam filter of rules written in CEL (`SpamRules`), with Ndk's variables and this clock
+let spamRulesAt (now: unit -> DateTime) (text: string) : SpamFilter.SpamFilter =
+    match SpamRules.parse (SpamRules.language (SpamRules.variables now)) text with
+    | Ok rules -> SpamRules.filter rules
+    | Error problems -> failwithf "The rules have problems: %s" (problems |> List.map SpamRules.Problem.text |> String.concat "; ")
+
+/// The same, at the time it is
+let spamRules (text: string) = spamRulesAt (fun () -> DateTime.UtcNow) text
+
 let testUri1 = Uri "wss://relay1.example.com"
 let testUri2 = Uri "wss://relay2.example.com"
 
@@ -1656,9 +1665,11 @@ type ``A spam filter judges what relays send``() =
         let account = SecretKey.getPubKey accountSecret
         let friendSecret = SecretKey.createNewRandom ()
         let filter =
-            SpamFilter.ofRules [
-                SpamFilter.Rule.trustFollows
-                SpamFilter.Rule.minProofOfWork 16 |> SpamFilter.Rule.forKinds [ Kind.Text ] ]
+            spamRules """
+accept: author.followed
+hide "proof of work under 16 bits":
+    event.kind == 1 && event.pow < 16
+"""
         let state, _ =
             createConnectedState [testUri1]
             |> withFilter filter
@@ -1680,9 +1691,10 @@ type ``A spam filter judges what relays send``() =
             { Event.createNote "hi" with Tags = mentions |> List.map (fun p -> Tag.create "p" [ Nostra.Utils.toHex (AuthorId.toBytes p) ]) }
             |> Event.sign (SecretKey.createNewRandom ())
         let filter =
-            SpamFilter.ofRules [
-                SpamFilter.Rule.maxMentions 3
-                SpamFilter.Rule.contentMatches (Text.RegularExpressions.Regex "(?i)airdrop") ]
+            spamRules """
+hide "mentions over 3 authors": event.mentions.size() > 3
+hide "content says airdrop": event.content.matches("(?i)airdrop")
+"""
         let state = createConnectedState [testUri1] |> withFilter filter
 
         let hidden, _ =
@@ -1690,7 +1702,7 @@ type ``A spam filter judges what relays send``() =
                 EventReceived (testUri1, "feed", massMention)
                 EventReceived (testUri1, "feed", createTestEvent DateTime.UtcNow "Free AIRDROP") ] state
 
-        hidden.Hidden |> List.map _.Reason |> should equal [ "content matches (?i)airdrop"; "mentions 4 authors, over 3" ]
+        hidden.Hidden |> List.map _.Reason |> should equal [ "content says airdrop"; "mentions over 3 authors" ]
 
     [<Fact>]
     let ``A hidden event is heard again when something asks for it by id`` () =
@@ -1745,21 +1757,20 @@ type ``A spam filter judges what relays send``() =
         let tagged hashtags =
             { Event.createNote "#nostr" with Tags = hashtags |> List.map (fun t -> Tag.create "t" [ t ]) }
             |> Event.sign (SecretKey.createNewRandom ())
-        let rule = SpamFilter.Rule.maxHashtags 2
+        let filter = spamRules """hide "over 2 hashtags": event.hashtags.size() > 2"""
         let context : SpamFilter.FilterContext = { Relay = testUri1; SubscriptionId = "feed"; Accounts = []; FollowsOf = (fun _ -> []); FollowersAmongFollows = (fun _ -> 0) }
 
-        rule context (tagged [ "nostr"; "Nostr"; "art" ]) |> should equal None
-        rule context (tagged [ "nostr"; "art"; "photo" ]) |> should equal (Some (SpamFilter.Hide "has 3 hashtags, over 2"))
+        filter context (tagged [ "nostr"; "Nostr"; "art" ]) |> should equal SpamFilter.Accept
+        filter context (tagged [ "nostr"; "art"; "photo" ]) |> should equal (SpamFilter.Hide "over 2 hashtags")
 
     [<Fact>]
     let ``Notes dated ahead of the margin are hidden`` () =
         let now = DateTime(2026, 12, 24, 12, 0, 0, DateTimeKind.Utc)
-        let rule = SpamFilter.Rule.notFromTheFuture (fun () -> now) (TimeSpan.FromMinutes 15.0)
+        let filter = spamRulesAt (fun () -> now) """hide "dated in the future": event.created_at > now + duration("15m")"""
         let context : SpamFilter.FilterContext = { Relay = testUri1; SubscriptionId = "feed"; Accounts = []; FollowsOf = (fun _ -> []); FollowersAmongFollows = (fun _ -> 0) }
 
-        rule context (createTestEvent (now.AddMinutes 14.0) "soon") |> should equal None
-        rule context (createTestEvent (DateTime(2030, 1, 1)) "pinned")
-        |> should equal (Some (SpamFilter.Hide "dated 2030-01-01 00:00:00Z, in the future"))
+        filter context (createTestEvent (now.AddMinutes 14.0) "soon") |> should equal SpamFilter.Accept
+        filter context (createTestEvent (DateTime(2030, 1, 1)) "pinned") |> should equal (SpamFilter.Hide "dated in the future")
 
 
 type ``The accounts' web of trust``() =
@@ -1779,6 +1790,13 @@ type ``The accounts' web of trust``() =
 
     let passedOn (event: Event) effects =
         effects |> List.exists (function NotifyEventListeners (_, _, e, _) -> e.Id = event.Id | _ -> false)
+
+    // The accounts, the authors they follow, and those that `followers` of these follow
+    let webOfTrust (followers: int) =
+        spamRules $"""
+accept: author.followed
+hide "outside the web of trust": author.followers < {followers}
+"""
 
     [<Fact>]
     let ``Counts how many followed authors follow each author`` () =
@@ -1837,14 +1855,14 @@ type ``The accounts' web of trust``() =
                 follows aliceSecret [ friendOfOne; friendOfTwo ]
                 follows bobSecret [ friendOfTwo ] ]
         let verdict followers (secret: SecretKey) =
-            let filtered, effects = update (EventReceived (testUri1, "thread", noteBy secret)) (update (SetSpamFilter (SpamFilter.ofRules [ SpamFilter.Rule.webOfTrust followers ])) state |> fst)
+            let filtered, effects = update (EventReceived (testUri1, "thread", noteBy secret)) (update (SetSpamFilter (webOfTrust followers)) state |> fst)
             if effects |> List.exists (function NotifyEventListeners _ -> true | _ -> false) then "accepted"
             else filtered.Hidden |> List.head |> _.Reason
 
         verdict 1 aliceSecret |> should equal "accepted"
         verdict 1 friendOfOneSecret |> should equal "accepted"
-        verdict 1 strangerSecret |> should equal "outside the web of trust: no followed author follows them"
-        verdict 2 friendOfOneSecret |> should equal "outside the web of trust: 1 followed authors follow them, under 2"
+        verdict 1 strangerSecret |> should equal "outside the web of trust"
+        verdict 2 friendOfOneSecret |> should equal "outside the web of trust"
         verdict 2 friendOfTwoSecret |> should equal "accepted"
 
     [<Fact>]
@@ -1857,7 +1875,7 @@ type ``The accounts' web of trust``() =
             createConnectedState [testUri1]
             |> updateAll [
                 AddAccount account
-                SetSpamFilter (SpamFilter.ofRules [ SpamFilter.Rule.webOfTrust 1 ])
+                SetSpamFilter (webOfTrust 1)
                 follows accountSecret [ alice ]
                 EventReceived (testUri1, "thread", note) ]
         state.Hidden |> List.length |> should equal 1
@@ -1893,13 +1911,13 @@ type ``The accounts' web of trust``() =
             createConnectedState [testUri1]
             |> updateAll [
                 AddAccount account
-                SetSpamFilter (SpamFilter.ofRules [ SpamFilter.Rule.webOfTrust 1 ])
+                SetSpamFilter (webOfTrust 1)
                 follows accountSecret [ alice ]
                 follows aliceSecret [ friend ] ]
 
         [ strangerNote; friendNote; ownNote ]
         |> List.map (fun event -> judgeHeld event state)
-        |> should equal [ SpamFilter.Hide "outside the web of trust: no followed author follows them"; SpamFilter.Accept; SpamFilter.Accept ]
+        |> should equal [ SpamFilter.Hide "outside the web of trust"; SpamFilter.Accept; SpamFilter.Accept ]
 
 type ``Profile pictures are replaced, never removed``() =
 

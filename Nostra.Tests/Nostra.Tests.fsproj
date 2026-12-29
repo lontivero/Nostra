@@ -36,7 +36,12 @@
         <Compile Include="BlossomTests.fs" />
         <Compile Include="EventIndexTests.fs" />
         <Compile Include="NdkTests.fs" />
+        <Compile Include="SpamRulesTests.fs" />
         <Content Include="TestData\nip17-*.json;TestData\nip59-*.json">
+          <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        </Content>
+        <!-- The desktop app's default spam rules, which the tests compile -->
+        <Content Include="..\Nostra.Desktop\spam-rules.cel" Link="TestData\spam-rules.cel">
           <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
         </Content>
         <Content Include="TestData\nip44.vectors.json;TestData\bolt11-invoice-test.json;TestData\bolt12-*.json">

@@ -625,7 +625,6 @@ module RelayPool =
 // SPAM FILTER - What happens to an event a relay sends
 // ============================================================================
 module SpamFilter =
-    open System.Text.RegularExpressions
 
     type Verdict =
         /// Kept and passed on to the application
@@ -651,6 +650,7 @@ module SpamFilter =
         FollowersAmongFollows: AuthorId -> int
     }
 
+    /// What happens to an event. `SpamRules` makes one of rules written in CEL.
     type SpamFilter = FilterContext -> Event -> Verdict
 
     /// An event a filter hid, with where it came from and why
@@ -665,80 +665,6 @@ module SpamFilter =
     let hiddenLimit = 500
 
     let acceptAll : SpamFilter = fun _ _ -> Accept
-
-    /// What a rule says of an event: a verdict, or None to leave it to the next rule
-    type Rule = FilterContext -> Event -> Verdict option
-
-    /// The verdict of the first rule that has one, and Accept when none has
-    let ofRules (rules: Rule list) : SpamFilter =
-        fun context event ->
-            rules
-            |> List.tryPick (fun rule -> rule context event)
-            |> Option.defaultValue Accept
-
-    module Rule =
-        /// The rule, for events of these kinds only
-        let forKinds (kinds: Kind list) (rule: Rule) : Rule =
-            fun context event ->
-                if List.contains event.Kind kinds then rule context event else None
-
-        /// Accepts the events of the accounts and of the authors they follow
-        let trustFollows : Rule =
-            fun context event ->
-                let author = AuthorId.toBytes event.PubKey
-                let isAuthor (someone: AuthorId) = AuthorId.toBytes someone = author
-                let trusted =
-                    context.Accounts
-                    |> List.exists (fun account -> isAuthor account || context.FollowsOf account |> List.exists isAuthor)
-                if trusted then Some Accept else None
-
-        /// Accepts the events of the accounts' web of trust, and hides the others: an author
-        /// belongs to it when an account follows them, or when at least `followers` of the authors
-        /// the accounts follow do. Following costs a bot nothing; being followed by people the
-        /// accounts trust is what it cannot do for itself.
-        let webOfTrust (followers: int) : Rule =
-            fun context event ->
-                match trustFollows context event with
-                | Some verdict -> Some verdict
-                | None ->
-                    let count = context.FollowersAmongFollows event.PubKey
-                    if count >= followers then Some Accept
-                    elif count = 0 then Some (Hide "outside the web of trust: no followed author follows them")
-                    else Some (Hide $"outside the web of trust: {count} followed authors follow them, under {followers}")
-
-        /// Hides events with less proof of work (NIP-13) than this many bits
-        let minProofOfWork (bits: int) : Rule =
-            fun _ event ->
-                let work = Event.proofOfWork event |> Option.defaultValue 0
-                if work < bits then Some (Hide $"proof of work of {work} bits, under {bits}") else None
-
-        /// Hides events that tag more than this many authors
-        let maxMentions (count: int) : Rule =
-            fun _ event ->
-                let mentions = Tag.findAuthors event.Tags |> List.distinctBy AuthorId.toBytes |> List.length
-                if mentions > count then Some (Hide $"mentions {mentions} authors, over {count}") else None
-
-        /// Hides events with more than this many hashtags ("t" tags, whatever their case)
-        let maxHashtags (count: int) : Rule =
-            fun _ event ->
-                let hashtags =
-                    event.Tags
-                    |> List.choose (function Tag ("t", value :: _) -> Some (value.ToLowerInvariant()) | _ -> None)
-                    |> List.distinct
-                    |> List.length
-                if hashtags > count then Some (Hide $"has {hashtags} hashtags, over {count}") else None
-
-        /// Hides events dated more than `margin` after the clock's time: lists show the newest
-        /// first, so they would stay at the top
-        let notFromTheFuture (clock: unit -> DateTime) (margin: TimeSpan) : Rule =
-            fun _ event ->
-                if event.CreatedAt - clock () > margin then Some (Hide $"dated {event.CreatedAt:u}, in the future")
-                else None
-
-        /// Hides events whose content matches the pattern
-        let contentMatches (pattern: Regex) : Rule =
-            fun _ event ->
-                if pattern.IsMatch event.Content then Some (Hide $"content matches {pattern}") else None
 
 
 // ============================================================================

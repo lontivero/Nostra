@@ -86,38 +86,32 @@ module NdkClient =
     let isUncurated (subscriptionId: SubscriptionId) =
         isSearchSubscription subscriptionId || isRelayFeedSubscription subscriptionId
 
-    /// The app's spam filter. Ndk does not judge the account's events or what a subscription asks
-    /// for by id or author (the feed, an author's page). The account and the authors it follows
-    /// are trusted. Other notes, and comments (NIP-22, which threads show as replies), are hidden
-    /// when they are:
-    /// - dated more than 15 minutes ahead (strfry's default limit): they would stay at the top;
-    /// - mentioning more than 30 authors: replies deep in a thread mention its people, but rarely
-    ///   that many;
-    /// - tagged with more than 20 hashtags;
-    /// - by an author none of the authors the account follows follows (web of trust): the app
-    ///   asks for their follow lists (`NostrService.fetchFollowLists`). A note hidden before
-    ///   they arrive shows up when they do.
-    ///   Not what Search finds (`isSearchSubscription`): a search is for what anyone said.
-    /// A relay's feed (`isRelayFeedSubscription`) is not judged at all: it shows the relay as it is.
-    let spamFilter : SpamFilter.SpamFilter =
-        let forNotes = SpamFilter.Rule.forKinds [ Kind.Text; Kind.Comment ]
-        SpamFilter.ofRules [
-            // First, as the first verdict wins
-            fun context _ -> if isRelayFeedSubscription context.SubscriptionId then Some SpamFilter.Accept else None
-            SpamFilter.Rule.trustFollows
-            SpamFilter.Rule.notFromTheFuture (fun () -> DateTime.UtcNow) (TimeSpan.FromMinutes 15.0)
-            |> forNotes
-            SpamFilter.Rule.maxMentions 30 |> forNotes
-            SpamFilter.Rule.maxHashtags 20 |> forNotes
-            // What a search finds is from anyone: the web of trust would leave only the authors
-            // the account's follows follow. The rules above still apply.
-            fun context _ -> if isSearchSubscription context.SubscriptionId then Some SpamFilter.Accept else None
-            SpamFilter.Rule.webOfTrust 1 |> forNotes
-        ]
+    /// What the app's spam rules read besides what Ndk gives them (`SpamRules.variables`): which
+    /// of the app's subscriptions an event came on
+    let appRuleVariables : SpamRules.Variable list = [
+        { Name = "subscription.search"
+          Type = Cel.Types.CelTypes.Bool
+          Description = "Whether it came on one of Search's subscriptions (NIP-50), which look for what anyone said"
+          Read = fun context _ -> box (isSearchSubscription context.SubscriptionId) }
+        { Name = "subscription.relay_feed"
+          Type = Cel.Types.CelTypes.Bool
+          Description = "Whether it came on a relay's feed (\"Feed\" on a relay's page), which shows the relay as it is"
+          Read = fun context _ -> box (isRelayFeedSubscription context.SubscriptionId) } ]
 
-    /// A library that keeps its pictures in `cacheDir` and its events in `eventStore`, and
-    /// judges what relays send with `spamFilter`. What goes between it and its relays is recorded
-    /// (`Traffic`).
+    /// The language of the app's spam rules (spam-rules.cel, `SpamRulesFile`): Ndk's variables
+    /// and the app's
+    let spamRuleLanguage =
+        SpamRules.language (SpamRules.variables (fun () -> DateTime.UtcNow) @ appRuleVariables)
+
+    /// Judges with these rules what relays send from now on, and the events they hid again
+    /// (none: everything is accepted). Ndk does not judge the accounts' events, nor what a
+    /// subscription asks for by id or author (the feed, an author's page).
+    let setSpamRules (rules: SpamRules.RuleSet option) (ndk: NdkClient) =
+        ndk.Library.SetSpamFilter (rules |> Option.map SpamRules.filter |> Option.defaultValue SpamFilter.acceptAll)
+
+    /// A library that keeps its pictures in `cacheDir` and its events in `eventStore`. What goes
+    /// between it and its relays is recorded (`Traffic`). It accepts every event until the app's
+    /// spam rules are set (`setSpamRules`, from `App.initWith`), before anything is connected.
     let createWith (connector: RelayPool.ConnectToRelay) (cacheDir: string) (eventStore: EventStore.EventStore) : NdkClient =
         // Library.create takes the all-EOSE and CLOSED handlers up front, before the app can dispatch.
         let allEoseHandler = ref (fun (_: SubscriptionId) -> ())
@@ -131,8 +125,6 @@ module NdkClient =
                 (fun subscriptionId -> allEoseHandler.Value subscriptionId)
                 (fun (uri: Uri) subscriptionId reason -> subscriptionClosedHandler.Value uri.OriginalString subscriptionId reason)
                 CancellationToken.None
-        // Before anything is connected, so that no event comes unjudged
-        library.SetSpamFilter spamFilter
         { Library = library
           Images = ImageCache.create cacheDir
           AllEoseHandler = allEoseHandler
