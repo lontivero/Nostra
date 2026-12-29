@@ -50,6 +50,7 @@
         <Compile Include="Infrastructure\NdkClient.fs" />
         <Compile Include="Infrastructure\NostrService.fs" />
         <Compile Include="Infrastructure\PictureCache.fs" />
+        <Compile Include="Infrastructure\PictureDecoding.fs" />
         <Compile Include="Infrastructure\Vlc.fs" />
         <Compile Include="Infrastructure\ScaledImageLoader.fs" />
         <Compile Include="Infrastructure\ClipboardMedia.fs" />

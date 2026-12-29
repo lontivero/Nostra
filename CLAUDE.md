@@ -388,6 +388,16 @@ wiring in `MainWindow`. Folders, in compile order:
   once. A file is removed some days after it was downloaded
   (`keptFor`: note pictures, video frames and custom emoji 15 days, the others 7; reading it does not keep it longer) by
   `removeExpired`, which App's `RemoveExpiredPictures` runs at `StartSession` and every hour after.
+- `Infrastructure/PictureDecoding.fs`: every picture of a note, a profile or the image viewer is
+  decoded by `PictureDecoding.decode` (`Fit`: `Whole`, `Within` a side, `ToWidth`), turned as its
+  EXIF orientation says. A phone stores a photo as its sensor took it, and says how to turn it
+  (and mirror it, for a selfie): Avalonia decodes with Skia's bitmap decoder (`SKBitmap.Decode`),
+  which draws the pixels as stored, and photos from phones showed sideways. A picture with an
+  orientation is decoded by Skia's image decoder (`SKImage.FromEncodedData`), which turns it, and
+  copied into a `Bitmap`; the others as before. `ScaledImageLoader` downloads and decodes
+  pictures itself (`LoadDownloaded`): the library's `LoadAsync` decodes as Avalonia does. The
+  "dim" of a note's "imeta" is the size as stored (Primal Android wrote 3264x1836 for a portrait
+  selfie): nothing lays a picture out by it.
 - `Infrastructure/Vlc.fs`: libvlc (`Vlc.instance`, `Vlc.frameSize`), the memory a player decodes
   frames into (`VideoFrames`) and the frames taken for video cards (`VideoFrame.grab`). See Video player.
 - `Infrastructure/ClipboardMedia.fs`: what the compose box uploads (see Media servers): `tryRead` a
