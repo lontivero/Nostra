@@ -60,6 +60,47 @@ module App =
         Until: DateTime option
     }
 
+    /// What the app asks of the notes on screen (`WatchedNotes`), which their cards count: one
+    /// subscription, made again with the same id as the notes change (`NostrService.subscribeCounts`)
+    type Counts = {
+        Subscription: SubscriptionId option
+        /// The notes it asks for, by their ids' hex
+        Asked: Set<string>
+        /// Whether every relay answered it: from then on it brings what comes, as it comes
+        Answered: bool
+        /// Until when what was done with each note came, by its id's hex: only what came after
+        /// is asked for again, as Amethyst asks. Only for the notes whose author's relay list Ndk
+        /// held then: the read relays it names, which the outbox model adds later, must be asked
+        /// for everything.
+        CompleteUntil: Map<string, DateTime>
+    }
+
+    module Counts =
+        let empty = { Subscription = None; Asked = Set.empty; Answered = false; CompleteUntil = Map.empty }
+
+        /// How far back what came before a note's `CompleteUntil` is asked for again: relays
+        /// receive events late, and clocks differ
+        let margin = TimeSpan.FromMinutes 2.0
+
+        /// What is complete once the subscription stops asking for its notes, `now`: those it
+        /// asked for, if every relay answered it, whose relays the outbox model knew (`routed`)
+        let completeAt (now: DateTime) (routed: string -> bool) (counts: Counts) =
+            if counts.Answered then
+                counts.Asked
+                |> Set.filter routed
+                |> Set.fold (fun complete note -> complete |> Map.add note now) counts.CompleteUntil
+            else
+                counts.CompleteUntil
+
+        /// The notes asked for everything, and those asked for what came after a time, and that
+        /// time: the earliest of theirs, less the margin
+        let split (complete: Map<string, DateTime>) (notes: Set<string>) =
+            let fresh, caughtUp = notes |> Set.toList |> List.partition (complete.ContainsKey >> not)
+            let since =
+                if caughtUp.IsEmpty then None
+                else Some ((caughtUp |> List.map (fun note -> complete[note]) |> List.min) - margin)
+            fresh, caughtUp, since
+
     // Composed model from all feature modules.
     // FuncUI skips a render when the model equals the previous one; by reference, that check is
     // instant, where comparing by value would compare every cached profile picture byte by byte.
@@ -128,6 +169,8 @@ module App =
         MessageWraps: Map<string, MessageWrap>
         // The subscription of the thread shown, for the replies, reposts, reactions and zaps of its note
         ThreadSubscription: SubscriptionId option
+        // What is asked of the notes on screen, which their cards count
+        Counts: Counts
         // The subscription of the note whose info is shown, for the relays that have it
         EventInfoSubscription: SubscriptionId option
         // The subscription of the author whose page is shown, for their profile, follows and relay list
@@ -222,6 +265,12 @@ module App =
         // A note is shown as a thread, or the thread is closed
         | ThreadShown of FeedEvent
         | ThreadClosed
+        // The notes on screen changed (`WatchedNotes`): their cards count what was done with them
+        | NotesWatched of Set<string>
+        // Every relay answered the subscription of what was done with them
+        | CountsAnswered of SubscriptionId
+        // What it brought, and whom it was for: a note, a repost, a reaction or a zap
+        | CountsEventReceived of AuthorId option * NostrUpdate
         // A note's info is shown, or it is closed
         | EventInfoShown of FeedEvent
         | EventInfoClosed
@@ -349,6 +398,7 @@ module App =
           PendingMessages = Map.empty
           MessageWraps = Map.empty
           ThreadSubscription = None
+          Counts = Counts.empty
           EventInfoSubscription = None
           AuthorSubscription = None
           Lookup = None
@@ -592,6 +642,7 @@ module App =
         // The connections it logged in on stay logged in until they end
         NdkClient.setSigner account None model.Ndk
         model.ThreadSubscription |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
+        model.Counts.Subscription |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
         model.EventInfoSubscription |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
         model.AuthorSubscription |> Option.iter (fun (_, subscription) -> NdkClient.unsubscribe subscription model.Ndk)
         model.Lookup |> Option.iter (fun lookup -> NdkClient.unsubscribe lookup.Subscription model.Ndk)
@@ -618,6 +669,9 @@ module App =
             FeedSubscription = None
             FollowListsAsked = Set.empty
             ThreadSubscription = None
+            // Its relays are not the next account's: what came is asked for again, from the
+            // notes on screen once they change
+            Counts = Counts.empty
             EventInfoSubscription = None
             AuthorSubscription = None
             Lookup = None
@@ -2434,6 +2488,85 @@ module App =
             model.ThreadSubscription |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
             { model with ThreadSubscription = None }, Cmd.none
 
+        | NotesWatched notes when notes = model.Counts.Asked -> model, Cmd.none
+
+        | NotesWatched notes ->
+            let cache = model.Home.Feed.EventCache
+            let noteOf (hex: string) =
+                EventId.parse hex |> Result.toOption |> Option.bind (fun id -> cache |> Map.tryFind (EventId.toBytes id))
+            // The outbox model knows where their author reads
+            let routed (hex: string) =
+                noteOf hex
+                |> Option.bind (fun note -> NdkClient.tryUser note.Author model.Ndk)
+                |> Option.exists _.RelaysFrom.IsSome
+            let complete = Counts.completeAt DateTime.UtcNow routed model.Counts
+            if notes.IsEmpty then
+                model.Counts.Subscription |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
+                { model with Counts = { Counts.empty with CompleteUntil = complete } }, Cmd.none
+            else
+                let fresh, caughtUp, since = Counts.split complete notes
+                let filtersOf (notes: string list) since =
+                    if notes.IsEmpty then []
+                    else
+                        countsFilters
+                            (notes |> List.choose (EventId.parse >> Result.toOption))
+                            (notes |> List.choose noteOf |> List.choose FeedEvent.address |> List.distinct)
+                            since
+                let subscription =
+                    subscribeCounts model.Ndk (currentAccount model) model.Counts.Subscription (filtersOf fresh None @ filtersOf caughtUp since)
+                // Ndk does not pass on what it holds when relays send it again: what it holds of
+                // the notes just shown is read from it, as relays are asked for it, and goes
+                // through the spam filter again, as a thread's (see ThreadShown)
+                let stored =
+                    let shown = Set.difference notes model.Counts.Asked |> Set.toList
+                    if shown.IsEmpty then []
+                    else
+                        let held = NdkClient.query (filtersOf shown None) model.Ndk
+                        NdkClient.accepted held model.Ndk |> List.map (classifyEvent "")
+                let storedNotes =
+                    stored
+                    |> List.choose (function NoteEvent note -> Some { note with Relays = NdkClient.seenOn note.Id model.Ndk } | _ -> None)
+                { model with
+                    Counts = { Subscription = Some subscription; Asked = notes; Answered = false; CompleteUntil = complete } },
+                Cmd.batch [
+                    if not storedNotes.IsEmpty then
+                        Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ThreadNotesReceived storedNotes)))
+                    for update in stored do
+                        match update with
+                        | NoteEvent _ -> ()
+                        | update ->
+                            for msg in threadFeedMsg update |> Option.toList do
+                                Cmd.ofMsg (HomeMsg (Home.FeedMsg msg))
+                ]
+
+        | CountsAnswered subscription when model.Counts.Subscription = Some subscription ->
+            { model with Counts = { model.Counts with Answered = true } }, Cmd.none
+
+        | CountsAnswered _ -> model, Cmd.none
+
+        | CountsEventReceived (owner, update) ->
+            let toFeed msg = Cmd.ofMsg (HomeMsg (Home.FeedMsg msg))
+            // Ndk passes an event on once, with the first subscription that brought it: what the
+            // feed asks for (text notes and reposts by the account and the authors it follows)
+            // goes to the feed, which shows it if it is not a reply, and keeps and counts it
+            let forFeed (item: FeedEvent) =
+                (item.Kind = Kind.Text || item.Kind = Kind.Repost)
+                && (model.Home.FollowedAuthors.Contains (AuthorId.toBytes item.Author)
+                    || currentAccount model |> Option.exists (AuthorId.equals item.Author))
+            match update with
+            | NoteEvent note when forFeed note -> model, Cmd.ofMsg (NostrEventReceived (owner, note))
+            // A reply or a comment: kept and counted, as a thread's
+            | NoteEvent note -> model, toFeed (Feed.ThreadNotesReceived [ note ])
+            | RepostEvent (item, repost) ->
+                model,
+                Cmd.batch [
+                    toFeed (Feed.RepostReceived repost)
+                    if forFeed item then Cmd.ofMsg (NostrEventReceived (owner, item))
+                ]
+            | ReactionEvent reaction -> model, toFeed (Feed.ReactionReceived reaction)
+            | ZapEvent zap -> model, toFeed (Feed.ZapReceived zap)
+            | _ -> model, Cmd.none
+
         | EventInfoShown note ->
             model.EventInfoSubscription |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
             // The relays that sent it so far, then, as the relays are asked for it again, each
@@ -3060,6 +3193,8 @@ module App =
                 | _ -> ()
             // A thread's notes are kept for it, not shown in the feed
             | update when isThreadSubscription subscriptionId -> threadFeedMsg update |> Option.iter toFeed
+            // What was done with the notes on screen, which their cards count
+            | update when isCountsSubscription subscriptionId -> dispatch (CountsEventReceived (owner, update))
             // A list's notes are for the page that shows them, not for the feed. An author's
             // reposts are too, and count for the note they share, as anywhere.
             | update when isNoteListSubscription subscriptionId ->
@@ -3107,6 +3242,8 @@ module App =
             OnAllEose = fun subscriptionId ->
                 if isOneShot subscriptionId then
                     NdkClient.unsubscribe subscriptionId ndk
+                if isCountsSubscription subscriptionId then
+                    dispatch (CountsAnswered subscriptionId)
                 if isAuthorPageSubscription subscriptionId then
                     dispatch (AuthorSearchEnded subscriptionId)
                 if isLookupSubscription subscriptionId then
@@ -3160,7 +3297,10 @@ type MainWindow() as this =
                 let watcher = App.initializeNostrClient model.Ndk wrappedDispatch
                 wrappedDispatch App.StartSession
                 watcher
-            [ ["nostr"], sub ]
+            // The notes on screen, whose counts the app asks for: heard on the UI thread
+            let watchedNotes dispatch = WatchedNotes.listen (App.NotesWatched >> dispatch)
+            [ ["nostr"], sub
+              ["watched-notes"], watchedNotes ]
 
         Elmish.Program.mkProgram init App.update App.view
         |> Elmish.Program.withSubscription nostrSubscription

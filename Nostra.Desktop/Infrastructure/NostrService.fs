@@ -53,41 +53,47 @@ module NostrService =
     let isReply (event: Event) =
         event.Kind = Kind.Text && (ThreadTags.parent event.Tags).IsSome
 
-    /// What a repost (NIP-18) shares, for the note it counts for
+    /// What a repost (NIP-18) shares, for the note it counts for: by its id, its address (an
+    /// article's), or both. None when it names neither.
     let repostOf (repost: Event) : NoteRepost option =
-        Repost.sharedEvent repost
-        |> Option.map (fun note -> { Id = repost.Id; Note = note; Author = repost.PubKey; CreatedAt = repost.CreatedAt })
+        match Repost.sharedEvent repost, Repost.sharedAddress repost with
+        | None, None -> None
+        | note, address -> Some { Id = repost.Id; Note = note; Address = address; Author = repost.PubKey; CreatedAt = repost.CreatedAt }
 
     /// The first value of an event's first tag with this name
     let private tagValue (name: string) (event: Event) =
         event.Tags |> List.tryPick (function Tag (key, value :: _) when key = name && value <> "" -> Some value | _ -> None)
 
     /// A reaction (NIP-25), for the note it reacts to (`Reaction.reactedEvent`) and its address
-    /// when it has one (an article)
+    /// when it has one (an article): some name an article by its address alone. None when it
+    /// names neither.
     let reactionOf (reaction: Event) : Reaction option =
-        Nostra.Reaction.reactedEvent reaction
-        |> Option.map (fun note ->
-            { Id = reaction.Id
-              Note = note
-              Author = reaction.PubKey
-              Content = reaction.Content
-              EmojiPicture = Nostra.Reaction.emojiPicture reaction
-              CreatedAt = reaction.CreatedAt
-              Address = Nostra.Reaction.reactedAddress reaction })
+        match Nostra.Reaction.reactedEvent reaction, Nostra.Reaction.reactedAddress reaction with
+        | None, None -> None
+        | note, address ->
+            Some { Id = reaction.Id
+                   Note = note
+                   Author = reaction.PubKey
+                   Content = reaction.Content
+                   EmojiPicture = Nostra.Reaction.emojiPicture reaction
+                   CreatedAt = reaction.CreatedAt
+                   Address = address }
 
-    /// A zap (NIP-57) of a note, from its receipt (`Zap.ofReceipt`): None for a zap of a profile,
-    /// or one that does not say how much
+    /// A zap (NIP-57) of a note, from its receipt (`Zap.ofReceipt`), by the note's id, its address
+    /// (an article's), or both: None for a zap of a profile, or one that does not say how much
     let zapOf (receipt: Event) : Zap option =
         let zap = Nostra.Zap.ofReceipt receipt
-        match zap.Event, zap.AmountMillisats with
-        | Some note, Some millisats ->
+        match zap.Event, zap.Address, zap.AmountMillisats with
+        | None, None, _
+        | _, _, None -> None
+        | note, address, Some millisats ->
             Some { Id = receipt.Id
                    Note = note
+                   Address = address
                    Sender = zap.Sender
                    Sats = millisats / 1000L
                    Comment = zap.Comment
                    CreatedAt = receipt.CreatedAt }
-        | _ -> None
 
     /// A feed item for a note, seen on the given relays. A repost's content is the reposted
     /// note in JSON, so its item shows a reference to that note instead, which the feed draws
@@ -246,7 +252,7 @@ module NostrService =
                 |> Option.bind (fun note -> notification (Some event.PubKey) (Some note) Reposted)
             | Kind.Reaction when byOthers && Nostra.Reaction.reactedAuthor event |> Option.exists (AuthorId.equals account) ->
                 reactionOf event
-                |> Option.bind (fun reaction -> notification (Some event.PubKey) (Some reaction.Note) (Reacted (NoteInteractions.emoji reaction, reaction.EmojiPicture)))
+                |> Option.bind (fun reaction -> reaction.Note |> Option.bind (fun note -> notification (Some event.PubKey) (Some note) (Reacted (NoteInteractions.emoji reaction, reaction.EmojiPicture))))
             | Kind.ZapReceipt ->
                 let zap = Nostra.Zap.ofReceipt event
                 match zap.AmountMillisats with
@@ -277,6 +283,7 @@ module NostrService =
         "profile-", "Profiles the app needs"
         "fetch-", "Events the app needs"
         "thread-", "The thread shown: the note, its replies, reposts, reactions and zaps"
+        "counts-", "What was done with the notes on screen, which their cards count: replies, comments, reposts, reactions and zaps"
         "info-", "The note whose info is shown, to learn which relays have it"
         "author-", "The author whose page is shown"
         NdkClient.relayFeedPrefix + "-", "The notes this relay has, whoever posted them: the spam filter hides none of them"
@@ -290,6 +297,7 @@ module NostrService =
         "bookmarked-", "The notes the account bookmarked"
         "quoted-", "The articles notes quote by their address (naddr)"
         "reactions-", "The account's own reactions, and its deletions of them"
+        Nostra.Ndk.Update.relayListsSubscription, "The relay lists (NIP-65) of the authors the outbox model routes subscriptions by, which Ndk lacked"
     ]
 
     /// What one of the app's subscriptions is for, in words, from its id
@@ -368,7 +376,37 @@ module NostrService =
     /// named. `parent` is the note it replies to, unless it is loaded, to go up the thread.
     let subscribeThread (ndk: NdkClient.NdkClient) (account: AuthorId option) (relays: string list) (note: EventId) (root: EventId option) (parent: EventId option) (address: string option) (rootAddress: string option) =
         let subscriptionId = newSubscriptionId "thread"
-        NdkClient.subscribeOn account subscriptionId relays (threadFilters note root parent address rootAddress) ndk
+        NdkClient.subscribeByOutbox account subscriptionId relays (threadFilters note root parent address rootAddress) ndk
+        subscriptionId
+
+    /// The subscription of what was done with the notes on screen (see `countsFilters`)
+    let isCountsSubscription (subscriptionId: SubscriptionId) =
+        subscriptionId.StartsWith "counts-"
+
+    /// What a card counts of a note: what answers, reposts, reacts to or zaps it, by its id
+    /// ("e"), and the comments under it at any depth ("E"); for an article, the same by its
+    /// address ("a", "A"), which every version shares. Notes whose counts are complete until a
+    /// time (`since`) are asked for what came after it only, as Amethyst asks.
+    let countsFilters (notes: EventId list) (addresses: string list) (since: DateTime option) =
+        let interactionKinds = [ Kind.Text; Kind.Comment; Kind.Repost; Kind.GenericRepost; Kind.Reaction; Kind.ZapReceipt ]
+        let withSince filter = match since with Some since -> filter |> Filter.since since | None -> filter
+        [ if not notes.IsEmpty then
+              Filter.all |> Filter.kinds interactionKinds |> Filter.events notes
+              Filter.all |> Filter.kinds [ Kind.Comment ] |> Filter.tags [ Tag ("E", notes |> List.map EventId.toHex) ]
+          if not addresses.IsEmpty then
+              Filter.all |> Filter.kinds interactionKinds |> Filter.tags [ Tag ("a", addresses) ]
+              Filter.all |> Filter.kinds [ Kind.Comment ] |> Filter.tags [ Tag ("A", addresses) ] ]
+        |> List.map withSince
+
+    /// Asks for what was done with the notes on screen (`countsFilters`), in place of what the
+    /// subscription asked before, if any (made again with its id: relays the outbox model still
+    /// routes to stay connected): where the app reads, and where the outbox model says (the read
+    /// relays of their authors, and the relays they were seen on). What it brings is held by
+    /// Ndk, not stored, unless it concerns the accounts or the authors they follow.
+    let subscribeCounts (ndk: NdkClient.NdkClient) (account: AuthorId option) (subscription: SubscriptionId option) (filters: SubscriptionFilter list) =
+        let subscriptionId = subscription |> Option.defaultWith (fun () -> newSubscriptionId "counts")
+        let options = { Nostra.Ndk.State.SubscriptionOptions.defaults with Outbox = true; Stored = false }
+        NdkClient.subscribeWith account subscriptionId options filters ndk
         subscriptionId
 
     /// The subscription of a note's info page: the note is already shown, so what it brings is not

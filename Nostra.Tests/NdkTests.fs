@@ -213,7 +213,7 @@ module TestHelpers =
     }
 
     /// A subscription for the application
-    let appSubscription filters : Subscription = { Owner = Application; Filters = filters; Relays = [] }
+    let appSubscription filters : Subscription = Subscription.create Application [] filters
 
     /// A state where the application chose these relays and they are connected
     let createConnectedState (relays: Uri list) =
@@ -767,6 +767,227 @@ type ``Subscriptions belong to the application or to an account``() =
         effects
         |> List.choose (function PublishToRelayEffect (client, _) -> relayOf state client | _ -> None)
         |> should equal [string chosen]
+
+
+type ``Subscriptions routed by the outbox model``() =
+
+    let chosen = Uri "wss://chosen.example.com"
+    let readsX = Uri "wss://reads-x.example.com"
+    let writesX = Uri "wss://writes-x.example.com"
+    let readsY = Uri "wss://reads-y.example.com"
+    let writesY = Uri "wss://writes-y.example.com"
+    let seenThere = Uri "wss://seen.example.com"
+
+    let relayListAt (at: DateTime) (secret: SecretKey) (relays: (Uri * string) list) =
+        let tags = relays |> List.map (fun (uri, usage) -> Tag.create "r" [ string uri; usage ])
+        { Event.createNote "" with Kind = Kind.RelayList; Tags = tags; CreatedAt = at } |> Event.sign secret
+
+    let relayListOf = relayListAt (DateTime.UtcNow.AddMinutes -1.0)
+
+    /// A relay list that replaces one made by `relayListOf`
+    let newerRelayList = relayListAt DateTime.UtcNow
+
+    let noteBy (secret: SecretKey) (text: string) = Event.createNote text |> Event.sign secret
+
+    /// Where the outbox model says, besides the owner's relays
+    let outbox = { SubscriptionOptions.defaults with Outbox = true }
+
+    /// The application chose a relay, which is connected. X and Y each read on a relay and write
+    /// on another, and their relay lists came; so did a note of each.
+    let world () =
+        let x = SecretKey.createNewRandom ()
+        let y = SecretKey.createNewRandom ()
+        let noteX = noteBy x "by x"
+        let noteY = noteBy y "by y"
+        let state, _ =
+            updateAll [
+                ConnectToRelay chosen
+                RelayConnected (chosen, createMockClient ())
+                EventReceived (chosen, "metadata", relayListOf x [ readsX, "read"; writesX, "write" ])
+                EventReceived (chosen, "metadata", relayListOf y [ readsY, "read"; writesY, "write" ])
+                EventReceived (chosen, "feed", noteX)
+                EventReceived (chosen, "feed", noteY) ] (State.empty dummyConnector)
+        x, y, noteX, noteY, state
+
+    /// The filters effects send to a relay, as `state`'s pool knows its connection
+    let sentTo (relay: Uri) (subId: SubscriptionId) (state: LibraryState) effects =
+        effects
+        |> List.tryPick (function
+            | SubscribeOnRelayEffect (client, id, filters) when id = subId && relayOf state client = Some (string relay) -> Some filters
+            | _ -> None)
+
+    let authorsIn filters = filters |> List.collect (fun (filter: SubscriptionFilter) -> filter.Authors) |> List.map AuthorId.toHex
+    let eventsIn filters = filters |> List.collect (fun (filter: SubscriptionFilter) -> filter.Events) |> List.map EventId.toHex
+    let interactions (notes: Event list) =
+        [ Nostra.Client.Request.Filter.all
+          |> Nostra.Client.Request.Filter.kinds [ Kind.Reaction ]
+          |> Nostra.Client.Request.Filter.events (notes |> List.map _.Id) ]
+
+    [<Fact>]
+    let ``The events of authors are asked on their write relays, each relay for the authors that write there`` () =
+        let x, y, _, _, state = world ()
+        let filters = [ Nostra.Client.Request.Filter.all |> Nostra.Client.Request.Filter.authors [ SecretKey.getPubKey x; SecretKey.getPubKey y ] ]
+
+        let routed, effects = update (SubscribeWith (Application, "feed", outbox, filters, Map.empty)) state
+        let connectedState, connectedEffects = connected [ writesX; writesY ] routed
+
+        connectEffects effects |> List.map string |> List.sort |> should equal [ string writesX; string writesY ]
+        sentTo chosen "feed" state effects |> Option.map authorsIn |> should equal (Some (authorsIn filters))
+        sentTo writesX "feed" connectedState connectedEffects |> Option.map authorsIn |> should equal (Some [ AuthorId.toHex (SecretKey.getPubKey x) ])
+        sentTo writesY "feed" connectedState connectedEffects |> Option.map authorsIn |> should equal (Some [ AuthorId.toHex (SecretKey.getPubKey y) ])
+
+    [<Fact>]
+    let ``What names a note is asked on its author's read relays and where the note was seen`` () =
+        let _, _, noteX, noteY, state = world ()
+        let seenOn = Map.ofList [ EventId.toHex noteX.Id, [ seenThere ] ]
+
+        let routed, effects = update (SubscribeWith (Application, "counts", outbox, interactions [ noteX; noteY ], seenOn)) state
+        let connectedState, connectedEffects = connected [ readsX; readsY; seenThere ] routed
+
+        connectEffects effects |> List.map string |> List.sort |> should equal ([ readsX; readsY; seenThere ] |> List.map string |> List.sort)
+        sentTo readsX "counts" connectedState connectedEffects |> Option.map eventsIn |> should equal (Some [ EventId.toHex noteX.Id ])
+        sentTo seenThere "counts" connectedState connectedEffects |> Option.map eventsIn |> should equal (Some [ EventId.toHex noteX.Id ])
+        sentTo readsY "counts" connectedState connectedEffects |> Option.map eventsIn |> should equal (Some [ EventId.toHex noteY.Id ])
+        // The rest of the filter stays as asked
+        sentTo readsY "counts" connectedState connectedEffects |> Option.map (List.collect _.Kinds) |> should equal (Some [ Kind.Reaction ])
+
+    [<Fact>]
+    let ``A relay the subscription goes to anyway gets all of it`` () =
+        let x, _, noteX, _, state = world ()
+        // X reads on the relay the application chose
+        let withChosen, _ = update (EventReceived (chosen, "metadata", newerRelayList x [ chosen, "read" ])) state
+
+        let _, effects = update (SubscribeWith (Application, "counts", outbox, interactions [ noteX ], Map.empty)) withChosen
+
+        connectEffects effects |> should be Empty
+        sentTo chosen "counts" withChosen effects |> Option.map eventsIn |> should equal (Some [ EventId.toHex noteX.Id ])
+
+    [<Fact>]
+    let ``The relay lists it lacks are asked for once, and routed by as they arrive`` () =
+        let _, _, _, _, state = world ()
+        let z = SecretKey.createNewRandom ()
+        let noteZ = noteBy z "by z"
+        let readsZ = Uri "wss://reads-z.example.com"
+        let withNote, _ = update (EventReceived (chosen, "feed", noteZ)) state
+
+        let routed, effects = update (SubscribeWith (Application, "counts", outbox, interactions [ noteZ ], Map.empty)) withNote
+        let _, againEffects = update (SubscribeWith (Application, "thread", outbox, interactions [ noteZ ], Map.empty)) routed
+        let listed, listedEffects = update (EventReceived (chosen, Update.relayListsSubscription, relayListOf z [ readsZ, "read" ])) routed
+        let connectedState, connectedEffects = connected [ readsZ ] listed
+
+        sentTo chosen Update.relayListsSubscription withNote effects |> Option.map authorsIn |> should equal (Some [ AuthorId.toHex (SecretKey.getPubKey z) ])
+        subscribedOn Update.relayListsSubscription routed againEffects |> should be Empty
+        connectEffects listedEffects |> should equal [ readsZ ]
+        sentTo readsZ "counts" connectedState connectedEffects |> Option.map eventsIn |> should equal (Some [ EventId.toHex noteZ.Id ])
+
+    [<Fact>]
+    let ``The request for relay lists is closed once every relay answered it`` () =
+        let _, _, _, _, state = world ()
+        let noteZ = noteBy (SecretKey.createNewRandom ()) "by z"
+        let withNote, _ = updateAll [ EventReceived (chosen, "feed", noteZ); SubscribeWith (Application, "counts", outbox, interactions [ noteZ ], Map.empty) ] state
+
+        let answered, effects = update (RelayMessageReceived (chosen, Nostra.Client.Response.RMEOSE Update.relayListsSubscription)) withNote
+
+        closedOn Update.relayListsSubscription withNote effects |> should equal [ string chosen ]
+        answered.Subscriptions.ContainsKey Update.relayListsSubscription |> should equal false
+
+    [<Fact>]
+    let ``A routed relay whose part changes gets it again`` () =
+        let _, y, noteX, noteY, state = world ()
+        let routed, _ = update (SubscribeWith (Application, "counts", outbox, interactions [ noteX; noteY ], Map.empty)) state
+        let connectedState, _ = connected [ readsX; readsY ] routed
+
+        // Y reads on X's relay now
+        let _, effects = update (EventReceived (chosen, "metadata", newerRelayList y [ readsX, "read" ])) connectedState
+
+        sentTo readsX "counts" connectedState effects |> Option.map (eventsIn >> List.sort) |> should equal (Some ([ EventId.toHex noteX.Id; EventId.toHex noteY.Id ] |> List.sort))
+        closedOn "counts" connectedState effects |> should equal [ string readsY ]
+        disconnectEffects effects |> should equal [ readsY ]
+
+    [<Fact>]
+    let ``Closing it closes the relays it was routed to`` () =
+        let _, _, noteX, _, state = world ()
+        let routed, _ = update (SubscribeWith (Application, "counts", outbox, interactions [ noteX ], Map.empty)) state
+        let connectedState, _ = connected [ readsX ] routed
+
+        let _, effects = update (Unsubscribe "counts") connectedState
+
+        closedOn "counts" connectedState effects |> should equal [ string chosen; string readsX ]
+        disconnectEffects effects |> should equal [ readsX ]
+
+    [<Fact>]
+    let ``At most a few relays of a user are asked, and at most a few relays in all`` () =
+        let users = [ for _ in 1 .. Outbox.maxRoutedRelays + 5 -> SecretKey.createNewRandom () ]
+        let many = [ for i in 1 .. 6 -> Uri $"wss://r{i}.example.com" ]
+        let withLists =
+            users
+            |> List.mapi (fun i secret -> i, secret)
+            |> List.fold (fun s (i, secret) ->
+                let relays = if i = 0 then many else [ Uri $"wss://only-{i}.example.com" ]
+                fst (update (EventReceived (chosen, "metadata", relayListOf secret [ for uri in relays -> uri, "write" ])) s))
+                (State.empty dummyConnector)
+        let first = [ Nostra.Client.Request.Filter.all |> Nostra.Client.Request.Filter.authors [ SecretKey.getPubKey users.Head ] ]
+        let all = [ Nostra.Client.Request.Filter.all |> Nostra.Client.Request.Filter.authors (users |> List.map SecretKey.getPubKey) ]
+
+        let firstRoutes = Outbox.readRoutes withLists.Users (fun _ -> None) Map.empty first
+        let allRoutes = Outbox.readRoutes withLists.Users (fun _ -> None) Map.empty all
+
+        firstRoutes.Routes.Count |> should equal Outbox.relaysPerUser
+        allRoutes.Routes.Count |> should equal Outbox.maxRoutedRelays
+
+
+type ``Subscriptions whose events are not stored``() =
+
+    let chosen = Uri "wss://chosen.example.com"
+    let notStored = { SubscriptionOptions.defaults with Stored = false }
+
+    let persisted effects = effects |> List.exists (function PersistEvent _ -> true | _ -> false)
+
+    /// An account that follows someone, a relay the application chose, and a subscription whose
+    /// events are not stored
+    let world () =
+        let account = SecretKey.createNewRandom ()
+        let followed = SecretKey.createNewRandom ()
+        let follows = createContactsEvent account [ SecretKey.getPubKey followed ]
+        let state, _ =
+            updateAll [
+                ConnectToRelay chosen
+                RelayConnected (chosen, createMockClient ())
+                AddAccount (SecretKey.getPubKey account)
+                EventReceived (chosen, "metadata", follows)
+                SubscribeWith (Application, "counts", notStored, [ Nostra.Client.Request.Filter.all ], Map.empty) ] (State.empty dummyConnector)
+        account, followed, state
+
+    [<Fact>]
+    let ``What strangers did is held, not stored`` () =
+        let _, _, state = world ()
+        let reaction = Event.createNote "+" |> fun note -> { note with Kind = Kind.Reaction } |> Event.sign (SecretKey.createNewRandom ())
+
+        let received, effects = update (EventReceived (chosen, "counts", reaction)) state
+
+        persisted effects |> should equal false
+        EventIndex.contains reaction.Id received.Events |> should equal true
+
+    [<Fact>]
+    let ``What the accounts did, what tags them and what the authors they follow did is stored`` () =
+        let account, followed, state = world ()
+        let accountKey = AuthorId.toHex (SecretKey.getPubKey account)
+        let own = Event.createNote "mine" |> Event.sign account
+        let tagging = { Event.createNote "hi" with Tags = [ Tag.create "p" [ accountKey ] ] } |> Event.sign (SecretKey.createNewRandom ())
+        let byFollowed = Event.createNote "theirs" |> Event.sign followed
+
+        [ own; tagging; byFollowed ]
+        |> List.map (fun event -> update (EventReceived (chosen, "counts", event)) state |> snd |> persisted)
+        |> should equal [ true; true; true ]
+
+    [<Fact>]
+    let ``Other subscriptions' events are stored as before`` () =
+        let _, _, state = world ()
+        let note = Event.createNote "anyone" |> Event.sign (SecretKey.createNewRandom ())
+
+        let _, effects = update (EventReceived (chosen, "feed", note)) state
+
+        persisted effects |> should equal true
 
 
 type ``New relay connection syncs subscriptions``() =

@@ -559,12 +559,16 @@ module RelayPage =
                 match owner with
                 | Nostra.Ndk.RelayPool.Account account -> $"For {authorName store account}"
                 | _ -> "For the app"
-            if subscription.Named then $"{forWhom}, sent here as a relay it names" else forWhom
+            // The outbox model sends a relay only its part of the filters
+            let routed = not (obj.ReferenceEquals (subscription.Filters, subscription.Subscription.Filters))
+            if not subscription.Named then forWhom
+            elif routed then $"{forWhom}, sent here as a relay the authors it asks about use (NIP-65)"
+            else $"{forWhom}, sent here as a relay it names"
 
-    // A subscription: what it is for, its id, its filters, what the relay did with it, and the
-    // request the relay got, shown on demand
+    // A subscription: what it is for, its id, the filters the relay got, what the relay did with
+    // it, and the request the relay got, shown on demand
     let private subscriptionItem (store: DomainStore) (shownRequests: Set<string>) (subscription: Nostra.Ndk.State.RelaySubscription) dispatch : IView =
-        let filters = subscription.Subscription.Filters
+        let filters = subscription.Filters
         let shown = shownRequests.Contains subscription.Id
         let purpose = NostrService.subscriptionPurpose subscription.Id
         Border.create [

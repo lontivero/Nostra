@@ -207,6 +207,25 @@ module NdkClient =
         ndk.Owners[subscriptionId] <- account
         ndk.Library.SubscribeOn owner subscriptionId (namedRelays relays) filters
 
+    /// Like `subscribe`, with Ndk's options (`State.SubscriptionOptions`): relays it names (valid
+    /// websocket URLs among them), the outbox model, whether what it brings is stored
+    let subscribeWith (account: AuthorId option) (subscriptionId: SubscriptionId) (options: State.SubscriptionOptions) (filters: SubscriptionFilter list) (ndk: NdkClient) =
+        let owner =
+            match account with
+            | Some account -> RelayPool.Account account
+            | None -> RelayPool.Application
+        let relays = options.Relays |> List.map string |> namedRelays
+        ndk.Owners[subscriptionId] <- account
+        ndk.Library.SubscribeWith owner subscriptionId { options with Relays = relays } filters
+
+    /// Like `subscribeOn`, and also where the outbox model (NIP-65) says what it asks for is:
+    /// Ndk sends each of those relays its part of the filters (an author's events where they
+    /// write, what answers a note where its author reads and where it was seen, what tags a user
+    /// where they read), routes it again as relay lists arrive, and asks for those it lacks
+    let subscribeByOutbox (account: AuthorId option) (subscriptionId: SubscriptionId) (relays: string list) (filters: SubscriptionFilter list) (ndk: NdkClient) =
+        let named = relays |> List.choose tryUri
+        subscribeWith account subscriptionId { State.SubscriptionOptions.defaults with Relays = named; Outbox = true } filters ndk
+
     /// Subscribes on these relays alone, which Ndk connects for the subscription while it is open
     /// if nothing else has: to read the notes one relay has, for example. `account` is who the
     /// app asks for, which the callbacks get; the subscription does not go to its relays.

@@ -68,21 +68,6 @@ module Thread =
 
     // ---- What the thread shows ----
 
-    // The replies under a note, depth first, each reply's own replies under it, oldest first.
-    // Event ids are hashes of their content, so replies cannot form a cycle; the depth is
-    // bounded all the same.
-    // An article's replies are the comments on any of its versions
-    let rec private replyTree (feed: Feed.Model) (depth: int) (note: FeedEvent) : (int * FeedEvent) list =
-        if depth > 64 then []
-        else
-            (NoteInteractions.ofEvent note feed.Interactions).Replies
-            |> Set.toList
-            |> List.choose (fun key -> feed.EventCache |> Map.tryFind key)
-            // A muted reply is hidden, and the replies under it with it
-            |> List.filter (Feed.isMuted feed >> not)
-            |> List.sortBy _.CreatedAt
-            |> List.collect (fun reply -> (depth, reply) :: replyTree feed (depth + 1) reply)
-
     let private nameOf (profile: UserProfile option) (author: AuthorId) =
         profile
         |> Option.bind (fun p -> p.DisplayName |> Option.orElse p.Name)
@@ -167,7 +152,7 @@ module Thread =
         // Whether the account follows them: their picture has the badge
         let followed (author: AuthorId option) = author |> Option.exists (Feed.follows feed)
         let interactions = NoteInteractions.ofEvent note feed.Interactions
-        let replies = replyTree feed 0 note
+        let replies = Feed.replyTree feed 0 note
         let zaps = interactions.Zaps |> Map.values |> Seq.sortByDescending _.Sats |> List.ofSeq
         let reactions = interactions.Reactions |> Map.values |> Seq.sortByDescending _.CreatedAt |> List.ofSeq
         let reposts = interactions.Reposts |> Map.values |> Seq.sortByDescending _.CreatedAt |> List.ofSeq
@@ -305,7 +290,7 @@ module Thread =
     /// reacts with it, or takes back the account's reaction when it is that emoji.
     let private statsBar (focus: Focus) feedDispatch =
         let note = focus.Card.Event
-        let yours = focus.Card.YourReaction
+        let yours = Feed.yourReactionTo focus.Card note
         let yourEmoji = yours |> Option.map NoteInteractions.emoji
         let yourPicture = yours |> Option.bind _.EmojiPicture
         let pictures = focus.Card.Pictures.NotePictures
