@@ -44,10 +44,6 @@ module NostrService =
     let isNote (event: Event) =
         event.Kind = Kind.Text || event.Kind = Kind.Repost
 
-    /// Whether a kind is a repost (NIP-18): of a text note (kind 6), or of another event, such
-    /// as an article (a generic repost, kind 16). A card draws either with what it shares.
-    let isRepost (kind: Kind) = kind = Kind.Repost || kind = Kind.GenericRepost
-
     /// Whether a note can show the event when it quotes it: a note, a highlight (NIP-84), a
     /// comment (NIP-22) or an article (NIP-23)
     let isQuotable (event: Event) =
@@ -57,103 +53,38 @@ module NostrService =
     let isReply (event: Event) =
         event.Kind = Kind.Text && (ThreadTags.parent event.Tags).IsSome
 
-    /// The note a repost (NIP-18) reposts: the one its "e" tag names, or else the one its
-    /// content embeds. Its content may also be empty, or the note's id only.
-    let repostedNote (repost: Event) : EventId option =
-        repost.Tags
-        |> List.tryPick (function
-            | Tag ("e", eventId :: _) -> EventId.parse eventId |> Result.toOption
-            | _ -> None)
-        |> Option.orElse (
-            Decode.fromString Event.Decode.event repost.Content
-            |> Result.toOption
-            |> Option.map _.Id)
-
-    /// The event a repost holds in its content (NIP-18 allows it), when it is the one its "e"
-    /// tag names and its signature holds: no relay need be asked for it
-    let repostedEventOf (repost: Event) : Event option =
-        match Decode.fromString Event.Decode.event repost.Content with
-        | Ok reposted when repostedNote repost |> Option.exists (fun id -> EventId.toHex id = EventId.toHex reposted.Id) && Event.verify reposted ->
-            Some reposted
-        | _ -> None
-
+    /// What a repost (NIP-18) shares, for the note it counts for
     let repostOf (repost: Event) : NoteRepost option =
-        repostedNote repost
+        Repost.sharedEvent repost
         |> Option.map (fun note -> { Id = repost.Id; Note = note; Author = repost.PubKey; CreatedAt = repost.CreatedAt })
 
     /// The first value of an event's first tag with this name
     let private tagValue (name: string) (event: Event) =
         event.Tags |> List.tryPick (function Tag (key, value :: _) when key = name && value <> "" -> Some value | _ -> None)
 
-    /// A reaction (NIP-25) names the note it reacts to in its last "e" tag, and its address in an
-    /// "a" tag when it has one (an article). A custom emoji (NIP-30) has its picture in an
-    /// "emoji" tag.
+    /// A reaction (NIP-25), for the note it reacts to (`Reaction.reactedEvent`) and its address
+    /// when it has one (an article)
     let reactionOf (reaction: Event) : Reaction option =
-        Tag.findEvents reaction.Tags
-        |> List.tryLast
+        Nostra.Reaction.reactedEvent reaction
         |> Option.map (fun note ->
             { Id = reaction.Id
               Note = note
               Author = reaction.PubKey
               Content = reaction.Content
-              EmojiPicture = CustomEmoji.ofReaction reaction.Content reaction.Tags |> Option.map snd
+              EmojiPicture = Nostra.Reaction.emojiPicture reaction
               CreatedAt = reaction.CreatedAt
-              Address = tagValue "a" reaction })
+              Address = Nostra.Reaction.reactedAddress reaction })
 
-    /// The amount of a BOLT11 invoice, in sats. The invoice's human-readable part, before its
-    /// last "1", is "ln", the network, then the amount in bitcoin with a multiplier: m (milli),
-    /// u (micro), n (nano) or p (pico). An invoice without an amount has none.
-    let bolt11Sats (invoice: string) : int64 option =
-        let invoice = invoice.Trim().ToLowerInvariant()
-        let separator = invoice.LastIndexOf '1'
-        if separator < 0 then None
-        else
-            let hrp = Text.RegularExpressions.Regex.Match(invoice.Substring(0, separator), @"^ln(?:bcrt|bc|tbs|tb|sb)(\d+)([munp]?)$")
-            if not hrp.Success then None
-            else
-                let amount = decimal hrp.Groups[1].Value
-                let bitcoin =
-                    match hrp.Groups[2].Value with
-                    | "m" -> amount / 1_000m
-                    | "u" -> amount / 1_000_000m
-                    | "n" -> amount / 1_000_000_000m
-                    | "p" -> amount / 1_000_000_000_000m
-                    | _ -> amount
-                Some (int64 (bitcoin * 100_000_000m))
-
-    /// A zap receipt (NIP-57) names the zapped note in its "e" tag. It carries the invoice that
-    /// was paid ("bolt11") and the zap request ("description"): its author sent the zap, its
-    /// content is the comment and its "amount" tag the amount asked, in millisats. The receipt is
-    /// not checked against the zapped author's LNURL server.
-    let private zapReceipt (receipt: Event) =
-        let tagValue key =
-            receipt.Tags |> List.tryPick (function Tag (name, value :: _) when name = key -> Some value | _ -> None)
-        let request =
-            tagValue "description"
-            |> Option.bind (fun description -> Decode.fromString Event.Decode.event description |> Result.toOption)
-        let askedSats =
-            request
-            |> Option.bind (fun request ->
-                request.Tags
-                |> List.tryPick (function
-                    | Tag ("amount", millisats :: _) ->
-                        match Int64.TryParse millisats with
-                        | true, millisats -> Some (millisats / 1000L)
-                        | _ -> None
-                    | _ -> None))
-        {| Sender = request |> Option.map _.PubKey
-           Sats = tagValue "bolt11" |> Option.bind bolt11Sats |> Option.orElse askedSats
-           Comment = request |> Option.map _.Content |> Option.defaultValue ""
-           Note = Tag.findEvents receipt.Tags |> List.tryLast |}
-
+    /// A zap (NIP-57) of a note, from its receipt (`Zap.ofReceipt`): None for a zap of a profile,
+    /// or one that does not say how much
     let zapOf (receipt: Event) : Zap option =
-        let zap = zapReceipt receipt
-        match zap.Note, zap.Sats with
-        | Some note, Some sats ->
+        let zap = Nostra.Zap.ofReceipt receipt
+        match zap.Event, zap.AmountMillisats with
+        | Some note, Some millisats ->
             Some { Id = receipt.Id
                    Note = note
                    Sender = zap.Sender
-                   Sats = sats
+                   Sats = millisats / 1000L
                    Comment = zap.Comment
                    CreatedAt = receipt.CreatedAt }
         | _ -> None
@@ -166,8 +97,8 @@ module NostrService =
         Author = event.PubKey
         AuthorName = None
         Content =
-            if isRepost event.Kind then
-                repostedNote event
+            if Repost.isKind event.Kind then
+                Repost.sharedEvent event
                 |> Option.map (fun eventId -> "nostr:" + Shareable.encodeNote eventId)
                 |> Option.defaultValue ""
             elif event.Kind = Kind.Article then
@@ -191,46 +122,23 @@ module NostrService =
         Article = if event.Kind = Kind.Article then Some (Article.ofTags event.Tags) else None
         ReplyToAddress = if event.Kind = Kind.Comment then tagValue "a" event else None
         RootAddress = if event.Kind = Kind.Comment then tagValue "A" event else None
-        // Written as Event.address writes it, so that it matches the article's own
-        RepostedAddress =
-            if event.Kind = Kind.GenericRepost then
-                tagValue "a" event
-                |> Option.bind Event.parseAddress
-                |> Option.map (fun (kind, author, identifier) -> Event.address kind author identifier)
-            else None
+        RepostedAddress = Repost.sharedAddress event
     }
 
     /// The event a repost (NIP-18: of a text note, kind 6, or a generic repost, kind 16) holds in
     /// its content, when it is the one the repost names and its signature holds
-    /// (`repostedEventOf`), as a feed item: its card draws it without asking relays for it. Seen
+    /// (`Repost.heldEvent`), as a feed item: its card draws it without asking relays for it. Seen
     /// on no relay yet.
     let heldByRepost (repost: FeedEvent) : FeedEvent option =
-        if not (isRepost repost.Kind) then None
+        if not (Repost.isKind repost.Kind) then None
         else
             Decode.fromString Event.Decode.event repost.RawJson
             |> Result.toOption
-            |> Option.bind repostedEventOf
+            |> Option.bind Repost.heldEvent
             |> Option.map (toFeedEvent [])
 
-    /// The NIP-19 code other apps know an event by, which "Open with" puts after an application's
-    /// URI: a profile's npub; a replaceable or addressable event's naddr, whose newest version
-    /// they show; else its nevent, with its author (when known), its kind and two of `relays`.
-    /// `identifier` gives an addressable event's "d" tag, asked for only for one.
-    let codeFor (id: EventId) (kind: Kind) (author: AuthorId option) (identifier: unit -> string) (relays: string list) =
-        let relays = List.truncate 2 relays
-        let nevent () = Shareable.encodeNevent (id, relays, author, Some kind)
-        match author with
-        | None -> nevent ()
-        | Some author ->
-            let naddr identifier = Shareable.encodeNaddr (kind, author, identifier, relays)
-            match kind with
-            | Kind.Metadata -> Shareable.encodeNpub author
-            | Kind.Contacts -> naddr ""
-            | kind when kind >= Kind.ReplaceableStart && kind < Kind.ReplaceableEnd -> naddr ""
-            | kind when kind >= Kind.ParameterizableReplaceableStart && kind < Kind.ParameterizableReplaceableEnd -> naddr (identifier ())
-            | _ -> nevent ()
-
-    /// The code other apps know an event of the feed by (see `codeFor`)
+    /// The code other apps know an event of the feed by (`Shareable.codeFor`), with two of the
+    /// relays it was seen on
     let codeOf (event: FeedEvent) =
         // An addressable event is named by its "d" tag, which a FeedEvent keeps in its JSON only
         let identifier () =
@@ -238,7 +146,7 @@ module NostrService =
             |> Result.toOption
             |> Option.bind (fun signed -> signed.Tags |> List.tryPick (function Tag ("d", identifier :: _) -> Some identifier | _ -> None))
             |> Option.defaultValue ""
-        codeFor event.Id event.Kind (Some event.Author) identifier event.Relays
+        Shareable.codeFor event.Id event.Kind (Some event.Author) identifier (List.truncate 2 event.Relays)
 
     /// What an event received from Ndk means to the app
     let classifyEvent (relayUrl: string) (event: Event) : NostrUpdate =
@@ -305,21 +213,10 @@ module NostrService =
                 | _ -> EventId.parse quoted |> Result.toOption
             | _ -> None)
 
-    // Whose note a repost (NIP-18) shares: the author of the note its content holds, else its last
-    // "p" tag. NIP-18 gives a repost one, the note's author; a reaction copies the note's other
-    // "p" tags before it, and a client may do the same with a repost.
-    let private repostedAuthorOf (repost: Event) =
-        match Decode.fromString Event.Decode.event repost.Content with
-        | Ok note -> Some (AuthorId.toHex note.PubKey)
-        | Error _ ->
-            repost.Tags
-            |> List.choose (function Tag ("p", key :: _) -> Some (key.ToLowerInvariant()) | _ -> None)
-            |> List.tryLast
-
     /// What an event of someone else's tells the account it tags ("p"), seen on `relays`:
     /// - a note that replies (NIP-10) to the account's note or in a thread it is in, that quotes
     ///   its note, or that only names it; a comment (NIP-22);
-    /// - a repost of its note (`repostedAuthorOf`);
+    /// - a repost of its note (`Repost.sharedAuthor`);
     /// - a reaction to its note: NIP-25 makes the last "p" tag the reacted note's author, and
     ///   reactions also copy the other "p" tags of the note;
     /// - a zap of its note or of the account: the receipt's "p" tag names who was paid, and its
@@ -344,17 +241,17 @@ module NostrService =
             | Kind.Comment when byOthers ->
                 let note = toFeedEvent relays event
                 notification (Some event.PubKey) note.ReplyTo (Commented note)
-            | Kind.Repost when byOthers && repostedAuthorOf event = Some accountHex ->
-                repostedNote event
+            | Kind.Repost when byOthers && Repost.sharedAuthor event |> Option.exists (AuthorId.equals account) ->
+                Repost.sharedEvent event
                 |> Option.bind (fun note -> notification (Some event.PubKey) (Some note) Reposted)
-            | Kind.Reaction when byOthers && List.tryLast tagged = Some accountHex ->
+            | Kind.Reaction when byOthers && Nostra.Reaction.reactedAuthor event |> Option.exists (AuthorId.equals account) ->
                 reactionOf event
                 |> Option.bind (fun reaction -> notification (Some event.PubKey) (Some reaction.Note) (Reacted (NoteInteractions.emoji reaction, reaction.EmojiPicture)))
             | Kind.ZapReceipt ->
-                let zap = zapReceipt event
-                match zap.Sats with
-                | Some sats when not (zap.Sender |> Option.exists (AuthorId.equals account)) ->
-                    notification zap.Sender zap.Note (Zapped (sats, zap.Comment))
+                let zap = Nostra.Zap.ofReceipt event
+                match zap.AmountMillisats with
+                | Some millisats when not (zap.Sender |> Option.exists (AuthorId.equals account)) ->
+                    notification zap.Sender zap.Event (Zapped (millisats / 1000L, zap.Comment))
                 | _ -> None
             | Kind.Encrypted when byOthers -> notification (Some event.PubKey) None DirectMessage
             | _ -> None
@@ -429,8 +326,8 @@ module NostrService =
     let isThreadSubscription (subscriptionId: SubscriptionId) =
         subscriptionId.StartsWith "thread-"
 
-    /// Subscribes to what a thread shows of a note, and keeps the subscription open so the
-    /// thread follows what arrives:
+    /// What a thread shows of a note, which App asks relays for (`subscribeThread`) and reads
+    /// from what Ndk holds:
     /// - the replies (comments too, NIP-22), reposts, reactions and zaps that name the note;
     /// - the replies in the rest of its thread, which name the thread's root: those deeper in
     ///   the note's branch do not always name the note. Comments name the root in an "E" tag,
@@ -438,13 +335,13 @@ module NostrService =
     ///   for when the note is the root;
     /// - the note itself, so that each relay that has it sends it and is listed as one it came
     ///   from (Ndk passes it on only once, but notes every relay that sends it);
-    /// - the note it replies to, unless it is loaded, to go up the thread;
+    /// - the note it replies to (`parent`), to go up the thread;
     /// - for a thread that starts with an event with an address (an article), the comments that
     ///   name it as their root ("A"), made on any of its versions; and for that event, what names
     ///   its address ("a"): comments, replies and reactions to any of its versions (NIP-22, NIP-25).
-    /// `relays` are asked too: the ones a pasted nevent named. `address` is the note's own
-    /// (`FeedEvent.address`), `rootAddress` its thread's (`FeedEvent.threadAddress`).
-    let subscribeThread (ndk: NdkClient.NdkClient) (account: AuthorId option) (relays: string list) (note: EventId) (root: EventId option) (parent: EventId option) (address: string option) (rootAddress: string option) =
+    /// `address` is the note's own (`FeedEvent.address`), `rootAddress` its thread's
+    /// (`FeedEvent.threadAddress`).
+    let threadFilters (note: EventId) (root: EventId option) (parent: EventId option) (address: string option) (rootAddress: string option) =
         let interactionKinds = [Kind.Text; Kind.Comment; Kind.Repost; Kind.Reaction; Kind.ZapReceipt]
         let interactions =
             Filter.all
@@ -464,9 +361,14 @@ module NostrService =
             |> Filter.tags [ Tag ("E", [ EventId.toHex (root |> Option.defaultValue note) ]) ]
         let notes =
             Filter.all |> Filter.ids (note :: Option.toList parent)
+        interactions :: notes :: threadComments :: List.choose id [ threadReplies; addressed; scopeComments ]
+
+    /// Subscribes to what a thread shows of a note (`threadFilters`), and keeps the subscription
+    /// open so the thread follows what arrives. `relays` are asked too: the ones a pasted nevent
+    /// named. `parent` is the note it replies to, unless it is loaded, to go up the thread.
+    let subscribeThread (ndk: NdkClient.NdkClient) (account: AuthorId option) (relays: string list) (note: EventId) (root: EventId option) (parent: EventId option) (address: string option) (rootAddress: string option) =
         let subscriptionId = newSubscriptionId "thread"
-        let filters = interactions :: notes :: threadComments :: List.choose id [ threadReplies; addressed; scopeComments ]
-        NdkClient.subscribeOn account subscriptionId relays filters ndk
+        NdkClient.subscribeOn account subscriptionId relays (threadFilters note root parent address rootAddress) ndk
         subscriptionId
 
     /// The subscription of a note's info page: the note is already shown, so what it brings is not
@@ -519,11 +421,6 @@ module NostrService =
         | FollowedArticles -> [ Kind.Article; Kind.GenericRepost ]
         | WithHashtag _ | OnRelay _ -> [ Kind.Text ]
 
-    /// Whether a generic repost (NIP-18) shares an article: its "k" tag says the kind
-    let repostsArticle (event: Event) =
-        event.Kind = Kind.GenericRepost
-        && event.Tags |> List.exists (function Tag ("k", kind :: _) -> kind = string (int Kind.Article) | _ -> false)
-
     /// Asks the relays once for the newest notes of a list, or for those posted until a time,
     /// `count` from each relay. `relays` are asked too, as for an author the ones they write to.
     /// A hashtag is asked for as clients tag it (NIP-24: lowercase) and as it was written. A
@@ -572,28 +469,12 @@ module NostrService =
     let isLookupSubscription (subscriptionId: SubscriptionId) =
         subscriptionId.StartsWith "lookup-"
 
-    /// Whether an event kind is addressable (NIP-01): told apart by its "d" tag, as well as by
-    /// its kind and author
-    let isAddressable (kind: Kind) = int kind >= 30000 && int kind < 40000
-
     /// The filter of a note, by its id
     let noteFilter (eventId: EventId) = Filter.all |> Filter.ids [ eventId ]
 
-    /// The filter of the event an naddr names: the latest of its kind by its author, with its
-    /// "d" tag when the kind is addressable
+    /// The filter of the newest version of what an naddr names (`Filter.address`)
     let addressFilter (kind: Kind) (author: AuthorId) (identifier: string) =
-        Filter.all
-        |> Filter.kinds [kind]
-        |> Filter.authors [author]
-        |> fun filter -> if isAddressable kind then Filter.tags [ Tag ("d", [identifier]) ] filter else filter
-        |> Filter.limit 1
-
-    /// Whether an event is the one an naddr names, in one of its versions
-    let isAt (kind: Kind) (author: AuthorId) (identifier: string) (event: Event) =
-        event.Kind = kind
-        && AuthorId.equals event.PubKey author
-        && (not (isAddressable kind)
-            || (event.Tags |> List.tryPick (function Tag ("d", value :: _) -> Some value | _ -> None) |> Option.defaultValue "") = identifier)
+        Filter.all |> Filter.address kind author identifier |> Filter.limit 1
 
     /// Asks for a note (or an naddr's event) once: on the relays the app reads, and on `relays`,
     /// which Ndk connects for it. Closed once every relay has answered.
@@ -807,9 +688,7 @@ module NostrService =
     /// The relays an author receives private messages on, from the newest list Ndk holds of
     /// theirs (kind 10050). None: Ndk has no list, and they cannot receive any.
     let messageRelaysOf (author: AuthorId) (ndk: NdkClient.NdkClient) =
-        // Newest first
-        NdkClient.events ndk
-        |> List.tryFind (fun event -> event.Kind = Kind.DirectMessageRelays && AuthorId.equals event.PubKey author)
+        NdkClient.tryLatest Kind.DirectMessageRelays author "" ndk
         |> Option.map (fun event -> PrivateMessage.Relays.relays event.Tags)
 
     /// Whether a gift wrap is for the account: its "p" tag names it
@@ -910,13 +789,7 @@ module NostrService =
         | ReplaceableList (kind, tags, content, createdAt) ->
             { Event.create kind tags content with CreatedAt = createdAt }
         | Reaction (note, relayHint, content, emojiPicture) ->
-            let reaction = Event.createReaction note relayHint content
-            // A custom emoji has its picture in an "emoji" tag, which is the reaction's only one
-            let shortcode = content.Trim().Trim ':'
-            match emojiPicture with
-            | Some picture when content.Trim() = $":{shortcode}:" && CustomEmoji.isShortcode shortcode ->
-                { reaction with Tags = reaction.Tags @ [ CustomEmoji.tag shortcode picture ] }
-            | _ -> reaction
+            Nostra.Reaction.create note relayHint content emojiPicture
         | Deletion events ->
             Event.createDeletionRequest events ""
         |> withProofOfWork
@@ -941,7 +814,6 @@ module NostrService =
             return Error ("no media server took it: " + String.concat "; " answers)
     }
 
-    /// Fetch NIP-11 relay information document
     // One client for every picture, so their connections are reused
     let private pictureClient = lazy (new HttpClient(Timeout = TimeSpan.FromSeconds 30.0))
 
@@ -965,96 +837,28 @@ module NostrService =
             return Error ex.Message
     }
 
-    let private relayDocumentClient =
-        lazy (
-            let client = new HttpClient(Timeout = TimeSpan.FromSeconds 10.0)
-            client.DefaultRequestHeaders.Add("Accept", "application/nostr+json")
-            // Some relays (nostr.wine) refuse a request without one
-            client.DefaultRequestHeaders.Add("User-Agent", "Nostra/1.0")
-            client)
+    // One client for every relay document: Nostra sends the headers relays want
+    let private relayDocumentClient = lazy (new HttpClient(Timeout = TimeSpan.FromSeconds 10.0))
 
-    /// A relay's information document (NIP-11), and its JSON, indented. A relay answers with it
-    /// at its address over http, to a request that accepts application/nostr+json.
+    /// A relay's information document (NIP-11, `RelayInformation.fetch`), and its JSON, indented
     let fetchRelayDocument (relayUrl: string) = async {
-        match RelayInformation.documentUrl relayUrl with
-        | None -> return Error "its address is not a relay's (wss:// or ws://)"
-        | Some url ->
-            try
-                let! response = relayDocumentClient.Value.GetAsync url |> Async.AwaitTask
-                if response.IsSuccessStatusCode then
-                    let! json = response.Content.ReadAsStringAsync() |> Async.AwaitTask
-                    match RelayInformation.parse json with
-                    | Ok document ->
-                        let indented = Decode.fromString Decode.value json |> Result.map (Encode.toString 2) |> Result.defaultValue json
-                        return Ok (document, indented)
-                    | Error _ -> return Error "it answered with something that is not a relay information document"
-                else
-                    return Error $"it answered {int response.StatusCode} {response.ReasonPhrase}"
-            with
-            | :? Threading.Tasks.TaskCanceledException -> return Error "it did not answer in time"
-            | ex -> return Error (ex.GetBaseException().Message)
+        match! RelayInformation.fetch relayDocumentClient.Value relayUrl with
+        | Ok (document, json) ->
+            let indented = Decode.fromString Decode.value json |> Result.map (Encode.toString 2) |> Result.defaultValue json
+            return Ok (document, indented)
+        | Error reason -> return Error reason
     }
 
-    /// Check if a string looks like a NIP-05 identifier (contains @)
-    let isNip05Identifier (query: string) =
-        query.Contains("@") && not (query.StartsWith("@"))
+    // One client for every NIP-05 lookup. It follows no redirection, which NIP-05 forbids
+    // (`Nip05.lookup` refuses one too).
+    let private nip05Client =
+        lazy (new HttpClient(new HttpClientHandler(AllowAutoRedirect = false), Timeout = TimeSpan.FromSeconds 10.0))
 
-    /// Parse a NIP-05 identifier into (name, domain)
-    let parseNip05 (identifier: string) =
-        let parts = identifier.Split('@')
-        if parts.Length = 2 then
-            let name = if parts.[0] = "_" then "_" else parts.[0].ToLowerInvariant()
-            let domain = parts.[1].ToLowerInvariant()
-            Some (name, domain)
-        else
-            None
-
-    /// The NIP-05 address typed (name@domain, or a domain's "_@domain"), lowercase, with "@"
-    /// before it or not: none when the text is not one
-    let tryNip05Address (text: string) =
-        let address = text.Trim().TrimStart('@').ToLowerInvariant()
-        match parseNip05 address with
-        | Some (name, domain) when name <> "" && domain.Contains '.' && not (domain.StartsWith '.') && not (domain.EndsWith '.')
-                                   && not (address |> Seq.exists Char.IsWhiteSpace) ->
-            Some address
-        | _ -> None
-
-    /// Lookup a NIP-05 identifier and return the associated public key
-    let lookupNip05 (identifier: string) = async {
-        match parseNip05 identifier with
-        | None -> return Error "Invalid NIP-05 identifier format"
-        | Some (name, domain) ->
-            try
-                use client = new HttpClient()
-                client.Timeout <- TimeSpan.FromSeconds(10.0)
-                client.DefaultRequestHeaders.Add("User-Agent", "Nostra/1.0")
-
-                let url = $"https://{domain}/.well-known/nostr.json?name={name}"
-                let! response = client.GetAsync(url) |> Async.AwaitTask
-
-                if response.IsSuccessStatusCode then
-                    let! content = response.Content.ReadAsStringAsync() |> Async.AwaitTask
-
-                    // Parse the JSON: {"names": {"username": "hex_pubkey"}}
-                    let decoder =
-                        Decode.field "names" (Decode.dict Decode.string)
-
-                    match Decode.fromString decoder content with
-                    | Ok names ->
-                        match Map.tryFind name names with
-                        | Some hexPubKey ->
-                            match parseAuthorId hexPubKey with
-                            | Ok author -> return Ok author
-                            | Error e -> return Error $"Invalid public key in NIP-05 response: {e}"
-                        | None ->
-                            return Error $"Name '{name}' not found at {domain}"
-                    | Error e ->
-                        return Error $"Failed to parse NIP-05 response: {e}"
-                else
-                    return Error $"NIP-05 lookup failed: HTTP {int response.StatusCode}"
-            with ex ->
-                return Error $"NIP-05 lookup failed: {ex.GetBaseException().Message}"
-    }
+    /// The key a NIP-05 address names (`Nip05.parse`), asked of its domain (`Nip05.lookup`)
+    let lookupNip05 (address: string) =
+        match Nip05.parse address with
+        | Some address -> Nip05.lookup nip05Client.Value address
+        | None -> async { return Error $"{address} is not a NIP-05 address (name@domain)" }
 
     // URL Preview types and functions
     type UrlPreviewData = {

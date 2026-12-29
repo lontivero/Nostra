@@ -279,10 +279,12 @@ module NdkClient =
     let tryUser (author: AuthorId) (ndk: NdkClient) =
         users ndk |> Map.tryFind (AuthorId.toBytes author)
 
-    /// Every event Ndk holds, newest first. Ndk never passes the events it loaded from its
-    /// store to the event listener (relays sending them again are ignored as already seen),
-    /// so the app reads stored data from here and from `users`.
-    let events (ndk: NdkClient) = ndk.Library.GetEvents ()
+    /// The events Ndk holds that match any of these filters, newest first, each filter's limit
+    /// applied to what it matches: what relays holding them would send (Ndk's `EventIndex.query`).
+    /// Ndk never passes the events it loaded from its store to the event listener (relays
+    /// sending them again are ignored as already seen), so the app reads stored data from here
+    /// and from `users`. A filter that names no authors (`Filter.authors []`) asks for everyone's.
+    let query (filters: SubscriptionFilter list) (ndk: NdkClient) = ndk.Library.Query filters
 
     /// The events of these that the spam filter accepts now. Ndk holds events that came before
     /// the filter, or before the web of trust it goes by: what the app shows of them unasked for
@@ -290,9 +292,12 @@ module NdkClient =
     let accepted (events: Event list) (ndk: NdkClient) =
         if events.IsEmpty then [] else ndk.Library.Accepted events
 
-    let tryEvent (eventId: EventId) (ndk: NdkClient) =
-        let wanted = EventId.toBytes eventId
-        events ndk |> List.tryFind (fun event -> EventId.toBytes event.Id = wanted)
+    let tryEvent (eventId: EventId) (ndk: NdkClient) = ndk.Library.TryGetEvent eventId
+
+    /// The newest version Ndk holds of a replaceable or addressable event, by its kind, author
+    /// and "d" ("" for a replaceable kind: an account's lists, a profile), as `Event.replaces` judges
+    let tryLatest (kind: Kind) (author: AuthorId) (identifier: string) (ndk: NdkClient) =
+        ndk.Library.TryGetLatest kind author identifier
 
     /// Whether this profile, follow list or relay list is the newest of its author's that Ndk
     /// received: relays may send older versions, which must not replace it. Ndk publishes its
@@ -308,7 +313,7 @@ module NdkClient =
         let state = ndk.Library.GetState ()
         { Relays = state.RelayPool.Relays |> Map.map (fun _ relay -> relay.Status)
           Subscriptions = state.Subscriptions.Count
-          StoredEvents = state.Events.Length
+          StoredEvents = EventIndex.count state.Events
           RelaySubscriptions =
             state.RelayPool.Relays
             |> Map.filter (fun _ relay -> relay.Status = RelayPool.Connected)

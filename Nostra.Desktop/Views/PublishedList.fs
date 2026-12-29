@@ -24,6 +24,8 @@ module PublishedList =
         Content: string
         /// When the version shown was published; None while none is known
         PublishedAt: DateTime option
+        /// The id of the version shown; None while it is a change made here, not signed yet
+        PublishedId: EventId option
         Status: AccountList.Status
         /// What became of the version last published or broadcast from here
         Delivery: string option
@@ -33,6 +35,7 @@ module PublishedList =
         Tags = []
         Content = ""
         PublishedAt = None
+        PublishedId = None
         Status = AccountList.Searching
         Delivery = None
     }
@@ -60,14 +63,14 @@ module PublishedList =
     let change (tags: Tag list) (content: string) (model: Model) : (Model * DateTime) option =
         if not (isEditable model) || (tags = model.Tags && content = model.Content) then None
         else
-            let publishedAt = AccountList.publicationTime DateTime.UtcNow model.PublishedAt
-            Some ({ model with Tags = tags; Content = content; PublishedAt = Some publishedAt; Delivery = None }, publishedAt)
+            let publishedAt = Event.replacementTime DateTime.UtcNow model.PublishedAt
+            Some ({ model with Tags = tags; Content = content; PublishedAt = Some publishedAt; PublishedId = None; Delivery = None }, publishedAt)
 
     /// A version of the list, from Ndk's store, a relay or here. Only a newer one replaces the one
     /// shown: relays send outdated ones.
     let receive (event: Event) (model: Model) =
-        if AccountList.isNewer event model.PublishedAt then
-            { model with Tags = event.Tags; Content = event.Content; PublishedAt = Some event.CreatedAt }
+        if AccountList.isNewer event model.PublishedAt model.PublishedId then
+            { model with Tags = event.Tags; Content = event.Content; PublishedAt = Some event.CreatedAt; PublishedId = Some event.Id }
         else
             model
 

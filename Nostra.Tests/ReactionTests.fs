@@ -51,3 +51,42 @@ type ``Reactions (NIP-25) and deletion requests (NIP-09)``() =
             Tag ("e", [ EventId.toHex second.Id; ""; AuthorId.toHex second.PubKey ])
             Tag ("e", [ EventId.toHex first.Id ]) ]
         Tag.findEvents tags |> List.map EventId.toHex |> should equal [ EventId.toHex first.Id; EventId.toHex second.Id ]
+
+type ``Reading reactions (NIP-25)``() =
+
+    [<Fact>]
+    let ``The event reacted to and its author are the last "e" and "p" tags`` () =
+        let liked, other = note (), note ()
+        let reaction =
+            Event.create Kind.Reaction
+                [ Tag ("e", [ EventId.toHex other.Id ])
+                  Tag ("p", [ AuthorId.toHex other.PubKey ])
+                  Tag ("e", [ EventId.toHex liked.Id ])
+                  Tag ("p", [ AuthorId.toHex liked.PubKey ]) ]
+                "+"
+            |> Event.sign (SecretKey.createNewRandom ())
+        Reaction.reactedEvent reaction |> Option.map EventId.toHex |> should equal (Some (EventId.toHex liked.Id))
+        Reaction.reactedAuthor reaction |> Option.map AuthorId.toHex |> should equal (Some (AuthorId.toHex liked.PubKey))
+        Reaction.reactedAddress reaction |> should equal (None: string option)
+
+    [<Fact>]
+    let ``A reaction to an article names its address`` () =
+        let article = Event.create Kind.Article [ Tag ("d", [ "my-article" ]) ] "# Title" |> Event.sign (SecretKey.createNewRandom ())
+        let reaction = Event.createReaction article "" "+" |> Event.sign (SecretKey.createNewRandom ())
+        Reaction.reactedAddress reaction |> should equal (Event.addressOf article)
+
+    [<Fact>]
+    let ``A custom emoji reaction gives its picture in an "emoji" tag`` () =
+        let liked = note ()
+        let picture = "https://example.com/soapbox.png"
+        let reaction = Reaction.create liked "" ":soapbox:" (Some picture)
+        reaction.Content |> should equal ":soapbox:"
+        reaction.Tags |> List.last |> should equal (Tag ("emoji", [ "soapbox"; picture ]))
+        reaction |> Event.sign (SecretKey.createNewRandom ()) |> Reaction.emojiPicture |> should equal (Some picture)
+
+    [<Fact>]
+    let ``Only a shortcode gets a picture`` () =
+        let liked = note ()
+        for content in [ "🔥"; ":not a shortcode:"; "+" ] do
+            (Reaction.create liked "" content (Some "https://example.com/soapbox.png")).Tags
+            |> should equal (Event.createReaction liked "" content).Tags

@@ -418,7 +418,7 @@ module Author =
                     // Its menu is opened anywhere on the row, not on its texts alone
                     DockPanel.background Brushes.Transparent
                     // Their profile and lists only: replaceable events, which no "d" tag names
-                    DockPanel.contextMenu (Feed.openWithMenu apps (NostrService.codeFor event.Id event.Kind (Some model.Author) (fun () -> "") []))
+                    DockPanel.contextMenu (Feed.openWithMenu apps (Shareable.codeFor event.Id event.Kind (Some model.Author) (fun () -> "") []))
                     DockPanel.children [
                         Button.create [
                             Button.dock Dock.Right

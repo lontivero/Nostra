@@ -226,7 +226,7 @@ module Navigation =
             { model with NewAccountInput = text; LookingUp = None }, NoOp
         | AddAccount when model.LookingUp.IsSome -> model, NoOp
         | AddAccount ->
-            match NostrService.tryNip05Address model.NewAccountInput with
+            match Nostra.Nip05.parse model.NewAccountInput |> Option.map Nostra.Nip05.text with
             | Some address ->
                 { model with NewAccountError = None; LookingUp = Some address }, LookUpAccount address
             | None ->

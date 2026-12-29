@@ -154,12 +154,12 @@ module Search =
             match AuthorId.parse text with
             | Ok author -> Ok (Profile (author, []))
             | Error _ -> Error "That hex text is not a public key."
-        elif NostrService.isNip05Identifier text then
-            Ok (Nip05 text)
         elif text = "" then
             Error accepted
         else
-            Ok (Words text)
+            match Nostra.Nip05.parse text with
+            | Some address -> Ok (Nip05 (Nostra.Nip05.text address))
+            | None -> Ok (Words text)
 
     /// What is being looked for, as the status says it
     let private describe = function

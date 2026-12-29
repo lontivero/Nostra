@@ -359,3 +359,21 @@ module Shareable =
         |> Option.bind (function
             | NAddr (kind, author, identifier, relays) -> Some (kind, author, identifier, relays)
             | _ ->  None)
+
+    /// The code other apps know an event by: a profile's npub; a replaceable or addressable
+    /// event's naddr, whose newest version they show; else its nevent, with its kind, `relays`
+    /// and its author when given. Without one (a zap receipt's is the payee's Lightning server),
+    /// it is the nevent. `identifier` gives an addressable event's "d" tag, asked for only for one.
+    let codeFor (id: EventId) (kind: Kind) (author: AuthorId option) (identifier: unit -> string) (relays: string list) =
+        let nevent () = encodeNevent (id, relays, author, Some kind)
+        match author with
+        | None -> nevent ()
+        | Some author when kind = Kind.Metadata -> encodeNpub author
+        | Some author when Kind.isReplaceable kind -> encodeNaddr (kind, author, "", relays)
+        | Some author when Kind.isAddressable kind -> encodeNaddr (kind, author, identifier (), relays)
+        | Some _ -> nevent ()
+
+    /// The code other apps know an event by (`codeFor`), seen on `relays`
+    let codeOf (event: Event) (relays: string list) =
+        let identifier () = event.Tags |> List.tryPick (function Tag ("d", identifier :: _) -> Some identifier | _ -> None) |> Option.defaultValue ""
+        codeFor event.Id event.Kind (Some event.PubKey) identifier relays

@@ -52,6 +52,20 @@ module Bolt11 =
                 Some (Some (int64 (value * millisatsPer[multiplier])))
             | _ -> None
 
+    /// The amount an invoice asks for, in millisats, read from its prefix alone ("lnbc21210n":
+    /// 2,121,000): neither its checksum nor its signature is checked, which `parse` does. None
+    /// when the payer says how much, or the prefix is not an invoice's. For an invoice a wallet
+    /// has paid already, such as a zap receipt's (NIP-57).
+    let amountMillisats (text: string) : int64 option =
+        let text = if isNull text then "" else text.Trim().ToLowerInvariant()
+        let text = if text.StartsWith "lightning:" then text.Substring 10 else text
+        let separator = text.LastIndexOf '1'
+        if separator < 1 then None
+        else
+            let prefix = prefixRegex.Match(text.Substring(0, separator))
+            if not prefix.Success then None
+            else amountOf prefix.Groups["amount"].Value prefix.Groups["multiplier"].Value |> Option.flatten
+
     // A number written in 5-bit words, big-endian. Too many words for an int64 make it None.
     let private numberOf (words: byte list) =
         if words.Length > 12 then None

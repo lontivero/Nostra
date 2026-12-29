@@ -60,16 +60,6 @@ module EventStore =
         Save = fun _ -> ()
     }
 
-    /// `replaces`, for events known by their date and id
-    let replacesAt (newerAt: DateTime, newerId: EventId) (olderAt: DateTime, olderId: EventId) =
-        newerAt > olderAt || (newerAt = olderAt && EventId.toHex newerId < EventId.toHex olderId)
-
-    /// Whether `newer` replaces `older`, two replaceable events (NIP-01: profiles, follow lists,
-    /// relay lists...) of one author and kind: the later one does, and of two made in the same
-    /// second, the one with the lower id
-    let replaces (newer: Event) (older: Event) =
-        replacesAt (newer.CreatedAt, newer.Id) (older.CreatedAt, older.Id)
-
     /// What a replaceable event replaces: its author's event of the same kind
     let private replaceableKey (event: Event) =
         AuthorId.toHex event.PubKey, event.Kind
@@ -102,7 +92,7 @@ module EventStore =
         let isNewest (event: Event) =
             if Event.isReplaceable event then
                 match newest.TryGetValue (replaceableKey event) with
-                | true, current -> not (replaces current event)
+                | true, current -> not (Event.replaces current event)
                 | _ -> true
             else
                 true
@@ -177,6 +167,167 @@ module EventStore =
             LoadAll = loadEvents
             Save = saveEvent
         }
+
+
+// ============================================================================
+// EVENT INDEX - The events Ndk holds, found as relays find them for a filter
+// ============================================================================
+/// The events Ndk holds, newest first, found by their id, author, kind and single-letter tags,
+/// as a relay finds them for a filter (NIP-01). It is immutable: the state published after each
+/// message holds its own, which readers query while the agent goes on.
+///
+/// The tags of follow lists (kind 3) are not indexed: each names hundreds of authors, and
+/// 1,813 of them held 1,085,000 of the 1,195,000 tags of a store of 24,700 events. A filter by
+/// tag that does not leave kind 3 out looks through the follow lists as well.
+module EventIndex =
+
+    /// Events, newest first, and how many
+    type Bucket = { Count: int; Events: Event list }
+
+    type EventIndex =
+        private
+            { ById: Map<string, Event>
+              All: Bucket
+              ByAuthor: Map<string, Bucket>
+              ByKind: Map<Kind, Bucket>
+              /// By the tag's name, then its first value
+              ByTag: Map<string, Map<string, Bucket>> }
+
+    let private emptyBucket = { Count = 0; Events = [] }
+
+    let empty =
+        { ById = Map.empty; All = emptyBucket; ByAuthor = Map.empty; ByKind = Map.empty; ByTag = Map.empty }
+
+    /// Puts an event among events newest first, after those of its time. An event newer than
+    /// all, as most are, goes first at once.
+    let insertSorted (event: Event) (events: Event list) =
+        let rec insert (newer: Event list) (rest: Event list) =
+            match rest with
+            | head :: tail when head.CreatedAt >= event.CreatedAt -> insert (head :: newer) tail
+            | _ -> List.fold (fun events newer -> newer :: events) (event :: rest) newer
+        insert [] events
+
+    let private insert (event: Event) (bucket: Bucket option) =
+        let bucket = bucket |> Option.defaultValue emptyBucket
+        Some { Count = bucket.Count + 1; Events = insertSorted event bucket.Events }
+
+    /// The tags of an event the index finds it by: each single-letter name and first value once,
+    /// none of a follow list's
+    let private indexedTags (event: Event) =
+        if event.Kind = Kind.Contacts then []
+        else
+            event.Tags
+            |> List.choose (function Tag (name, value :: _) when name.Length = 1 -> Some (name, value) | _ -> None)
+            |> List.distinct
+
+    let tryFind (eventId: EventId) (index: EventIndex) =
+        index.ById |> Map.tryFind (EventId.toHex eventId)
+
+    let contains (eventId: EventId) (index: EventIndex) =
+        index.ById.ContainsKey (EventId.toHex eventId)
+
+    /// How many events it holds
+    let count (index: EventIndex) = index.All.Count
+
+    /// Every event it holds, newest first
+    let toList (index: EventIndex) = index.All.Events
+
+    /// Adds an event. An event it holds already is not added again.
+    let add (event: Event) (index: EventIndex) =
+        let id = EventId.toHex event.Id
+        if index.ById.ContainsKey id then index
+        else
+            { ById = index.ById |> Map.add id event
+              All = (insert event (Some index.All)).Value
+              ByAuthor = index.ByAuthor |> Map.change (AuthorId.toHex event.PubKey) (insert event)
+              ByKind = index.ByKind |> Map.change event.Kind (insert event)
+              ByTag =
+                indexedTags event
+                |> List.fold (fun byTag (name, value) ->
+                    byTag |> Map.change name (fun byValue ->
+                        byValue |> Option.defaultValue Map.empty |> Map.change value (insert event) |> Some))
+                    index.ByTag }
+
+    /// An index of these events. Added oldest first, each goes first in its lists at once.
+    let ofList (events: Event list) =
+        events |> List.sortBy _.CreatedAt |> List.fold (fun index event -> add event index) empty
+
+    /// Two lists of events newest first made one, newest first
+    let private mergeTwo (first: Event list) (second: Event list) =
+        let rec merge (first: Event list) (second: Event list) (merged: Event list) =
+            match first, second with
+            | [], rest | rest, [] -> List.fold (fun rest event -> event :: rest) rest merged
+            | a :: firstRest, b :: secondRest ->
+                if a.CreatedAt >= b.CreatedAt then merge firstRest second (a :: merged)
+                else merge first secondRest (b :: merged)
+        merge first second []
+
+    /// Events of several lists newest first, each once, newest first. They are merged two by
+    /// two: each event is compared about log2(lists) times.
+    let private merge (lists: Event list list) =
+        let rec rounds (lists: Event list list) =
+            match lists with
+            | [] -> []
+            | [ events ] -> events
+            | lists ->
+                lists
+                |> List.chunkBySize 2
+                |> List.map (function [ first; second ] -> mergeTwo first second | chunk -> List.concat chunk)
+                |> rounds
+        match lists with
+        | [ events ] -> events
+        | lists ->
+            // An event is in several lists when it has several of the tags asked for
+            let seen = HashSet<Event>(HashIdentity.Reference)
+            rounds lists |> List.filter seen.Add
+
+    /// The events that may match a filter, newest first: the ones of its ids, or else of the
+    /// fewest among those of its authors, of its kinds and of each tag it names. Each holds every
+    /// event that matches, so the choice changes only how many are looked through. A filter of
+    /// thousands of authors (a feed's) does not look them up when its kinds or a tag hold fewer
+    /// events than it names authors: the lookups would cost more.
+    let private candidates (filter: SubscriptionFilter) (index: EventIndex) : Event list =
+        if not filter.Ids.IsEmpty then
+            filter.Ids
+            |> List.choose (fun eventId -> tryFind eventId index)
+            |> List.distinctBy (fun event -> EventId.toHex event.Id)
+            |> List.sortByDescending _.CreatedAt.Ticks
+        else
+            let bucketsOf (keys: 'key list) (map: Map<'key, Bucket>) = keys |> List.distinct |> List.choose (fun key -> Map.tryFind key map)
+            let followLists = lazy (bucketsOf [ Kind.Contacts ] index.ByKind)
+            let size (buckets: Bucket list) = List.sumBy _.Count buckets
+            let others =
+                [ if not filter.Kinds.IsEmpty then bucketsOf filter.Kinds index.ByKind
+                  for name, values in Filter.tagConditions filter do
+                      if name.Length = 1 then
+                          let tagged = index.ByTag |> Map.tryFind name |> Option.map (bucketsOf values) |> Option.defaultValue []
+                          if filter.Kinds.IsEmpty || List.contains Kind.Contacts filter.Kinds then tagged @ followLists.Value else tagged ]
+            let byAuthors =
+                if filter.Authors.IsEmpty || others |> List.exists (fun buckets -> size buckets <= filter.Authors.Length) then []
+                else [ bucketsOf (filter.Authors |> List.map AuthorId.toHex) index.ByAuthor ]
+            match byAuthors @ others with
+            | [] -> index.All.Events
+            | sources -> sources |> List.minBy size |> List.map _.Events |> merge
+
+    /// The events of one filter, newest first, at most its limit
+    let private ofFilter (filter: SubscriptionFilter) (index: EventIndex) =
+        let matches = Filter.matches filter
+        let candidates = candidates filter index
+        match filter.Limit with
+        // Up to the limit, looking no further
+        | Some limit -> candidates |> Seq.filter matches |> Seq.truncate limit |> List.ofSeq
+        | None -> candidates |> List.filter matches
+
+    /// The events that match any of these filters (`Filter.matches`, NIP-01), newest first, each
+    /// once: what a relay holding them would send, each filter's limit applied to what it matches
+    let query (filters: SubscriptionFilter list) (index: EventIndex) =
+        filters |> List.map (fun filter -> ofFilter filter index) |> merge
+
+    /// The newest version it holds of a replaceable or addressable event, by its kind, author
+    /// and "d" ("" for a replaceable kind), as `Event.replaces` judges: relays send older
+    /// versions too, and two may be of the same second
+    let tryLatest (kind: Kind) (author: AuthorId) (identifier: string) (index: EventIndex) =
+        query [ Filter.all |> Filter.address kind author identifier ] index |> Event.newestVersion
 
 
 // ============================================================================
@@ -621,7 +772,7 @@ module State =
         /// The user's relay list (NIP-65)
         Relays: (Uri * RelayUsage) list
         /// The events `Profile`, `Follows` and `Relays` were read from. Relays may send older
-        /// versions: one replaces them only when it replaces their event (`EventStore.replaces`).
+        /// versions: one replaces them only when it replaces their event (`Event.replaces`).
         ProfileFrom: Stamp option
         FollowsFrom: Stamp option
         RelaysFrom: Stamp option
@@ -749,7 +900,8 @@ module State =
         RelayFailures: Map<string, int>
         Listeners: Listeners
         Subscriptions: Map<SubscriptionId, Subscription>
-        Events: Event list  // Sorted by CreatedAt descending (newer first)
+        /// The events Ndk holds, from its store and from relays, found as filters ask
+        Events: EventIndex.EventIndex
         Users: Map<byte[], UserMetadata>  // User metadata keyed by author pubkey bytes
         EoseReceived: Map<SubscriptionId, Set<string>>  // Track which relays (by URI string) sent EOSE per subscription
         /// The subscriptions relays ended (CLOSED), with what each said, by relay URI string as
@@ -792,7 +944,7 @@ module State =
         RelayFailures = Map.empty
         Listeners = emptyListeners
         Subscriptions = Map.empty
-        Events = []
+        Events = EventIndex.empty
         Users = Map.empty
         EoseReceived = Map.empty
         ClosedByRelay = Map.empty
@@ -847,7 +999,7 @@ module State =
     // Whether an event replaces the one a record was read from
     let private replacesRecord (event: Event) (from: Stamp option) =
         match from with
-        | Some (Stamp (createdAt, id)) -> EventStore.replacesAt (event.CreatedAt, event.Id) (createdAt, id)
+        | Some (Stamp (createdAt, id)) -> Event.replacesAt (event.CreatedAt, event.Id) (createdAt, id)
         | None -> true
 
     /// Record what a metadata, contacts or relay-list event says about its author, unless the
@@ -892,16 +1044,6 @@ module State =
         |> Option.exists (fun (Stamp (_, id)) -> EventId.toBytes id = EventId.toBytes event.Id)
 
     let newListenerId () = ListenerId (Guid.NewGuid())
-
-    /// Insert event in sorted position (newer first = descending by CreatedAt)
-    let insertSorted (event: Event) (events: Event list) =
-        let rec insert acc = function
-            | [] -> List.rev (event :: acc)
-            | head :: tail when event.CreatedAt > head.CreatedAt ->
-                List.rev acc @ [event] @ (head :: tail)
-            | head :: tail ->
-                insert (head :: acc) tail
-        insert [] events
 
     /// Who events of this author are for: the author when it is an account, otherwise the application
     let ownerOf (author: AuthorId) (state: LibraryState) =
@@ -1347,11 +1489,11 @@ module Update =
     /// Publishes an event on the given relays. It is kept like an event received from a relay:
     /// stored, and ignored when relays send it back.
     let private publishTo (uris: Uri list) (event: Event) (state: LibraryState) =
-        let isKnown = state.Events |> List.exists (fun e -> EventId.toBytes e.Id = EventId.toBytes event.Id)
+        let isKnown = EventIndex.contains event.Id state.Events
         let withEvent, recordEffects =
             if isKnown then state, []
             else
-                recordUserMetadata event { state with Events = insertSorted event state.Events },
+                recordUserMetadata event { state with Events = EventIndex.add event state.Events },
                 [ MarkSeen (publishedUri, event.Id); PersistEvent event ]
         uris
         |> List.filter isWebSocket
@@ -1580,8 +1722,7 @@ module Update =
         let refusal awaited = awaited, [ NotifyAckListeners (uri, eventId, accepted, message, state.Listeners.OnAck) ]
         match stopAwaiting uri eventId state with
         | Some awaited when not accepted && isAuthRequired message ->
-            let wanted = EventId.toBytes eventId
-            let event = awaited.Events |> List.tryFind (fun event -> EventId.toBytes event.Id = wanted)
+            let event = EventIndex.tryFind eventId awaited.Events
             match connectedClient uri awaited, event with
             | Some client, Some event ->
                 match loginForEvent event awaited with
@@ -1740,8 +1881,7 @@ module Update =
 
     /// Keeps an event a relay sent, records what it says of its author and passes it on
     let private receive (uri: Uri) (subId: SubscriptionId) (event: Event) (state: LibraryState) =
-        // Add event to sorted list (newer first)
-        let newEvents = insertSorted event state.Events
+        let newEvents = EventIndex.add event state.Events
 
         // Update user metadata based on event kind. A new relay list of an account changes
         // the relays kept open for it.
@@ -2099,8 +2239,7 @@ module Update =
         | FetchUnknownAuthorProfiles ->
             // Collect all unique authors from text notes that we don't have
             let unknownAuthors =
-                state.Events
-                |> List.filter (fun e -> e.Kind = Kind.Text)
+                EventIndex.query [ Filter.all |> Filter.notes ] state.Events
                 |> List.map (fun e -> e.PubKey)
                 |> List.distinct
                 |> List.filter (fun authorId ->
@@ -2122,25 +2261,20 @@ module Update =
 
         // Phase 3: Fetch replies, referenced events, reposts, and reactions
         | FetchRelatedEvents ->
+            let notes = EventIndex.query [ Filter.all |> Filter.notes ] state.Events
             // Collect all note IDs from user's text events
-            let noteIds =
-                state.Events
-                |> List.filter (fun e -> e.Kind = Kind.Text)
-                |> List.map (fun e -> e.Id)
+            let noteIds = notes |> List.map (fun e -> e.Id)
 
             // Collect referenced event IDs from tags, excluding events we already have
-            let knownEventIds = state.Events |> List.map (fun e -> e.Id) |> Set.ofList
             let referencedEventIds =
-                state.Events
-                |> List.filter (fun e -> e.Kind = Kind.Text)
+                notes
                 |> List.collect (fun e -> Tag.findEvents e.Tags)
-                |> List.filter (fun eid -> not (Set.contains eid knownEventIds))
+                |> List.filter (fun eid -> not (EventIndex.contains eid state.Events))
                 |> List.distinct
 
             // Collect referenced author IDs from tags (those we don't have metadata for)
             let referencedAuthors =
-                state.Events
-                |> List.filter (fun e -> e.Kind = Kind.Text)
+                notes
                 |> List.collect (fun e -> Tag.findAuthors e.Tags)
                 |> List.distinct
                 |> List.filter (fun authorId ->
@@ -2394,7 +2528,18 @@ module Library =
         /// before may not be in it yet. So are the other reads below.
         GetState: unit -> LibraryState
         GetRelayPool: unit -> RelayPool
+        /// Every event Ndk holds, newest first: from its store and from relays, those the spam
+        /// filter accepted
         GetEvents: unit -> Event list
+        /// The events Ndk holds that match any of these filters, newest first, each filter's
+        /// limit applied to what it matches: what relays holding them would send
+        /// (`EventIndex.query`, NIP-01; a search, NIP-50, is not judged)
+        Query: SubscriptionFilter list -> Event list
+        /// The event Ndk holds with this id
+        TryGetEvent: EventId -> Event option
+        /// The newest version Ndk holds of a replaceable or addressable event, by its kind,
+        /// author and "d" ("" for a replaceable kind), as `Event.replaces` judges
+        TryGetLatest: Kind -> AuthorId -> string -> Event option
         GetUsers: unit -> Map<byte[], UserMetadata>
         AddEventListener: (Uri -> SubscriptionId -> Event -> unit) -> ListenerId
         RemoveEventListener: ListenerId -> unit
@@ -2466,15 +2611,13 @@ module Library =
         for event in cachedEvents do
             SeenEvents.tryAdd cacheUri event.Id seenEvents |> ignore
 
-        // Create initial state with cached events (sorted by CreatedAt descending)
-        // and the user metadata they carry. Events are applied oldest first, so the
-        // newest profile, contacts and relay list of each author win.
-        let initialEvents = cachedEvents |> List.sortByDescending (fun e -> e.CreatedAt)
+        // Create initial state with cached events and the user metadata they carry. Events are
+        // applied oldest first, so the newest profile, contacts and relay list of each author win.
         let initialState =
-            initialEvents
-            |> List.rev
+            cachedEvents
+            |> List.sortBy _.CreatedAt
             |> List.fold (fun state event -> recordUserMetadata event state)
-                { State.empty connector with Events = initialEvents }
+                { State.empty connector with Events = EventIndex.ofList cachedEvents }
 
         // What the app hears (events, EOSE, notices, answers to publishing, every relay having
         // answered) is told one at a time, in the order the agent produced it: an event a relay
@@ -2540,7 +2683,10 @@ module Library =
             Dispatch = dispatch
             GetState = getState
             GetRelayPool = fun () -> getState().RelayPool
-            GetEvents = fun () -> getState().Events
+            GetEvents = fun () -> EventIndex.toList (getState().Events)
+            Query = fun filters -> EventIndex.query filters (getState().Events)
+            TryGetEvent = fun eventId -> EventIndex.tryFind eventId (getState().Events)
+            TryGetLatest = fun kind author identifier -> EventIndex.tryLatest kind author identifier (getState().Events)
             GetUsers = fun () -> getState().Users
 
             AddEventListener = fun listener ->

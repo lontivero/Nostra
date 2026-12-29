@@ -1,6 +1,8 @@
 namespace Nostra
 
 open System
+open System.Net.Http
+open System.Threading.Tasks
 open Thoth.Json.Net
 
 /// A relay's information document (NIP-11), as a client reads it. Relays fill in what they
@@ -138,3 +140,36 @@ module RelayInformation =
             let port = if uri.IsDefaultPort then "" else $":{uri.Port}"
             $"{uri.Scheme}://{uri.Host}{port}{uri.AbsolutePath.TrimEnd '/'}{uri.Query}"
         | _ -> relay.Trim()
+
+    /// Asks a relay for its document: at its address over http (`documentUrl`), accepting
+    /// application/nostr+json, with the app's User-Agent (`Client.userAgent`): some relays refuse a
+    /// request without one. The document, and its JSON as the relay wrote it.
+    let fetch (client: HttpClient) (relay: string) : Async<Result<Document * string, string>> = async {
+        match documentUrl relay with
+        | None -> return Error "its address is not a relay's (wss:// or ws://)"
+        | Some url ->
+            let! cancellation = Async.CancellationToken
+            // In a task, a failed request throws its own exception: through Async.AwaitTask it
+            // comes as an AggregateException, and a timeout cancels the whole computation
+            let ask = task {
+                try
+                    use request = new HttpRequestMessage(HttpMethod.Get, url)
+                    request.Headers.Add("Accept", "application/nostr+json")
+                    request.Headers.Add("User-Agent", Client.userAgent)
+                    use! response = client.SendAsync(request, cancellation)
+                    if not response.IsSuccessStatusCode then
+                        return Error $"it answered {int response.StatusCode} {response.ReasonPhrase}"
+                    else
+                        let! json = response.Content.ReadAsStringAsync(cancellation)
+                        match parse json with
+                        | Ok document -> return Ok (document, json)
+                        | Error _ -> return Error "it answered with something that is not a relay information document"
+                with
+                | :? TaskCanceledException when not cancellation.IsCancellationRequested ->
+                    return Error "it did not answer in time"
+                // Not a cancellation of the caller's, which goes on as one
+                | ex when not (ex :? OperationCanceledException) ->
+                    return Error (ex.GetBaseException().Message)
+            }
+            return! Async.AwaitTask ask
+    }
