@@ -23,6 +23,7 @@
         <Compile Include="ReactionTests.fs" />
         <Compile Include="RepostTests.fs" />
         <Compile Include="ReplaceableTests.fs" />
+        <Compile Include="ClientTagTests.fs" />
         <Compile Include="CommentTests.fs" />
         <Compile Include="ThreadTagsTests.fs" />
         <Compile Include="AuthenticationTests.fs" />

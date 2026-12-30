@@ -35,25 +35,14 @@ module EventInfo =
     /// address of the app's handler information (kind 31990) as an naddr, when the tag gives one.
     /// The author's app writes the tag, so it can say anything, or nothing.
     let private clientOf (event: FeedEvent) =
-        // ["client", name, "31990:<pubkey>:<d>", relay]
-        let handler (rest: string list) =
-            match rest with
-            | address :: hints ->
-                match address.Split(':', 3) with
-                | [| kind; pubkey; identifier |] ->
-                    match System.Int32.TryParse kind, AuthorId.parse pubkey with
-                    | (true, kind), Ok author ->
-                        let relays = hints |> List.filter (System.String.IsNullOrWhiteSpace >> not) |> List.truncate 1
-                        Some (Shareable.encodeNaddr (enum<Kind> kind, author, identifier, relays))
-                    | _ -> None
-                | _ -> None
-            | [] -> None
         signedEvent event
-        |> Option.bind (fun signed ->
-            signed.Tags
-            |> List.tryPick (function
-                | Tag ("client", name :: rest) when not (System.String.IsNullOrWhiteSpace name) -> Some (name.Trim(), handler rest)
-                | _ -> None))
+        |> Option.bind (fun signed -> ClientTag.ofTags signed.Tags)
+        |> Option.map (fun client ->
+            let handler =
+                client.Handler
+                |> Option.map (fun (kind, author, identifier) ->
+                    Shareable.encodeNaddr (kind, author, identifier, Option.toList client.Relay))
+            client.Name, handler)
 
     // A line of a card: what, in bold, then its value, which can be selected
     let private infoRow (label: string) (value: string) : IView =

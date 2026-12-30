@@ -618,6 +618,18 @@ module ProofOfWork =
         | 0 -> settings |> Map.remove (AuthorId.toHex account)
         | bits -> settings |> Map.add (AuthorId.toHex account) bits
 
+/// Whether an account's events say they were published with the app (NIP-89's "client" tag).
+/// They do unless the account chose otherwise: the accounts that did are kept, by the hex of
+/// their public key.
+module ClientTagChoice =
+
+    let ofAccount (account: AuthorId) (leftOut: Set<string>) =
+        not (leftOut.Contains (AuthorId.toHex account))
+
+    let withAccount (account: AuthorId) (namesClient: bool) (leftOut: Set<string>) =
+        if namesClient then leftOut.Remove (AuthorId.toHex account)
+        else leftOut.Add (AuthorId.toHex account)
+
 /// An event of an account's whose proof of work is being computed, to be published after
 type Mining = {
     Id: int

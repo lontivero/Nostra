@@ -807,11 +807,20 @@ module NostrService =
             |> List.map Blossom.imetaTag
         { event with Tags = event.Tags @ described }
 
+    /// What the app calls itself in the "client" tag of the events it publishes (NIP-89)
+    let clientName = "Nostra"
+
     /// The signed event of a publication, with `proofOfWork` bits of proof of work (NIP-13) when
     /// they are more than 0: computing them takes a while, which `cancellation` cuts short
     /// (OperationCanceledException). The text of notes and replies is parsed: the profiles it
-    /// mentions, the notes it quotes and its hashtags become tags.
-    let signPublication (secret: SecretKey) (proofOfWork: int) (cancellation: Threading.CancellationToken) (publication: Publication) =
+    /// mentions, the notes it quotes and its hashtags become tags. With `namesClient`, it says it
+    /// was published with the app (NIP-89's "client" tag, `clientName`). Either way, a list
+    /// published again loses the tag of the app that published its previous version.
+    let signPublication (secret: SecretKey) (proofOfWork: int) (namesClient: bool) (cancellation: Threading.CancellationToken) (publication: Publication) =
+        let withClient (event: Event.UnsignedEvent) =
+            let client = if namesClient then Some (ClientTag.create clientName) else None
+            { event with Tags = ClientTag.replace client event.Tags }
+        // After every tag: the proof of work is of the whole event
         let withProofOfWork (event: Event.UnsignedEvent) =
             if proofOfWork > 0 then Event.withProofOfWork (SecretKey.getPubKey secret) proofOfWork cancellation event
             else event
@@ -830,6 +839,7 @@ module NostrService =
             Nostra.Reaction.create note relayHint content emojiPicture
         | Deletion events ->
             Event.createDeletionRequest events ""
+        |> withClient
         |> withProofOfWork
         |> Event.sign secret
 
