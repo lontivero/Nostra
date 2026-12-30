@@ -148,6 +148,9 @@ module App =
         // The bits of proof of work (NIP-13) each account gives its events, by the hex of its
         // public key, saved in the settings file. Settings > Content shows the current account's.
         ProofOfWork: Map<string, int>
+        // The accounts whose events do not say they were published with the app (NIP-89's "client"
+        // tag), by the hex of their public key, saved in the settings file (`ClientTagChoice`)
+        WithoutClientTag: Set<string>
         // The events whose proof of work is being computed, to be published after, and the id of
         // the next
         Mining: Mining list
@@ -411,6 +414,7 @@ module App =
           SettingsFile = settingsFile
           Config = config
           ProofOfWork = settings.ProofOfWork
+          WithoutClientTag = settings.WithoutClientTag
           Mining = []
           NextMiningId = 0
           NotificationsSeen = notificationsSeen
@@ -644,6 +648,7 @@ module App =
                 Settings =
                     { model.Settings with
                         ProofOfWork = ProofOfWork.ofAccount account model.ProofOfWork
+                        NamesClient = ClientTagChoice.ofAccount account model.WithoutClientTag
                         // Settings > Account: the account's page, which the relay snapshots keep up to date
                         Profile = Some (Author.init account) } }
         let model, savedRead = if isNewRead then saveMessagesRead account read model else model, Cmd.none
@@ -860,15 +865,21 @@ module App =
         |> Option.map (fun account -> ProofOfWork.ofAccount account model.ProofOfWork)
         |> Option.defaultValue 0
 
+    /// Whether an account's events say they were published with the app (NIP-89's "client" tag,
+    /// Settings > Content)
+    let private namesClient (account: AuthorId) (model: Model) =
+        ClientTagChoice.ofAccount account model.WithoutClientTag
+
     /// Signs a publication with the current account's key, with `proofOfWork` bits of proof of
-    /// work (NIP-13), and sends it as `publishEvent` does. Proof of work is computed off the UI
-    /// thread first (`MinePublication`).
+    /// work (NIP-13) and the app's "client" tag unless the account left it out, and sends it as
+    /// `publishEvent` does. Proof of work is computed off the UI thread first (`MinePublication`).
     let private publish (model: Model) (what: string) (publication: Publication) (proofOfWork: int) (extraRelays: string list) (onFailure: Cmd<Msg>) =
         match Navigation.currentAccount model.Navigation with
         | Some { SecretKey = Some secret } when proofOfWork > 0 ->
             Cmd.ofMsg (MinePublication (what, secret, publication, proofOfWork, extraRelays, onFailure))
-        | Some { SecretKey = Some secret } ->
-            publishEvent model what (signPublication secret 0 Threading.CancellationToken.None publication) extraRelays onFailure
+        | Some ({ SecretKey = Some secret } as account) ->
+            let signed = signPublication secret 0 (namesClient account.PublicKey model) Threading.CancellationToken.None publication
+            publishEvent model what signed extraRelays onFailure
         | _ ->
             Cmd.batch [ onFailure; Cmd.ofMsg (SetStatusMessage "Cannot publish: add the account's secret key in Settings > Account") ]
 
@@ -1601,11 +1612,11 @@ module App =
             ]
         | Settings.PicturesChanged pictures ->
             NdkClient.setProfilePictureDownloads (pictures.ProfilePictures = DisplayAndCache) model.Ndk
-            let saved = saveSettings model.SettingsFile { Pictures = pictures; ProofOfWork = model.ProofOfWork }
+            let saved = saveSettings model.SettingsFile { Pictures = pictures; ProofOfWork = model.ProofOfWork; WithoutClientTag = model.WithoutClientTag }
             // The feed's copy draws the notes
             Cmd.batch [ saved; Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.PicturesChanged pictures))) ]
         // The SettingsMsg branch of update keeps it, as it changes the model
-        | Settings.ProofOfWorkChanged _ | Settings.ApplicationsChanged _ | Settings.SaveSpamRules _ | Settings.ReloadSpamRules -> Cmd.none
+        | Settings.ProofOfWorkChanged _ | Settings.NamesClientChanged _ | Settings.ApplicationsChanged _ | Settings.SaveSpamRules _ | Settings.ReloadSpamRules -> Cmd.none
         | Settings.MediaServersChanged (tags, content, publishedAt) ->
             match Navigation.currentAccount model.Navigation with
             | Some { SecretKey = Some _ } ->
@@ -2096,7 +2107,11 @@ module App =
             | Settings.ProofOfWorkChanged bits, Some account ->
                 let proofOfWork = ProofOfWork.withAccount account bits model.ProofOfWork
                 { model with Settings = newSettings; ProofOfWork = proofOfWork },
-                saveSettings model.SettingsFile { Pictures = newSettings.Pictures; ProofOfWork = proofOfWork }
+                saveSettings model.SettingsFile { Pictures = newSettings.Pictures; ProofOfWork = proofOfWork; WithoutClientTag = model.WithoutClientTag }
+            | Settings.NamesClientChanged withClient, Some account ->
+                let withoutClientTag = ClientTagChoice.withAccount account withClient model.WithoutClientTag
+                { model with Settings = newSettings; WithoutClientTag = withoutClientTag },
+                saveSettings model.SettingsFile { Pictures = newSettings.Pictures; ProofOfWork = model.ProofOfWork; WithoutClientTag = withoutClientTag }
             // Saved in config.json, the rest of which stays as it is; shown once saved
             | Settings.ApplicationsChanged apps, _ ->
                 match AppConfig.saveApplications (AppConfig.pathNextTo model.AccountsFile) apps with
@@ -2825,11 +2840,12 @@ module App =
             let id = model.NextMiningId
             let cancellation = new Threading.CancellationTokenSource()
             let work = { Id = id; What = what; Bits = bits; Account = SecretKey.getPubKey secret; Cancellation = cancellation }
+            let withClient = namesClient work.Account model
             // The miner waits for its threads: not on the UI thread
             let mine () = async {
                 do! Async.SwitchToThreadPool ()
                 return
-                    try Some (signPublication secret bits cancellation.Token publication)
+                    try Some (signPublication secret bits withClient cancellation.Token publication)
                     with :? OperationCanceledException -> None
             }
             let mined signed = PublicationMined (id, what, signed, extraRelays, onFailure)

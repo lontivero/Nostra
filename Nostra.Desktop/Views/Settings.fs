@@ -56,6 +56,9 @@ module Settings =
         // The bits of proof of work (NIP-13) the account shown gives the events it publishes. App
         // sets it for each account, and saves it in the settings file.
         ProofOfWork: int
+        // Whether the events of the account shown say they were published with the app (NIP-89's
+        // "client" tag). App sets it for each account, and saves it in the settings file.
+        NamesClient: bool
         // The account's own page, as an author's page shows it (Author.fs), which the Account tab
         // shows with its secret key. App sets it when it shows the account. None without one.
         Profile: Author.Model option
@@ -80,6 +83,7 @@ module Settings =
         | SecretKeyRefused of reason: string
         | ChoosePicture of PictureKind * PictureChoice
         | SetProofOfWork of bits: int
+        | SetNamesClient of bool
         | ApplicationsMsg of Applications.Msg
         | SpamRulesMsg of SpamRulesEditor.Msg
         | ProfileMsg of Author.Msg
@@ -103,6 +107,8 @@ module Settings =
         | ReloadSpamRules
         // The account shown wants this many bits of proof of work in its events
         | ProofOfWorkChanged of bits: int
+        // The account shown wants its events to say they were published with the app, or not
+        | NamesClientChanged of bool
         // The account's media servers changed: App publishes the list
         | MediaServersChanged of tags: Tag list * content: string * publishedAt: System.DateTime
         // The account's follow list changed: App publishes it
@@ -153,11 +159,12 @@ module Settings =
         Applications = Applications.init apps
         SpamRules = spamRules
         ProofOfWork = 0
+        NamesClient = true
         Profile = None
     }
 
     /// The tab for another account: what was typed or refused for the previous one is dropped, and
-    /// so are its lists of relays (its own, for messages and for search), media servers, follows and mutes, its profile, its proof of work and its page, which App sets when it shows the account
+    /// so are its lists of relays (its own, for messages and for search), media servers, follows and mutes, its profile, its proof of work, whether its events name the app and its page, which App sets when it shows the account
     let forAnotherAccount (model: Model) =
         { model with
             SecretKeyInput = ""
@@ -171,6 +178,7 @@ module Settings =
             MessageRelays = RelayTagList.init ()
             SearchRelays = RelayTagList.init ()
             ProofOfWork = 0
+            NamesClient = true
             Profile = None }
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
@@ -204,6 +212,10 @@ module Settings =
             let bits = ProofOfWork.clamp bits
             if bits = model.ProofOfWork then model, NoOp
             else { model with ProofOfWork = bits }, ProofOfWorkChanged bits
+
+        | SetNamesClient namesClient ->
+            if namesClient = model.NamesClient then model, NoOp
+            else { model with NamesClient = namesClient }, NamesClientChanged namesClient
 
         | ApplicationsMsg subMsg ->
             let apps, extMsg = Applications.update subMsg model.Applications
@@ -472,28 +484,55 @@ module Settings =
         | LinkPreviewPictures -> $"Cached pictures are {keptFor PictureCache.previews}."
         | FullSizePictures -> $"Cached pictures are {keptFor PictureCache.fullSize}."
 
-    /// A switch with a position for each choice: buttons side by side, the one chosen colored
-    let private choiceSwitch (kind: PictureKind) (chosen: PictureChoice) dispatch : IView =
-        let last = pictureChoices.Length - 1
+    /// A position of a switch: its label, what it means (on hover), whether it is chosen, and
+    /// what choosing it sends
+    type private SwitchPosition = { Label: string; Tip: string; Chosen: bool; Choose: Msg }
+
+    /// A switch with a position for each choice: buttons side by side, the one chosen colored.
+    /// `blocked` disables it, with the reason: faded, the choice still shown.
+    let private switch (positions: SwitchPosition list) (blocked: string option) dispatch : IView =
+        let last = positions.Length - 1
         StackPanel.create [
             StackPanel.orientation Orientation.Horizontal
+            StackPanel.opacity (if blocked.IsSome then 0.5 else 1.0)
             StackPanel.children [
-                for index, choice in List.indexed pictureChoices do
-                    let isChosen = choice = chosen
+                for index, position in List.indexed positions do
+                    let background = if position.Chosen then Colors.primaryButton else Colors.cardBackground
+                    let foreground = if position.Chosen then Colors.buttonText else Colors.normalText
                     Button.create [
-                        Button.content (choiceLabel choice)
+                        Button.content position.Label
                         Button.padding (Thickness(12.0, 6.0))
                         // Rounded at the ends of the switch only
                         Button.cornerRadius (
                             if index = 0 then CornerRadius(6.0, 0.0, 0.0, 6.0)
                             elif index = last then CornerRadius(0.0, 6.0, 6.0, 0.0)
                             else CornerRadius 0.0)
-                        Button.background (if isChosen then Colors.primaryButton else Colors.cardBackground)
-                        Button.foreground (if isChosen then Colors.buttonText else Colors.normalText)
-                        Button.onClick (fun _ -> dispatch (ChoosePicture (kind, choice)))
+                        Button.background background
+                        Button.foreground foreground
+                        // Fluent draws every disabled button alike, which hid the choice
+                        Button.init (fun button ->
+                            button.Resources["ButtonBackgroundDisabled"] <- background
+                            button.Resources["ButtonForegroundDisabled"] <- foreground)
+                        Button.onClick (fun _ -> dispatch position.Choose)
+                        yield! Common.blockedBy blocked position.Tip
                     ]
             ]
         ]
+        // Made again when the choice changes, as `init` gives each button its colors once
+        |> View.withKey (positions |> List.map (fun position -> if position.Chosen then "1" else "0") |> String.concat "")
+        :> IView
+
+    let private choiceTip = function
+        | DoNotDisplay -> "Not downloaded"
+        | Display -> "Downloaded each time the app starts"
+        | DisplayAndCache -> "Downloaded once, and kept on disk"
+
+    /// A switch with a position for each choice of a kind of pictures
+    let private choiceSwitch (kind: PictureKind) (chosen: PictureChoice) dispatch : IView =
+        let positions = [
+            for choice in pictureChoices ->
+                { Label = choiceLabel choice; Tip = choiceTip choice; Chosen = (choice = chosen); Choose = ChoosePicture (kind, choice) } ]
+        switch positions None dispatch
 
     /// The bits of proof of work (NIP-13) the events of the account shown get. Each account has its own.
     let private proofOfWorkCard (model: Model) (account: Account option) dispatch : IView =
@@ -513,6 +552,29 @@ module Settings =
             TextBlock.create (Attrs.tinyText @ Attrs.wrappedText @ [ TextBlock.text status ])
         ]
 
+    /// Whether the events of the account shown say they were published with the app (NIP-89's
+    /// "client" tag). Each account has its own.
+    let private clientTagCard (model: Model) (account: Account option) dispatch : IView =
+        let app = NostrService.clientName
+        let canPublish = account |> Option.exists _.SecretKey.IsSome
+        let description =
+            $"Each event the account publishes (notes, replies, reposts, reactions, its profile and its lists) says it was "
+            + $"published with {app}, in a \"client\" tag (NIP-89), which other apps may show: Event Info shows it as \"via {app}\". "
+            + "It also tells everyone which app the account uses, which an account may want to keep to itself. Private "
+            + "messages never say it. A list published again loses the tag of the app that published it before."
+        let status =
+            match account with
+            | None -> "There is no account yet."
+            | Some _ when not canPublish -> Common.noSecretKey "publish events"
+            | Some account when model.NamesClient -> $"{account.Name}'s events say they were published with {app}."
+            | Some account -> $"{account.Name}'s events do not say which app published them."
+        let positions = [
+            { Label = $"Name {app}"; Tip = $"Its events say they were published with {app}"; Chosen = model.NamesClient; Choose = SetNamesClient true }
+            { Label = "Leave it out"; Tip = "Its events do not say which app published them"; Chosen = not model.NamesClient; Choose = SetNamesClient false } ]
+        infoCard "Client tag" [ switch positions (Common.needsSecretKey canPublish "publish events") dispatch ] description [
+            TextBlock.create (Attrs.tinyText @ Attrs.wrappedText @ [ TextBlock.text status ])
+        ]
+
     let private contentTabView (model: Model) (account: Account option) dispatch : IView =
         ScrollViewer.create [
             ScrollViewer.content (
@@ -522,6 +584,7 @@ module Settings =
                     StackPanel.children [
                         TextBlock.create (Attrs.subheading @ [ TextBlock.text "Publishing" ])
                         proofOfWorkCard model account dispatch
+                        clientTagCard model account dispatch
                         TextBlock.create (Attrs.subheading @ [ TextBlock.text "Opening events" ])
                         Applications.view model.Applications (ApplicationsMsg >> dispatch)
                         TextBlock.create (Attrs.subheading @ [ TextBlock.text "Pictures" ])

@@ -4,8 +4,9 @@ open System.IO
 open Thoth.Json.Net
 
 /// The settings file, settings.json, next to the accounts file: what Settings > Content chose for
-/// each kind of picture, and the proof of work of each account's events. A setting the file does
-/// not have, or has a value the app does not know for, keeps its default.
+/// each kind of picture, and the proof of work of each account's events and whether they name the
+/// app. A setting the file does not have, or has a value the app does not know for, keeps its
+/// default.
 module SettingsStore =
 
     type Saved = {
@@ -13,9 +14,12 @@ module SettingsStore =
         /// The bits of proof of work (NIP-13) of each account's events, by the hex of its public
         /// key (see `ProofOfWork`)
         ProofOfWork: Map<string, int>
+        /// The accounts whose events do not say they were published with the app (NIP-89's
+        /// "client" tag), by the hex of their public key (see `ClientTagChoice`)
+        WithoutClientTag: Set<string>
     }
 
-    let defaults = { Pictures = PictureSettings.defaults; ProofOfWork = Map.empty }
+    let defaults = { Pictures = PictureSettings.defaults; ProofOfWork = Map.empty; WithoutClientTag = Set.empty }
 
     /// The settings file of the app whose accounts are saved in `accountsFile`
     let pathNextTo (accountsFile: string) =
@@ -43,6 +47,10 @@ module SettingsStore =
             ]
             "proofOfWork", Encode.object [
                 for KeyValue (account, bits) in saved.ProofOfWork -> account, Encode.int bits
+            ]
+            // Whether each account's events name the app; left out when they do
+            "clientTag", Encode.object [
+                for account in saved.WithoutClientTag -> account, Encode.bool false
             ]
         ]
         |> Encode.toString 2
@@ -76,10 +84,19 @@ module SettingsStore =
             Decode.succeed Map.empty
         ]
 
+    // The accounts whose entry is false. Any other value leaves the account's events naming the app.
+    let private withoutClientTagDecoder : Decoder<Set<string>> =
+        Decode.oneOf [
+            Decode.keyValuePairs (Decode.oneOf [ Decode.bool |> Decode.map Some; Decode.succeed None ])
+            |> Decode.map (List.choose (function account, Some false -> Some account | _ -> None) >> Set.ofList)
+            Decode.succeed Set.empty
+        ]
+
     let private savedDecoder : Decoder<Saved> =
         Decode.object (fun get ->
             { Pictures = get.Optional.Field "pictures" picturesDecoder |> Option.defaultValue PictureSettings.defaults
-              ProofOfWork = get.Optional.Field "proofOfWork" proofOfWorkDecoder |> Option.defaultValue Map.empty })
+              ProofOfWork = get.Optional.Field "proofOfWork" proofOfWorkDecoder |> Option.defaultValue Map.empty
+              WithoutClientTag = get.Optional.Field "clientTag" withoutClientTagDecoder |> Option.defaultValue Set.empty })
 
     let decode (json: string) : Result<Saved, string> =
         Decode.fromString savedDecoder json
