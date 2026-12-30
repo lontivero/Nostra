@@ -28,7 +28,6 @@ module RelayPage =
     }
 
     type Msg =
-        | Back
         | ViewNotes
         /// Add it to the account's relay list (true) or take it out
         | ChangeListed of add: bool
@@ -38,8 +37,7 @@ module RelayPage =
     // Home tells App which relay is shown: the page does not
     type ExternalMsg =
         | NoOp
-        | Close
-        /// Its notes are wanted, in a list of notes over the page
+        /// Its notes are wanted, in a list of notes beside the page
         | ShowNotesOn of string
         /// The account adds it to its relay list (true) or takes it out: App publishes the list
         | ChangeAccountRelay of string * add: bool
@@ -51,7 +49,6 @@ module RelayPage =
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
-        | Back -> model, Close
         | ViewNotes -> model, ShowNotesOn model.Url
         | ChangeListed add -> model, ChangeAccountRelay (model.Url, add)
         | ToggleRequest id ->
@@ -157,9 +154,6 @@ module RelayPage =
 
     let private flag (key: string) (document: RelayInformation.Document) =
         document.Limitation |> List.contains (key, RelayInformation.Flag true)
-
-    let private header dispatch : IView =
-        Common.pageHeader "Relay" [] (fun () -> dispatch Back)
 
     // Its icon, name and description, and what to know before using it
     let private summary (url: string) (relayDocument: RelayDocument option) (listed: RelayUsage option) (listBlocked: string option) dispatch : IView =
@@ -571,16 +565,17 @@ module RelayPage =
             Common.copyableField "JSON" json false
         ]
 
-    /// The page. `appRelays` are the shared relays, from Settings. `accountRelays` is the account's
-    /// relay list, and `listBlocked` says why it cannot change now, if it cannot.
-    let view (store: DomainStore) (feed: Feed.Model) (appRelays: RelayConfig list) (accountRelays: RelayList.Relay list) (listBlocked: string option) (model: Model) feedDispatch dispatch : IView =
+    /// The page, in a column of Home's, which `frame` closes and maximizes. `appRelays` are the shared relays,
+    /// from Settings. `accountRelays` is the account's relay list, and `listBlocked` says why it
+    /// cannot change now, if it cannot.
+    let view (store: DomainStore) (feed: Feed.Model) (appRelays: RelayConfig list) (accountRelays: RelayList.Relay list) (listBlocked: string option) (model: Model) (frame: Common.ColumnFrame) feedDispatch dispatch : IView =
         let relayDocument = DomainStore.relayDocument model.Url store
         let document = relayDocument |> Option.bind RelayDocument.document
         let appRelay = appRelays |> List.tryFind (fun relay -> isShowing relay.Url model)
         let listed = accountRelays |> List.tryFind (fun relay -> isShowing relay.Url model) |> Option.map _.Usage
         DockPanel.create [
             DockPanel.children [
-                header dispatch
+                Common.columnHeader "Relay" [] frame
                 ScrollViewer.create [
                     ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Auto
                     ScrollViewer.content (

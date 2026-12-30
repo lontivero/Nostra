@@ -22,12 +22,6 @@ module Navigation =
     }
 
     type Model = {
-        CurrentPage: AppPage
-        // The pages shown before the current one, the latest first: Back goes to the first
-        History: AppPage list
-        // How many times each page was chosen in the menu while another was shown. A page
-        // chosen is drawn anew, from its start, even one kept hidden (see App's contentView).
-        Choices: Map<AppPage, int>
         // In the order they were added
         Accounts: Account list
         // The public key of the account the app shows: one of Accounts, or the one visited
@@ -45,14 +39,8 @@ module Navigation =
     }
 
     type Msg =
-        | NavigateTo of AppPage
-        // A page chosen in the sidebar's menu: shown from its start (the list of chats, not the
-        // chat shown last)
+        // A page chosen in the sidebar's menu: its column of Home's opens, or shows when it is open
         | Choose of AppPage
-        // Goes to the page shown before the current one
-        | GoBack
-        // Goes back to a page shown before, as when a page Home opened over it closes
-        | GoBackTo of AppPage
         | ToggleAccountSwitcher
         | SwitchAccount of AuthorId
         | CloseAccountSwitcher
@@ -69,8 +57,7 @@ module Navigation =
 
     type ExternalMsg =
         | NoOp
-        | PageChanged of AppPage
-        // A page chosen in the sidebar's menu, shown from its start
+        // A page chosen in the sidebar's menu: App opens its column of Home's, or shows it
         | PageChosen of AppPage
         // The app shows another account, or none
         | AccountSwitched of previous: AuthorId option * current: AuthorId option
@@ -80,9 +67,6 @@ module Navigation =
         | RelayTrafficToggled
 
     let init () = {
-        CurrentPage = HomePage
-        History = []
-        Choices = Map.empty
         Accounts = []
         CurrentAccount = None
         Visit = None
@@ -182,37 +166,9 @@ module Navigation =
             AccountSwitched (model.CurrentAccount, visit.ReturnTo)
         | None -> model, NoOp
 
-    /// How many pages Back can go through
-    let historyLimit = 20
-
-    /// Back on `page`, the latest time it was shown: what was shown before it is what Back goes
-    /// to next. A page the history lost is shown, and the history kept.
-    let private goBackTo (page: AppPage) (model: Model) =
-        let history =
-            match List.tryFindIndex ((=) page) model.History with
-            | Some index -> List.skip (index + 1) model.History
-            | None -> model.History
-        { model with CurrentPage = page; History = history; ShowAccountSwitcher = false }, PageChanged page
-
-    let rec update (msg: Msg) (model: Model) : Model * ExternalMsg =
+    let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
-        | NavigateTo page when page = model.CurrentPage ->
-            { model with ShowAccountSwitcher = false }, PageChanged page
-        | NavigateTo page ->
-            { model with
-                CurrentPage = page
-                History = model.CurrentPage :: model.History |> List.truncate historyLimit
-                ShowAccountSwitcher = false }, PageChanged page
-        | Choose page ->
-            let model =
-                if page = model.CurrentPage then model
-                else { model with Choices = model.Choices.Change(page, fun n -> Some (Option.defaultValue 0 n + 1)) }
-            match update (NavigateTo page) model with
-            | chosen, PageChanged page -> chosen, PageChosen page
-            | chosen, other -> chosen, other
-        // Home, where the app starts, when the history is empty
-        | GoBack -> goBackTo (List.tryHead model.History |> Option.defaultValue HomePage) model
-        | GoBackTo page -> goBackTo page model
+        | Choose page -> { model with ShowAccountSwitcher = false }, PageChosen page
         | ToggleAccountSwitcher ->
             { model with
                 ShowAccountSwitcher = not model.ShowAccountSwitcher
@@ -255,51 +211,72 @@ module Navigation =
         | EndVisit ->
             endVisit model
 
-    /// A menu item: its icon, its label, and a badge at its right end
-    let private menuItemWith (currentPage: AppPage) (page: AppPage) (icon: IView) (label: string) (badge: IView option) dispatch =
-        let isSelected = currentPage = page
+    /// A menu item: its icon, its label, and a badge at its right end. `compact`: its icon alone,
+    /// the badge over its corner and the label in its tip.
+    let private menuItemWith (compact: bool) (isOpen: AppPage -> bool) (page: AppPage) (icon: IView) (label: string) (badge: IView option) dispatch =
+        let isSelected = isOpen page
+        let iconBox =
+            Border.create [
+                Border.width 20.0
+                Border.verticalAlignment VerticalAlignment.Center
+                Border.child icon
+            ]
         Button.create [
             Button.classes (if isSelected then ["nav-item"; "selected"] else ["nav-item"])
             Button.horizontalAlignment HorizontalAlignment.Stretch
             Button.horizontalContentAlignment HorizontalAlignment.Stretch
             Button.padding (Thickness(15.0, 10.0))
             Button.background (if isSelected then Colors.selectedBackground else Brushes.Transparent)
+            if compact then ToolTip.tip label
             Button.onClick (fun _ -> dispatch (Choose page))
             Button.content (
-                DockPanel.create [
-                    DockPanel.children [
-                        match badge with
-                        | Some badge -> Border.create [ Border.dock Dock.Right; Border.child badge ]
-                        | None -> ()
-                        StackPanel.create [
-                            StackPanel.orientation Orientation.Horizontal
-                            StackPanel.spacing 12.0
-                            StackPanel.children [
+                if compact then
+                    Panel.create [
+                        Panel.children [
+                            iconBox
+                            match badge with
+                            | Some badge ->
                                 Border.create [
-                                    Border.width 20.0
-                                    Border.verticalAlignment VerticalAlignment.Center
-                                    Border.child icon
+                                    Border.horizontalAlignment HorizontalAlignment.Right
+                                    Border.verticalAlignment VerticalAlignment.Top
+                                    // Over the icon's top right corner, into the padding
+                                    Border.margin (Thickness(0.0, -8.0, -13.0, 0.0))
+                                    Border.child badge
                                 ]
-                                TextBlock.create [
-                                    TextBlock.text label
-                                    TextBlock.fontSize FontSizes.normal
-                                    TextBlock.verticalAlignment VerticalAlignment.Center
-                                    TextBlock.foreground (if isSelected then Colors.selectedText else Colors.normalText)
+                            | None -> ()
+                        ]
+                    ] :> IView
+                else
+                    DockPanel.create [
+                        DockPanel.children [
+                            match badge with
+                            | Some badge -> Border.create [ Border.dock Dock.Right; Border.child badge ]
+                            | None -> ()
+                            StackPanel.create [
+                                StackPanel.orientation Orientation.Horizontal
+                                StackPanel.spacing 12.0
+                                StackPanel.children [
+                                    iconBox
+                                    TextBlock.create [
+                                        TextBlock.text label
+                                        TextBlock.fontSize FontSizes.normal
+                                        TextBlock.verticalAlignment VerticalAlignment.Center
+                                        TextBlock.foreground (if isSelected then Colors.selectedText else Colors.normalText)
+                                    ]
                                 ]
                             ]
                         ]
                     ]
-                ]
             )
         ]
 
-    let private menuItem (currentPage: AppPage) (page: AppPage) (icon: string) (label: string) dispatch =
+    let private menuItem (compact: bool) (isOpen: AppPage -> bool) (page: AppPage) (icon: string) (label: string) dispatch =
         let emoji =
             TextBlock.create [
                 TextBlock.text icon
                 TextBlock.fontSize FontSizes.medium
             ]
-        menuItemWith currentPage page emoji label None dispatch
+        menuItemWith compact isOpen page emoji label None dispatch
 
     // A bell, drawn with round strokes in a box of 16 by 16: its dome and flared rim, the knob on
     // top and the clapper under it. A path, unlike an emoji, takes a color.
@@ -307,7 +284,7 @@ module Navigation =
         lazy (Geometry.Parse "M 2.5,12 H 13.5 L 12,10 V 6.8 A 4,4 0 0 0 4,6.8 V 10 Z M 8,1.3 V 2.8 M 6.5,13.6 A 1.5,1.5 0 0 0 9.5,13.6")
 
     /// Notifications, with a bell that turns amber and a count of the new ones while there are any
-    let private notificationsItem (currentPage: AppPage) (unread: int) dispatch =
+    let private notificationsItem (compact: bool) (isOpen: AppPage -> bool) (unread: int) dispatch =
         let brush = if unread > 0 then Colors.notification else Colors.normalText
         let bell =
             Path.create [
@@ -322,7 +299,7 @@ module Navigation =
                 if unread > 0 then Path.fill brush
             ]
         let badge = if unread = 0 then None else Some (Common.countBadge unread (if unread = 1 then "1 new notification" else $"{unread} new notifications"))
-        menuItemWith currentPage NotificationsPage bell "Notifications" badge dispatch
+        menuItemWith compact isOpen NotificationsPage bell "Notifications" badge dispatch
 
     // An envelope and its flap, drawn as the bell is
     let private envelopeIcon =
@@ -330,7 +307,7 @@ module Navigation =
 
     /// Messages, with an envelope that turns the notifications' color and a count of the unread
     /// messages while there are any
-    let private messagesItem (currentPage: AppPage) (unread: int) dispatch =
+    let private messagesItem (compact: bool) (isOpen: AppPage -> bool) (unread: int) dispatch =
         let brush = if unread > 0 then Colors.notification else Colors.normalText
         let envelope =
             Path.create [
@@ -344,7 +321,7 @@ module Navigation =
                 Path.strokeJoin PenLineJoin.Round
             ]
         let badge = if unread = 0 then None else Some (Common.countBadge unread (if unread = 1 then "1 unread message" else $"{unread} unread messages"))
-        menuItemWith currentPage MessagesPage envelope "Messages" badge dispatch
+        menuItemWith compact isOpen MessagesPage envelope "Messages" badge dispatch
 
     // An account's picture: the URL of its profile's, and its name, which the accounts file keeps
     let private accountPicture (showsPictures: bool) (size: float) (account: Account) =
@@ -456,15 +433,24 @@ module Navigation =
             )
         ]
 
-    let private currentAccountView (model: Model) (showsPictures: bool) dispatch : IView =
+    /// The account shown, which opens the account switcher. `compact`: its picture alone, its
+    /// name in its tip.
+    let private currentAccountView (compact: bool) (model: Model) (showsPictures: bool) dispatch : IView =
         match currentAccount model with
         | Some account ->
+            let detail =
+                if model.Visit.IsSome then
+                    "Visiting, read only"
+                else
+                    let npub = Shareable.encodeNpub account.PublicKey
+                    $"{npub.[0..12]}..."
             Button.create [
                 Button.classes ["current-account"]
                 Button.horizontalAlignment HorizontalAlignment.Stretch
-                Button.horizontalContentAlignment HorizontalAlignment.Left
+                Button.horizontalContentAlignment (if compact then HorizontalAlignment.Center else HorizontalAlignment.Left)
                 Button.padding (Thickness(10.0, 12.0))
                 Button.background Brushes.Transparent
+                if compact then ToolTip.tip $"{account.Name}\n{detail}"
                 Button.onClick (fun _ -> dispatch ToggleAccountSwitcher)
                 Button.content (
                     StackPanel.create [
@@ -475,6 +461,7 @@ module Navigation =
                             StackPanel.create [
                                 StackPanel.orientation Orientation.Vertical
                                 StackPanel.verticalAlignment VerticalAlignment.Center
+                                StackPanel.isVisible (not compact)
                                 StackPanel.children [
                                     TextBlock.create [
                                         TextBlock.text account.Name
@@ -483,13 +470,7 @@ module Navigation =
                                         TextBlock.fontWeight FontWeight.SemiBold
                                     ]
                                     TextBlock.create [
-                                        TextBlock.text (
-                                            if model.Visit.IsSome then
-                                                "Visiting, read only"
-                                            else
-                                                let npub = Shareable.encodeNpub account.PublicKey
-                                                $"{npub.[0..12]}..."
-                                        )
+                                        TextBlock.text detail
                                         TextBlock.fontSize FontSizes.small
                                         TextBlock.foreground Colors.mutedText
                                     ]
@@ -502,14 +483,15 @@ module Navigation =
         | None ->
             Button.create [
                 Button.horizontalAlignment HorizontalAlignment.Stretch
-                Button.horizontalContentAlignment HorizontalAlignment.Left
+                Button.horizontalContentAlignment (if compact then HorizontalAlignment.Center else HorizontalAlignment.Left)
                 Button.padding (Thickness(10.0))
                 Button.background Brushes.Transparent
+                if compact then ToolTip.tip "No account: add one"
                 Button.onClick (fun _ -> dispatch ToggleAccountSwitcher)
                 Button.content (
                     TextBlock.create [
-                        TextBlock.text "No account: add one"
-                        TextBlock.fontSize FontSizes.small
+                        TextBlock.text (if compact then "+" else "No account: add one")
+                        TextBlock.fontSize (if compact then FontSizes.large else FontSizes.small)
                         TextBlock.foreground Colors.mutedText
                     ]
                 )
@@ -561,10 +543,23 @@ module Navigation =
     /// `showsPictures`: whether profile pictures are shown (Settings > Content). `unread`: how
     /// many notifications are new, and `unreadMessages` how many private messages are unread.
     /// `trafficShown`: whether the relay traffic panel is open, which the relays' summary toggles.
-    let view (model: Model) (stats: ConnectionStats) (showsPictures: bool) (unread: int) (unreadMessages: int) (trafficShown: bool) dispatch =
+    /// `isOpen`: whether a page of the menu has its column in Home: its item is lit.
+    /// `compact`: the sidebar shows its icons alone, narrower (`Dimensions.compactSidebarWidth`),
+    /// their names in their tips, as Home's columns want the room; not while the account switcher
+    /// is open, which needs it.
+    let view (model: Model) (stats: ConnectionStats) (showsPictures: bool) (unread: int) (unreadMessages: int) (trafficShown: bool) (isOpen: AppPage -> bool) (compact: bool) dispatch =
+        let compact = compact && not model.ShowAccountSwitcher
+        let statsLines =
+            [ $"EVENTS RECV {stats.EventsReceived}"
+              $"EVENTS STOR {stats.EventsStored}"
+              $"RELAYS CONN {stats.RelaysConnected}"
+              $"SUBSCRIPTIONS {stats.ActiveSubscriptions}" ]
+        let trafficTip =
+            if trafficShown then "Hide the relay traffic"
+            else "Show the relay traffic: what the app sends to its relays and what they answer, as it goes"
         DockPanel.create [
             DockPanel.dock Dock.Left
-            DockPanel.width Dimensions.sidebarWidth
+            DockPanel.width (if compact then Dimensions.compactSidebarWidth else Dimensions.sidebarWidth)
             DockPanel.background Colors.sidebarBackground
             DockPanel.children [
                 // Current account at bottom
@@ -572,42 +567,41 @@ module Navigation =
                     Border.dock Dock.Bottom
                     Border.borderThickness (Thickness(0.0, 1.0, 0.0, 0.0))
                     Border.borderBrush Colors.borderColor
-                    Border.child (currentAccountView model showsPictures dispatch)
+                    Border.child (currentAccountView compact model showsPictures dispatch)
                 ]
 
                 if model.ShowAccountSwitcher then
                     accountSwitcher model showsPictures dispatch
 
                 // Stats panel above account: a click opens or closes the relay traffic panel, and
-                // it is lit while the panel is open
+                // it is lit while the panel is open. Compact, the relays connected alone, and
+                // the rest in its tip.
                 Button.create [
                     Button.dock Dock.Bottom
                     Button.horizontalAlignment HorizontalAlignment.Stretch
-                    Button.horizontalContentAlignment HorizontalAlignment.Left
+                    Button.horizontalContentAlignment (if compact then HorizontalAlignment.Center else HorizontalAlignment.Left)
                     Button.padding Spacing.small
                     Button.cornerRadius (CornerRadius 0.0)
                     Button.background (if trafficShown then Colors.selectedBackground else Colors.statusPanelBackground)
-                    ToolTip.tip (
-                        if trafficShown then "Hide the relay traffic"
-                        else "Show the relay traffic: what the app sends to its relays and what they answer, as it goes")
+                    ToolTip.tip (if compact then String.concat "\n" statsLines + "\n\n" + trafficTip else trafficTip)
                     Button.onClick (fun _ -> dispatch ToggleRelayTraffic)
                     Button.content (
                         StackPanel.create [
                             StackPanel.orientation Orientation.Vertical
                             StackPanel.spacing 3.0
                             StackPanel.children [
-                                TextBlock.create (Attrs.statsText @ [
-                                    TextBlock.text $"EVENTS RECV {stats.EventsReceived}"
-                                ])
-                                TextBlock.create (Attrs.statsText @ [
-                                    TextBlock.text $"EVENTS STOR {stats.EventsStored}"
-                                ])
-                                TextBlock.create (Attrs.statsText @ [
-                                    TextBlock.text $"RELAYS CONN {stats.RelaysConnected}"
-                                ])
-                                TextBlock.create (Attrs.statsText @ [
-                                    TextBlock.text $"SUBSCRIPTIONS {stats.ActiveSubscriptions}"
-                                ])
+                                if compact then
+                                    TextBlock.create (Attrs.statsText @ [
+                                        TextBlock.horizontalAlignment HorizontalAlignment.Center
+                                        TextBlock.text "RELAYS"
+                                    ])
+                                    TextBlock.create (Attrs.statsText @ [
+                                        TextBlock.horizontalAlignment HorizontalAlignment.Center
+                                        TextBlock.text (string stats.RelaysConnected)
+                                    ])
+                                else
+                                    for line in statsLines do
+                                        TextBlock.create (Attrs.statsText @ [ TextBlock.text line ])
                             ]
                         ]
                     )
@@ -618,13 +612,13 @@ module Navigation =
                     StackPanel.orientation Orientation.Vertical
                     StackPanel.margin (Thickness(0.0, 10.0, 0.0, 0.0))
                     StackPanel.children [
-                        menuItem model.CurrentPage HomePage "🏠" "Home" dispatch
-                        menuItem model.CurrentPage ArticlesPage "📰" "Articles" dispatch
-                        notificationsItem model.CurrentPage unread dispatch
-                        messagesItem model.CurrentPage unreadMessages dispatch
-                        menuItem model.CurrentPage BookmarksPage "🔖" "Bookmarks" dispatch
-                        menuItem model.CurrentPage SearchPage "🔍" "Search" dispatch
-                        menuItem model.CurrentPage SettingsPage "⚙" "Settings" dispatch
+                        menuItem compact isOpen HomePage "🏠" "Home" dispatch
+                        menuItem compact isOpen ArticlesPage "📰" "Articles" dispatch
+                        notificationsItem compact isOpen unread dispatch
+                        messagesItem compact isOpen unreadMessages dispatch
+                        menuItem compact isOpen BookmarksPage "🔖" "Bookmarks" dispatch
+                        menuItem compact isOpen SearchPage "🔍" "Search" dispatch
+                        menuItem compact isOpen SettingsPage "⚙" "Settings" dispatch
                     ]
                 ]
             ]

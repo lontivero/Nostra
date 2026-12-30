@@ -301,10 +301,12 @@ module SpamRulesEditor =
                     StackPanel.spacing 6.0
                     StackPanel.margin (Spacing.top 8.0)
                     StackPanel.children [
-                        StackPanel.create [
-                            StackPanel.orientation Orientation.Horizontal
-                            StackPanel.spacing 8.0
-                            StackPanel.children [
+                        // On more lines in a narrow column
+                        WrapPanel.create [
+                            WrapPanel.orientation Orientation.Horizontal
+                            WrapPanel.itemSpacing 8.0
+                            WrapPanel.lineSpacing 8.0
+                            WrapPanel.children [
                                 Button.create ([
                                     Button.content "Save"
                                     Button.onClick (fun _ -> dispatch Save)

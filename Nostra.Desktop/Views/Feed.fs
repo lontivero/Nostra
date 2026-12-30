@@ -1745,8 +1745,9 @@ module Feed =
         | Clear ->
             { model with Events = []; HeldEvents = [] }, NoOp
 
+        // A note's info stays: it is a column of its own, beside the thread
         | ViewThread event ->
-            { model with EventInfo = None }, OpenThread event
+            model, OpenThread event
 
         | ViewAuthor author ->
             model, OpenAuthor (author, [])
@@ -1774,7 +1775,7 @@ module Feed =
                 | None -> model, NoOp
                 | Some key ->
                     match model.EventCache |> Map.tryFind key with
-                    | Some note -> { model with EventInfo = None; LinkOpening = None }, OpenThread note
+                    | Some note -> { model with LinkOpening = None }, OpenThread note
                     | None ->
                         let model, requests = wantQuotes (maxQuoteDepth + 1) [ target ] model
                         { model with LinkOpening = Some (key, System.DateTime.UtcNow) }, batch requests

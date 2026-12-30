@@ -155,9 +155,10 @@ module EventInfo =
         | kind ->
             Common.infoCard name [] $"An event of kind {int kind}, which the app does not show otherwise. What it says is in its JSON below." []
 
-    /// The page, for the feed's `EventInfo`. A list (`EventLists.isList`) has no card of what it
-    /// says: the page it was opened from shows it as it reads, Settings or ListPage.fs.
-    let view (store: DomainStore) (model: Feed.Model) dispatch : IView option =
+    /// The page, for the feed's `EventInfo`, in a column of Home's, which `frame` closes and maximizes. A list
+    /// (`EventLists.isList`) has no card of what it says: the page it was opened from shows it as
+    /// it reads, Settings or ListPage.fs.
+    let view (store: DomainStore) (model: Feed.Model) (frame: Common.ColumnFrame) dispatch : IView option =
         model.EventInfo
         |> Option.map (fun event ->
             let field label value = Common.copyableField label value false
@@ -175,7 +176,7 @@ module EventInfo =
                 |> Option.map (fun (kind, author, identifier) -> Shareable.encodeNaddr (kind, author, identifier, List.truncate 3 event.Relays))
             let row = lazy (Feed.feedRow store model event)
 
-            let header = Common.pageHeader "Event Info" [] (fun () -> dispatch Feed.CloseEventInfo)
+            let header = Common.columnHeader "Event Info" [] frame
 
             let client = clientOf event
 

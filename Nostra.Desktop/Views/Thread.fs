@@ -28,7 +28,7 @@ module Thread =
 
     type Model = {
         Note: FeedEvent
-        // The notes shown before this one, the last first: Back goes to them
+        // The notes shown in the column before this one, the last first: Back goes to them
         History: FeedEvent list
         Tab: Tab
         // The relays Ndk received the note from
@@ -37,19 +37,20 @@ module Thread =
 
     type Msg =
         | SelectTab of Tab
+        // The note shown before this one in the column
         | Back
         | RelaysSeen of EventId * string list
 
+    // Home closes the column the thread is in: the thread tells it nothing
     type ExternalMsg =
         | NoOp
-        | Close
 
     let init (note: FeedEvent) = { Note = note; History = []; Tab = RepliesTab; SeenOn = [] }
 
     let isShowing (note: EventId) (model: Model) =
         EventId.toBytes model.Note.Id = EventId.toBytes note
 
-    /// Shows another note, keeping the one shown to come back to
+    /// Shows another note in the column, keeping the one shown to come back to
     let show (note: FeedEvent) (model: Model) =
         { init note with History = model.Note :: model.History }
 
@@ -60,7 +61,7 @@ module Thread =
         | Back ->
             match model.History with
             | previous :: earlier -> { init previous with History = earlier }, NoOp
-            | [] -> model, Close
+            | [] -> model, NoOp
         | RelaysSeen (note, relays) when isShowing note model ->
             { model with SeenOn = relays }, NoOp
         | RelaysSeen _ ->
@@ -536,14 +537,13 @@ module Thread =
     let private rowView feedDispatch dispatch (row: Row) =
         Border.create [ Border.child (rowContent feedDispatch dispatch row) ]
 
-    let private header dispatch : IView =
-        Common.pageHeader "Thread" [] (fun () -> dispatch Back)
-
-    /// The thread. Its cards' context menus send the feed's messages.
-    let view (store: DomainStore) (feed: Feed.Model) (model: Model) feedDispatch dispatch =
+    /// The thread, in a column of Home's, which `frame` closes and maximizes. A note opened in it shows in its
+    /// place, and Back goes back to the one shown before. Its cards' context menus send the
+    /// feed's messages.
+    let view (store: DomainStore) (feed: Feed.Model) (model: Model) (frame: Common.ColumnFrame) feedDispatch dispatch =
         DockPanel.create [
             DockPanel.children [
-                header dispatch
+                Common.columnHeaderWithBack (not model.History.IsEmpty) (fun () -> dispatch Back) "Thread" [] frame
                 // A new list for each note, which starts at the top
                 ScrollViewer.create [
                     ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Auto

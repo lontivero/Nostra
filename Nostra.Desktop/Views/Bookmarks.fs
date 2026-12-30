@@ -185,16 +185,15 @@ module Bookmarks =
 
     /// The page, for the account shown (None: no account). `canPublish`: it has its secret key
     /// here. The note cards send the feed's messages to `feedDispatch`.
-    let view (store: DomainStore) (feed: Feed.Model) (account: AuthorId option) (canPublish: bool) (model: Model) (onBack: unit -> unit) feedDispatch dispatch : IView =
+    let view (store: DomainStore) (feed: Feed.Model) (account: AuthorId option) (canPublish: bool) (model: Model) (frame: Common.ColumnFrame) feedDispatch dispatch : IView =
         let list = model.List
         let count = (items model).Length
         DockPanel.create [
-            DockPanel.margin Spacing.medium
             DockPanel.children [
-                Common.sidebarHeader
+                Common.columnHeader
                     (if list.PublishedAt.IsSome then $"{texts.Title} ({count})" else texts.Title)
                     [ EventLists.infoButton texts.InfoKey list.PublishedAt.IsSome (fun () -> dispatch ShowInfo) ]
-                    onBack
+                    frame
                 // As Settings' lists say it (`PublishedList`)
                 line Colors.warning (
                     match account, whyNotEditable canPublish model with

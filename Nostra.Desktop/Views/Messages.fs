@@ -802,7 +802,8 @@ module Messages =
             | None -> None
         DockPanel.create [
             DockPanel.children [
-                // Back to the chats, and who it is with: each name opens their page
+                // Who it is with: each name opens their page. Back to the chats is in the
+                // column's head.
                 Border.create [
                     Border.dock Dock.Top
                     Border.padding (Thickness(0.0, 0.0, 0.0, 8.0))
@@ -811,7 +812,6 @@ module Messages =
                     Border.child (
                         DockPanel.create [
                             DockPanel.children [
-                                Common.backButton (fun () -> dispatch CloseRoom)
                                 StackPanel.create [
                                     StackPanel.verticalAlignment VerticalAlignment.Center
                                     StackPanel.spacing 4.0
@@ -1107,7 +1107,7 @@ module Messages =
     /// The page, for `model.Account`. `follows` says whom the account follows. `blocked`: why it
     /// cannot send, if it cannot. `relaysMissing`: the account has no message relays of its own.
     /// `feedDispatch` takes what a message's content opens, as a note's would: a picture, a mention...
-    let view (store: DomainStore) (feed: Feed.Model) (follows: AuthorId -> bool) (blocked: Blocked) (relaysMissing: bool) (model: Model) (onBack: unit -> unit) (feedDispatch: Feed.Msg -> unit) dispatch : IView =
+    let view (store: DomainStore) (feed: Feed.Model) (follows: AuthorId -> bool) (blocked: Blocked) (relaysMissing: bool) (model: Model) (frame: Common.ColumnFrame) (feedDispatch: Feed.Msg -> unit) dispatch : IView =
         // The newest first
         let rooms =
             model.Rooms
@@ -1129,35 +1129,31 @@ module Messages =
             DockPanel.create [
                 DockPanel.isVisible model.Open.IsNone
                 DockPanel.children [
-                    Common.sidebarHeader "Messages" [] onBack
                     StackPanel.create [
                         StackPanel.dock Dock.Top
                         StackPanel.spacing 6.0
                         // The cards' right edge, short of the scroll bar
                         StackPanel.margin (Thickness(0.0, 0.0, 12.0, 10.0))
                         StackPanel.children [
-                            // The tabs, and the box that starts a chat
-                            DockPanel.create [
-                                DockPanel.children [
-                                    Common.tabBar [
-                                        WrapPanel.dock Dock.Left
-                                        WrapPanel.verticalAlignment VerticalAlignment.Top
-                                        WrapPanel.margin (Thickness(0.0, 0.0, 16.0, 0.0))
-                                    ] [
-                                        tabOf model.Tab Chats "Chats" (unreadIn chats) dispatch
-                                        tabOf model.Tab Requests "Requests" (unreadIn requests) dispatch
-                                    ]
+                            // The box that starts a chat, then the tabs: one under the other, as
+                            // the page is a column of Home's, often narrow
+                            // As wide as the column, up to 420 at its left
+                            Grid.create [
+                                // In init alone: an attribute of its columns would replace these
+                                Grid.init (fun grid -> grid.ColumnDefinitions.Add(ColumnDefinition(GridLength.Star, MaxWidth = 420.0)))
+                                Grid.children [
                                     StackPanel.create [
-                                        StackPanel.dock Dock.Right
-                                        StackPanel.width 420.0
                                         StackPanel.spacing 4.0
                                         StackPanel.children [
                                             newRoomView store feed follows model dispatch
                                             Common.note Colors.error model.NewRoomRefusal
                                         ]
                                     ]
-                                    Panel.create []
                                 ]
+                            ]
+                            Common.tabBar [] [
+                                tabOf model.Tab Chats "Chats" (unreadIn chats) dispatch
+                                tabOf model.Tab Requests "Requests" (unreadIn requests) dispatch
                             ]
                             Common.note Colors.muted (
                                 match model.Tab with
@@ -1215,23 +1211,23 @@ module Messages =
                         ]
                 ]
             ]
-        Panel.create [
-            Panel.margin Spacing.medium
-            Panel.children [
-                match model.Account with
-                | None ->
-                    DockPanel.create [
-                        DockPanel.children [
-                            Common.sidebarHeader "Messages" [] onBack
+        DockPanel.create [
+            DockPanel.children [
+                // Back to the chats while one is open, as a thread's goes back to the note before
+                Common.columnHeaderWithBack model.Open.IsSome (fun () -> dispatch CloseRoom) "Messages" [] frame
+                Panel.create [
+                    Panel.children [
+                        match model.Account with
+                        | None ->
                             emptyView "No account" "Add an account to see its private messages." None
-                        ]
+                        | Some _ ->
+                            chatList
+                            // The chat open, over the list: last, so that the list keeps its controls
+                            match model.Open with
+                            | Some room -> conversation store feed blocked room model dispatch feedDispatch
+                            | None -> ()
                     ]
-                | Some _ ->
-                    chatList
-                    // The chat open, over the list: last, so that the list keeps its controls
-                    match model.Open with
-                    | Some room -> conversation store feed blocked room model dispatch feedDispatch
-                    | None -> ()
+                ]
             ]
         ]
         :> IView

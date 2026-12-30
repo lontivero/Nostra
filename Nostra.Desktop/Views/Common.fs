@@ -67,15 +67,17 @@ module Common =
             TextBlock.isVisible text.IsSome
         ])
 
-    /// The Back button at the left of a page's title (`sidebarHeader`, `pageHeader`)
-    let backButton (onBack: unit -> unit) =
-        Button.create [
+    let private backButtonWith (attrs: IAttr<Button> list) (onBack: unit -> unit) =
+        Button.create ([
             Button.dock Dock.Left
             Button.verticalAlignment VerticalAlignment.Center
             Button.content "← Back"
             Button.margin (Thickness(0.0, 0.0, 12.0, 0.0))
             Button.onClick (fun _ -> onBack ())
-        ]
+        ] @ attrs)
+
+    /// The Back button at the left of a page's title (`pageHeader`, `columnHeaderWithBack`)
+    let backButton (onBack: unit -> unit) = backButtonWith [] onBack
 
     // "← Back" at the left of a page's title, and the page's actions at its right
     let private headerWith (bottom: float) (title: IView) (actions: IView list) (onBack: unit -> unit) : IView =
@@ -95,18 +97,8 @@ module Common =
             ]
         ]
 
-    /// The head of a page of the sidebar's (Search, Settings...): "← Back", its title, and its
-    /// actions at its right
-    let sidebarHeader (title: string) (actions: IView list) (onBack: unit -> unit) : IView =
-        let title =
-            TextBlock.create (Attrs.heading @ Attrs.ellipsisText @ [
-                TextBlock.verticalAlignment VerticalAlignment.Center
-                TextBlock.text title
-            ])
-        headerWith 12.0 title actions onBack
-
-    /// The head of a page over the feed (a thread, an author's page...): "← Back", its title, a
-    /// level down from the sidebar pages', and its actions at its right
+    /// The head of a page over Home's columns (a picture, a video): "← Back", its title, as
+    /// large as a column's, and its actions at its right
     let pageHeader (title: string) (actions: IView list) (onBack: unit -> unit) : IView =
         let title =
             TextBlock.create (Attrs.subheading @ Attrs.ellipsisText @ [
@@ -114,6 +106,114 @@ module Common =
                 TextBlock.text title
             ])
         headerWith 6.0 title actions onBack
+
+    /// What a column of Home's head has besides its title and actions: the ✕ that closes it,
+    /// and the button that gives it Home's whole width (`Home.Maximized`) and gives the others
+    /// theirs back. Both buttons are always there, hidden when they do not apply: FuncUI keeps
+    /// the handler a button is made with, so theirs must keep their meaning.
+    type ColumnFrame = {
+        /// Whether the column closes: the feed's does not
+        Closes: bool
+        OnClose: unit -> unit
+        /// Whether it can take the whole width: not while it is the only column
+        CanMaximize: bool
+        /// Whether it takes the whole width now, the others hidden
+        Maximized: bool
+        /// Gives it the whole width, or the others theirs back
+        OnMaximize: unit -> unit
+    }
+
+    /// The ✕ at the right of a column's title, which closes the column (`columnHeader`)
+    let closeButton (shown: bool) (onClose: unit -> unit) =
+        Button.create [
+            Button.dock Dock.Right
+            Button.verticalAlignment VerticalAlignment.Center
+            Button.margin (Thickness(6.0, 0.0, 0.0, 0.0))
+            Button.padding (Thickness(8.0, 2.0))
+            Button.isVisible shown
+            Button.content "✕"
+            ToolTip.tip "Close this column"
+            Button.onClick (fun _ -> onClose ())
+        ]
+
+    // A window's maximize and restore: one square, or two, the front one hiding a corner of
+    // the one behind
+    let private maximizeIcon = lazy (Geometry.Parse "M 1.5,1.5 L 10.5,1.5 L 10.5,10.5 L 1.5,10.5 Z")
+    let private restoreIcon = lazy (Geometry.Parse "M 3.5,3.5 L 3.5,1.5 L 10.5,1.5 L 10.5,8.5 L 8.5,8.5 M 1.5,3.5 L 8.5,3.5 L 8.5,10.5 L 1.5,10.5 Z")
+
+    /// The button left of a column's ✕ that gives the column Home's whole width, or gives the
+    /// others theirs back (`ColumnFrame`)
+    let maximizeButton (frame: ColumnFrame) =
+        Button.create [
+            Button.dock Dock.Right
+            Button.verticalAlignment VerticalAlignment.Center
+            Button.verticalContentAlignment VerticalAlignment.Center
+            Button.margin (Thickness(6.0, 0.0, 0.0, 0.0))
+            Button.padding (Thickness(8.0, 2.0))
+            Button.isVisible frame.CanMaximize
+            ToolTip.tip (if frame.Maximized then "Show the other columns again" else "Show this column alone, in the whole width")
+            Button.onClick (fun _ -> frame.OnMaximize ())
+            Button.content (
+                // As tall as the ✕'s line, so both buttons are as tall
+                Border.create [
+                    Border.height 19.0
+                    Border.child (
+                        Path.create [
+                            Path.verticalAlignment VerticalAlignment.Center
+                            Path.data (if frame.Maximized then restoreIcon.Value else maximizeIcon.Value)
+                            Path.stroke Colors.normalText
+                            Path.strokeThickness 1.4
+                        ])
+                ])
+        ]
+
+    /// The class of the head of a column of Home's, which the column is dragged by to another
+    /// place (`VirtualList.StripPanel`)
+    let columnHandle = "column-handle"
+
+    let private columnHeaderWith (back: IView option) (title: string) (actions: IView list) (frame: ColumnFrame) : IView =
+        DockPanel.create [
+            DockPanel.dock Dock.Top
+            DockPanel.margin (Spacing.bottom 6.0)
+            DockPanel.classes [ columnHandle ]
+            // A press anywhere on it, between its buttons too, starts a drag
+            DockPanel.background Brushes.Transparent
+            DockPanel.children [
+                closeButton frame.Closes frame.OnClose
+                maximizeButton frame
+                StackPanel.create [
+                    StackPanel.dock Dock.Right
+                    StackPanel.orientation Orientation.Horizontal
+                    StackPanel.verticalAlignment VerticalAlignment.Center
+                    StackPanel.spacing 6.0
+                    // Its buttons as tall as the ✕, so every column's head is as tall
+                    StackPanel.init (fun panel ->
+                        let style = Avalonia.Styling.Style(fun selector -> Avalonia.Styling.Selectors.OfType<Button> selector)
+                        style.Setters.Add(Avalonia.Styling.Setter(Button.PaddingProperty, Thickness(8.0, 2.0)))
+                        panel.Styles.Add style)
+                    StackPanel.children actions
+                ]
+                if back.IsSome then back.Value
+                TextBlock.create (Attrs.subheading @ Attrs.ellipsisText @ [
+                    TextBlock.verticalAlignment VerticalAlignment.Center
+                    TextBlock.text title
+                ])
+            ]
+        ]
+
+    /// The head of one of Home's columns (the feed, a thread, Settings...): its title, its
+    /// actions, and at its right the button that gives it the whole width and the ✕ that closes
+    /// it (`ColumnFrame`). The column is dragged by it to another place.
+    let columnHeader (title: string) (actions: IView list) (frame: ColumnFrame) : IView =
+        columnHeaderWith None title actions frame
+
+    /// A column's head (`columnHeader`) with "← Back" left of its title while `canGoBack`, which
+    /// `onBack` takes: a thread's, back to the note it showed before; Messages', back to the chats
+    let columnHeaderWithBack (canGoBack: bool) (onBack: unit -> unit) (title: string) (actions: IView list) (frame: ColumnFrame) : IView =
+        // Always there, hidden without somewhere to go back to: FuncUI keeps the handler a
+        // button is made with
+        // As tall as the ✕, so the column's head is as tall as the others'
+        columnHeaderWith (Some (backButtonWith [ Button.isVisible canGoBack; Button.padding (Thickness(8.0, 2.0)) ] onBack)) title actions frame
 
     /// A count in a red badge, of what is new or unread ("99+" past 99), hidden at 0. `tip` says
     /// what it counts.

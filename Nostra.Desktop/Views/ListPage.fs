@@ -57,12 +57,11 @@ module ListPage =
     }
 
     type Msg =
-        | Back
         | FilterFollows of string
 
+    // Home closes the column the list is in: the page tells it nothing
     type ExternalMsg =
         | NoOp
-        | Close
 
     let init (event: FeedEvent) = { Event = event; Filter = "" }
 
@@ -71,7 +70,6 @@ module ListPage =
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
-        | Back -> model, Close
         | FilterFollows text -> { model with Filter = text }, NoOp
 
     // ---- View ----
@@ -86,11 +84,11 @@ module ListPage =
 
     let private accounts n = if n = 1 then "1 account" else $"{n} accounts"
 
-    // Back, the kind of list, and Info, which shows the event as it was signed
-    let private header (event: FeedEvent) feedDispatch dispatch : IView =
-        Common.pageHeader (Feed.kindName event.Kind) [
+    // The kind of list, Info, which shows the event as it was signed, and the ✕ that closes the column
+    let private header (event: FeedEvent) (frame: Common.ColumnFrame) feedDispatch : IView =
+        Common.columnHeader (Feed.kindName event.Kind) [
             EventLists.infoButton (EventId.toHex event.Id) true (fun () -> feedDispatch (Feed.ViewEventInfo event))
-        ] (fun () -> dispatch Back)
+        ] frame
 
     // Whose list it is, which opens their page, and when they published it
     let private authorLine (store: DomainStore) (feed: Feed.Model) (event: FeedEvent) feedDispatch : IView =
@@ -197,9 +195,10 @@ module ListPage =
                   Border.child (EventLists.rows [ for index, server in List.indexed list -> EventLists.serverRow server (index = 0) None None ])
               ]) ]
 
-    /// The page. `followed` holds the accounts the account shown (`account`) follows, by public
-    /// key bytes: a follow list marks them, unless it is that account's own.
-    let view (store: DomainStore) (feed: Feed.Model) (followed: Set<byte[]>) (account: AuthorId option) (model: Model) feedDispatch dispatch : IView =
+    /// The page, in a column of Home's, which `frame` closes and maximizes. `followed` holds the accounts the
+    /// account shown (`account`) follows, by public key bytes: a follow list marks them, unless it
+    /// is that account's own.
+    let view (store: DomainStore) (feed: Feed.Model) (followed: Set<byte[]>) (account: AuthorId option) (model: Model) (frame: Common.ColumnFrame) feedDispatch dispatch : IView =
         let event = model.Event
         let isYours = account |> Option.exists (AuthorId.equals event.Author)
         DockPanel.create [
@@ -210,7 +209,7 @@ module ListPage =
             DockPanel.background Avalonia.Media.Brushes.Transparent
             DockPanel.contextMenu (Feed.openWithMenu feed.Applications (NostrService.codeOf event))
             DockPanel.children [
-                header event feedDispatch dispatch
+                header event frame feedDispatch
                 authorLine store feed event feedDispatch
                 yield!
                     match event.Kind with
