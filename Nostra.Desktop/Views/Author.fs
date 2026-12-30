@@ -61,8 +61,6 @@ module Author =
 
     type Model = {
         Author: AuthorId
-        /// The authors shown before, latest first: Back goes to them
-        History: AuthorId list
         /// None until App has read them
         Details: Details option
         /// The relays are still being asked for the author's profile, follow list and relay list
@@ -70,7 +68,6 @@ module Author =
     }
 
     type Msg =
-        | Back
         /// A picture of an account they follow was clicked
         | ShowAuthor of AuthorId
         | DetailsFound of AuthorId * Details
@@ -92,7 +89,8 @@ module Author =
     // Home tells App which author is shown: the page does not
     type ExternalMsg =
         | NoOp
-        | Close
+        /// The page of an account they follow is wanted: Home opens it beside this one
+        | OpenAuthor of AuthorId
         /// The account follows them (true) or no longer: App publishes its follow list
         | FollowChanged of AuthorId * follow: bool
         /// The account mutes them (true) or no longer: App publishes its mute list
@@ -128,20 +126,11 @@ module Author =
         not model.Searching && model.Details |> Option.forall (fun details -> details.FollowCount = 0)
 
     let init (author: AuthorId) =
-        { Author = author; History = []; Details = None; Searching = true }
-
-    /// Another author, after the one shown, which Back goes back to
-    let show (author: AuthorId) (model: Model) =
-        if isShowing author model then model
-        else { init author with History = model.Author :: model.History }
+        { Author = author; Details = None; Searching = true }
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
-        | Back ->
-            match model.History with
-            | previous :: earlier -> { init previous with History = earlier }, NoOp
-            | [] -> model, Close
-        | ShowAuthor author -> show author model, NoOp
+        | ShowAuthor author -> model, OpenAuthor author
         | DetailsFound (author, details) when isShowing author model -> { model with Details = Some details }, NoOp
         | SearchEnded author when isShowing author model -> { model with Searching = false }, NoOp
         | DetailsFound _
@@ -218,20 +207,23 @@ module Author =
         ]
 
     /// The picture over the banner's lower edge, then the name, NIP-05, whether they follow the
-    /// current account, and the buttons to view their notes and their feed, and to follow them.
-    /// `followBlocked`: why the account's follow list cannot change now, if it cannot. `own`: what
-    /// Settings > Account adds to the account's own page. `canPublish`: the account has its secret
-    /// key here, which a message needs.
+    /// current account, and under them the buttons to view their notes and their feed, and to
+    /// follow them, which wrap in a narrow column. `followBlocked`: why the account's follow list
+    /// cannot change now, if it cannot. `own`: what Settings > Account adds to the account's own
+    /// page. `canPublish`: the account has its secret key here, which a message needs.
     let private head (model: Model) (profile: UserProfile option) (isFollowed: bool) (followBlocked: string option) (isMuted: bool) (muteBlocked: string option) (canPublish: bool) (own: Own option) dispatch : IView =
         let details = model.Details
         let isYou = details |> Option.exists _.IsYou
         let isEditing = own |> Option.exists _.Editing.IsSome
         Grid.create [
-            Grid.columnDefinitions "Auto,*,Auto"
+            Grid.columnDefinitions "Auto,*"
+            Grid.rowDefinitions "Auto,Auto"
             Grid.margin (Thickness(20.0, -overlap, 20.0, 0.0))
             Grid.children [
                 Border.create [
                     Grid.column 0
+                    // The buttons start beside it, under the name
+                    Grid.rowSpan 2
                     Border.verticalAlignment VerticalAlignment.Top
                     Border.padding ring
                     Border.cornerRadius (CornerRadius (pictureSize / 2.0 + ring))
@@ -241,6 +233,7 @@ module Author =
                 ]
                 StackPanel.create [
                     Grid.column 1
+                    Grid.row 0
                     // Under the banner
                     StackPanel.margin (Thickness(16.0, overlap + 8.0, 12.0, 0.0))
                     StackPanel.spacing 4.0
@@ -271,13 +264,14 @@ module Author =
                         ]
                     ]
                 ]
-                StackPanel.create [
-                    Grid.column 2
-                    StackPanel.orientation Orientation.Horizontal
-                    StackPanel.verticalAlignment VerticalAlignment.Top
-                    StackPanel.margin (Spacing.top (overlap + 8.0))
-                    StackPanel.spacing 8.0
-                    StackPanel.children [
+                WrapPanel.create [
+                    Grid.column 1
+                    Grid.row 1
+                    WrapPanel.margin (Thickness(16.0, 10.0, 0.0, 0.0))
+                    WrapPanel.init (fun panel ->
+                        panel.ItemSpacing <- 8.0
+                        panel.LineSpacing <- 8.0)
+                    WrapPanel.children [
                         // The notes they posted, on your own page too. Hidden rather than left out
                         // while the profile is edited: the buttons after it keep their places.
                         Button.create (Attrs.secondaryButton @ [
@@ -502,9 +496,6 @@ module Author =
             ]
         ]
 
-    let private header dispatch : IView =
-        Common.pageHeader "Profile" [] (fun () -> dispatch Back)
-
     /// What the page shows, without its title and outside a ScrollViewer: Settings > Account shows
     /// the account's own, with what it adds (`own`). `followed` holds the accounts the current
     /// account follows, by public key bytes, and `followBlocked` says why its follow list cannot
@@ -563,12 +554,13 @@ module Author =
             ]
         ]
 
-    /// The page. `followed` holds the accounts the current account follows, by public key bytes, and
-    /// `followBlocked` says why its follow list cannot change now, if it cannot.
-    let view (store: DomainStore) (feed: Feed.Model) (followed: Set<byte[]>) (followBlocked: string option) (muteBlocked: string option) (model: Model) feedDispatch dispatch : IView =
+    /// The page, in a column of Home's, which `frame` closes and maximizes. `followed` holds the accounts the
+    /// current account follows, by public key bytes, and `followBlocked` says why its follow list
+    /// cannot change now, if it cannot.
+    let view (store: DomainStore) (feed: Feed.Model) (followed: Set<byte[]>) (followBlocked: string option) (muteBlocked: string option) (model: Model) (frame: Common.ColumnFrame) feedDispatch dispatch : IView =
         DockPanel.create [
             DockPanel.children [
-                header dispatch
+                Common.columnHeader "Profile" [] frame
                 ScrollViewer.create [
                     ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Auto
                     ScrollViewer.content (

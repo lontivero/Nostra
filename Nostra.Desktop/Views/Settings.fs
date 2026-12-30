@@ -306,19 +306,17 @@ module Settings =
                 | ProfileEditor.UploadPicture (field, id, media) -> UploadProfilePicture (field, id, media)
             { model with ProfileEditor = editor }, externalMsg
 
-        // A follow of the account's was clicked: their page opens in Home, not in place of the account's
-        | ProfileMsg (Author.ShowAuthor author) ->
-            model, Open (Feed.ViewAuthor author)
-
         | ProfileMsg subMsg ->
             match model.Profile with
             | Some profile ->
                 let profile, extMsg = Author.update subMsg profile
                 let externalMsg =
                     match extMsg with
+                    // A follow of the account's was clicked: their page opens in Home
+                    | Author.OpenAuthor author -> Open (Feed.ViewAuthor author)
                     | Author.ShowNotes source -> Open (Feed.ViewNotes source)
-                    // The account's own page has no Back, Follow, Feed or Message
-                    | Author.NoOp | Author.Close | Author.FollowChanged _ | Author.MuteChanged _ | Author.ShowFeedOf _ | Author.MessageTo _ -> NoOp
+                    // The account's own page has no Follow, Feed or Message
+                    | Author.NoOp | Author.FollowChanged _ | Author.MuteChanged _ | Author.ShowFeedOf _ | Author.MessageTo _ -> NoOp
                 { model with Profile = Some profile }, externalMsg
             | None -> model, NoOp
 
@@ -561,13 +559,12 @@ module Settings =
     /// `account` is the account the app shows, `accountsFile` where accounts are saved, `store`
     /// and `feed` what the app knows of relays and authors, `followed` the accounts the account
     /// follows, by public key bytes, and `relayStatusOf` how Ndk gets on with a relay
-    let view (model: Model) (account: Account option) (accountsFile: string) (store: Store.DomainStore) (feed: Feed.Model) (followed: Set<byte[]>) (relayStatusOf: string -> RelayStatus) (onBack: unit -> unit) dispatch =
+    let view (model: Model) (account: Account option) (accountsFile: string) (store: Store.DomainStore) (feed: Feed.Model) (followed: Set<byte[]>) (relayStatusOf: string -> RelayStatus) (frame: Common.ColumnFrame) dispatch =
         let relayDocumentOf relay = Store.DomainStore.relayDocument relay store
         let profileOf = Feed.profileOf store feed
         DockPanel.create [
-            DockPanel.margin Spacing.medium
             DockPanel.children [
-                sidebarHeader "Settings" [] onBack
+                columnHeader "Settings" [] frame
 
                 Common.tabBar [ WrapPanel.dock Dock.Top; WrapPanel.margin (Spacing.bottom 10.0) ] [
                     tabOf model.CurrentTab AccountTab "Account" dispatch

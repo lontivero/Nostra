@@ -35,7 +35,6 @@ module NoteList =
     }
 
     type Msg =
-        | Back
         /// Notes of the list, from Ndk's store or from the relays
         | NotesFound of NoteSource * FeedEvent list
         /// Every relay asked answered, or some took too long
@@ -44,7 +43,6 @@ module NoteList =
 
     type ExternalMsg =
         | NoOp
-        | Close
         /// The notes are wanted: the newest, or those posted until a time
         | Load of NoteSource * until: DateTime option
 
@@ -82,7 +80,6 @@ module NoteList =
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
-        | Back -> model, Close
         | NotesFound (source, notes) when isShowing source model ->
             let known = model.Notes |> List.map (fun note -> EventId.toBytes note.Id) |> Set.ofList
             let added =
@@ -188,9 +185,6 @@ module NoteList =
                 | FooterRow footer -> footerView source dispatch footer)
         ]
 
-    let private header (title: string) dispatch : IView =
-        Common.pageHeader title [] (fun () -> dispatch Back)
-
     /// What names the list, which also keys it
     let private keyOfSource = function
         | ByAuthor author -> AuthorId.toHex author
@@ -199,8 +193,9 @@ module NoteList =
         | OnRelay relay -> "relay:" + RelayInformation.normalizeUrl relay
         | FollowedArticles -> "followed-articles"
 
-    /// The page. Its cards' context menus send the feed's messages.
-    let view (store: DomainStore) (feed: Feed.Model) (model: Model) feedDispatch dispatch : IView =
+    /// The page, in a column of Home's, which `frame` closes and maximizes. Its cards' context menus send the
+    /// feed's messages.
+    let view (store: DomainStore) (feed: Feed.Model) (model: Model) (frame: Common.ColumnFrame) feedDispatch dispatch : IView =
         let nameOf author =
             Feed.profileOf store feed author
             |> Option.bind (fun profile -> profile.DisplayName |> Option.orElse profile.Name)
@@ -215,7 +210,7 @@ module NoteList =
             | FollowedArticles -> "Articles"
         DockPanel.create [
             DockPanel.children [
-                header title dispatch
+                Common.columnHeader title [] frame
                 ScrollViewer.create [
                     ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Auto
                     ScrollViewer.content (VirtualList.create keyOf sameRow (rowView model.Source feedDispatch dispatch) (rows store feed model))
@@ -227,13 +222,12 @@ module NoteList =
         :> IView
 
     /// The Articles page, one of the sidebar's: the articles of the authors `account` follows and
-    /// those they reposted (`FollowedArticles`), with the sidebar pages' header. Its cards send
+    /// those they reposted (`FollowedArticles`), in a column of Home's, which `frame` closes and maximizes. Its cards send
     /// the feed's messages to `feedDispatch`.
-    let articlesView (store: DomainStore) (feed: Feed.Model) (account: AuthorId option) (model: Model) (onBack: unit -> unit) feedDispatch dispatch : IView =
+    let articlesView (store: DomainStore) (feed: Feed.Model) (account: AuthorId option) (model: Model) (frame: Common.ColumnFrame) feedDispatch dispatch : IView =
         DockPanel.create [
-            DockPanel.margin Spacing.medium
             DockPanel.children [
-                Common.sidebarHeader "Articles" [] onBack
+                Common.columnHeader "Articles" [] frame
                 match account with
                 | None -> notice "Add an account to see the articles of the people it follows."
                 | Some account ->

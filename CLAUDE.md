@@ -498,22 +498,35 @@ wiring in `MainWindow`. Folders, in compile order:
 - `Views/`: one module per screen. `Navigation` is the sidebar and owns the account list and `CurrentAccount`.
   Its summary of the relays, above the account (events, relays, subscriptions), is a button that
   opens and closes the relay traffic panel (`ToggleRelayTraffic`), lit while it is open.
-  A page chosen in its menu is `Choose` (`PageChosen`): shown from its start, drawn anew even
-  when it waits hidden (`Choices` counts the choices of each page, in its key; see Pages over the feed).
+  While Home shows more than two columns (`Home.wantsRoom`: not while one is maximized), the
+  sidebar is compact (`Navigation.view`'s `compact`, from App's view), so the columns get its room:
+  `Dimensions.compactSidebarWidth` (64) wide, the menu's icons alone with their names in their
+  tips and a count over the icon's corner, the relays' summary as the relays connected (the rest
+  in its tip), the account as its picture (its name in its tip). Not while the account switcher is
+  open, which needs the width.
+  Every page of its menu is a column of Home's (see Columns): Home's is the feed's, the others
+  (Articles, Notifications, Messages, Bookmarks, Search, Settings) a `Home.MenuPage` column each,
+  at most one. A page chosen in its menu is `Choose` (`PageChosen`): its column opens after the
+  others, or scrolls into view when it is open (`Home.OpenPage`). The items of the pages whose
+  columns are open are lit (`Navigation.view`'s `isOpen`, `Home.showsPage`). There is no current
+  page, history or Back between pages.
   Its menu's icons are emoji, except the notifications bell and the messages envelope, paths
   (`bellIcon`, `envelopeIcon`) so that they take a color.
-  `History` holds the pages shown before the current one, the latest first (at most `historyLimit`, 20).
-  The other pages (Articles, Notifications, Messages, Bookmarks, Search, Settings) have a "← Back" button left of their
-  title (`Common.sidebarHeader`: the title, and its actions on the right; nothing under the title)
-  that sends `GoBack`, to Home when the history is empty. Home, the feed, has none:
-  its pages have their own (`Common.pageHeader`: Back, a smaller title and its actions). Every
-  "← Back" is `Common.backButton`, drawn by those two.
+  Every column has a head (`Common.columnHeader`: its title, its actions, whose buttons it makes
+  as tall as its ✕, and at its right the maximize button and the ✕, see Columns; a thread's and
+  Messages' have a Back too while they can go back, `columnHeaderWithBack`). The picture and video
+  over them have a Back (`Common.pageHeader`: Back, a title as large as a column's and its
+  actions). Every "← Back" is `Common.backButton`, drawn by `pageHeader` and `columnHeaderWithBack`
+  (a column's is as tall as its ✕).
   Tabs are `Common.tab`s in a `Common.tabBar` (Settings, Search, Messages, a thread): rectangles
   on the cards' color, the one shown in the accent color, which it keeps under the pointer, with a
   red count (`Common.countBadge`, as the sidebar's bell and envelope have) when something in it is new.
-  `Home` contains `Feed`, the compose box, the thread (`Thread.fs`), an author's page (`Author.fs`) and
-  lists of notes (`NoteList.fs`: an author's, or a hashtag's), a relay's page (`RelayPage.fs`), a list's page (`ListPage.fs`), the image viewer (`ImageViewer.fs`)
-  and the video player (`VideoPlayer.fs`).
+  `Home` contains the compose box and its columns (see Columns): the feed's (`Feed`), the pages of the
+  sidebar's menu (`MenuPage`, drawn by App's `menuPageView`), threads
+  (`Thread.fs`), authors' pages (`Author.fs`), lists of notes (`NoteList.fs`: an author's, or a
+  hashtag's), relays' pages (`RelayPage.fs`), lists' pages (`ListPage.fs`) and Event Info
+  (`EventInfo.fs`); and over them the image viewer (`ImageViewer.fs`) and the video player
+  (`VideoPlayer.fs`).
   - `Common.fs` has the shared pieces: `copyButton` (copies to the clipboard, then shows a check
     mark for 1.5 s), `copyableBox` (a read-only text box that can be masked, with a copy button
     beside its first line), `copyableField` (a label over a `copyableBox`), `qrCode` (QRCoder's PNG,
@@ -596,9 +609,9 @@ wiring in `MainWindow`. Folders, in compile order:
     the nprofile, its nsec in bech32 and hex with a QR code. The nsec is masked until "Show"
     (`ShowSecretKey`, reset on tab or account change); a read-only account gets a box to enter its
     nsec instead. `Settings.Model.Profile` is its `Author.Model`, set by `showAccount`; App reads its
-    details again at each relay snapshot while the tab is shown, and as it opens
-    (`accountPageDetails`), and ends its search with the account's lists (`accountListsSearched`).
-    What it opens goes to Home (`Settings.Open`, `Settings.Inspect`, `Settings.ShowList`): the
+    details again at each relay snapshot while the tab is shown (Settings' column open), and as its column
+    opens (`accountPageDetails`), and ends its search with the account's lists (`accountListsSearched`).
+    What it opens goes right of Settings' column (`Settings.Open`, `Settings.Inspect`, `Settings.ShowList`): the
     account's notes for "Notes" (`Feed.ViewNotes`), and for an Info of its Events a list's page or
     Event Info, as on an author's page. "Edit profile" and "Broadcast" follow "Notes" and
     "Articles" (see Profile).
@@ -618,7 +631,8 @@ wiring in `MainWindow`. Folders, in compile order:
     thread, and another event's author's page. The note is asked for as the pointer comes over
     it (`LinkHovered`, as a quote at the short cards' depth), so the click opens it at once;
     clicked before it is loaded, it opens as it arrives (`LinkOpening`, within `linkWait`, 20 s,
-    `OpenLinked`: App opens it over the page shown then). Nothing is asked for as the note that
+    `OpenLinked`: Home opens it right of the column the link was in, `LinkColumn`, or in it when
+    it is a thread's). Nothing is asked for as the note that
     links shows. Its tip says what it names: the note's first words or the article's title
     once loaded (a row's `Events` carry them: `contentLinks`, `Markdown.linked`). Published, a
     link to a profile gives a "p" tag and a link to a note nothing (`Markdown.referenceTags`,
@@ -699,9 +713,9 @@ wiring in `MainWindow`. Folders, in compile order:
     Publishing gives it a "q" tag of the address with its relay, and a "p" tag of its author
     (`Markdown.referenceTags`, as NIP-18 allows). A note that quotes the account's article so
     notifies it as a mention: `quotedNoteOf` reads a "q" tag's event id only.
-  - The compose box is hidden until the round accent-colored "+" button in the feed's bottom-left
-    corner opens it (`ComposerOpen`). It then sits at the top of the feed. Without the secret key
-    the button is disabled, and so are Attach and Send.
+  - The compose box is hidden until the round accent-colored "+" button in Home's bottom-left
+    corner (over whichever column is there) opens it (`ComposerOpen`). It then sits above the
+    columns. Without the secret key the button is disabled, and so are Attach and Send.
   - It opens by itself for a reply, a quote or a failed publish (`RestoreDraft`), and closes on send
     or cancel. What is sent is trimmed.
   - A picture or video pasted in it, dropped on it or chosen with "Attach" is uploaded to the
@@ -746,17 +760,23 @@ wiring in `MainWindow`. Folders, in compile order:
     the quote cards. The bar along its bottom edge resizes the text. During the drag the text's `Height` is set
     directly; on release, `ResizeComposer` stores the height in the model (`ComposerHeight`).
 
-**Threads.** A click on a note's card (or "View Thread" in its menu) shows it alone, in place of
-the feed: its counts, then tabs for its replies (a tree, each reply's replies indented under it),
-zaps, reposts, reactions and the relays it came from. Each zap, repost and reaction has an Info
-button (`Feed.InspectEvent`, see Event Info).
-- `Feed.OpenThread` makes Home put a `ThreadPage` on top, or, when a thread is on top already, show
-  the note in it. The feed stays, hidden, so its scroll position is kept. Back goes to the previous
-  note (`Thread.Model.History`), then closes the page.
-- App's `ThreadShown` replaces `ThreadSubscription` (`subscribeThread`, ids prefixed "thread-", by the
+**Threads.** A click on a note's card (or "View Thread" in its menu) shows it alone, in a column
+right of the column the card is in (see Columns), or in that column when it is a thread's: its
+counts, then tabs for its replies (a tree, each reply's replies indented under it), zaps,
+reposts, reactions and the relays it came from.
+Each zap, repost and reaction has an Info button (`Feed.InspectEvent`, see Event Info).
+- `Feed.OpenThread` makes Home open a `ThreadPage` column (`Home.openThread`). A note opened in a
+  thread (a reply, a quote, a link) shows in the thread's own column, which keeps the notes it
+  showed (`Thread.show`, `History`) for the "← Back" of its header: a thread opens no columns.
+  An author, a hashtag, a relay or Info opened there still opens a column right of it. The
+  column's ✕ closes it. App subscribes to the note shown in place of the one before
+  (`watchChanges` sends `WatchThread` again for the column).
+- App's `ThreadShown` (by column) opens a subscription for each thread (`ThreadSubscriptions`, by
+  column id; `subscribeThread`, ids prefixed "thread-", by the
   outbox model too: where the note's author reads, as replies go there, and where it was seen), and
   first sends what Ndk stored of the thread, read with the same filters (`threadFilters`): Ndk does
-  not pass on stored events when relays resend them.
+  not pass on stored events when relays resend them. `ThreadClosed` (the column closed) and
+  `leaveAccount` close it.
 - Notes from a thread subscription go to `Feed.ThreadNotesReceived`: cached and counted, not shown
   in the feed. Reposts, reactions and zaps from any subscription go to `Feed.Interactions`.
 - Comments (NIP-22, `Kind.Comment`, 1111) show as replies: some clients (Ditto) answer notes with
@@ -784,31 +804,89 @@ button (`Feed.InspectEvent`, see Event Info).
   an emoji's chip reacts with it (see Reactions). There is no
   zapping yet.
 
-**Pages over the feed.** Nothing floats over the feed: what a note's menu opens is a page in its
-place. `Home.Model.Pages` is a stack, the page on top first: `ThreadPage`, `AuthorPage`,
-`NotesPage` (an author's notes or a hashtag's), `ImagePage` (a picture of a note), `VideoPage` (a video of a note), `RelayPage` (a relay's page), `ListPage` (a list an author published) and `InfoPage` (a note's info;
-the note is `Feed.EventInfo`, so there is one at most). Each covers the ones opened before it,
-which stay hidden where they were, and Back takes it away. A thread can open over an author's notes and an author's page over that thread.
-- App keeps one subscription for the topmost thread (`Home.thread`) and one for the topmost author
-  page (`Home.author`). Home works out what changed after each update (`watchChanges`) and sends
-  `WatchThread`/`UnwatchThread`, `WatchAuthor`/`UnwatchAuthor` and `LoadNotes`/`UnwatchNotes`.
-  The pages themselves only say `Close`.
-- `ThreadMsg`, `AuthorMsg`, `NotesMsg`, `ImageMsg`, `VideoMsg`, `RelayMsg` and `ListMsg` go to the topmost page of their kind (`changeTopmost`).
-- Another page opens one of Home's (a notification's thread, what Search found, a relay of
-  Settings) with App's `openInHome`: `Home.OpenFrom (page, feedMsg)` opens it over Home's pages
-  and sends `ShowHome` when it opened something (a repost from Notifications opens nothing).
-  `Home.Model.Returns` remembers how many pages were under it and the page it came from: closing
-  it sends `ReturnTo`, and App goes back there (`Navigation.GoBackTo`). Nothing opened in Home may
-  show in place of a page under it (`onTopMayChange`): a notification's note opens in a thread of
-  its own even over a thread, which Back would otherwise go through first. A reply or a quote opens
-  the compose box, with nothing to go back from.
-- The page it came from waits, drawn but hidden (App's `contentView`, a place for each page among
-  its children, `pages`), so its lists keep their scroll when Back goes back there, as the feed
-  does under a thread. The other pages are drawn only while shown. Hidden, its text box loses the
-  focus (Avalonia takes it). `ReturnTo` and `GoBackTo` are one run of messages, drawn once: the
-  page is never left out between them.
-- Hidden pages are drawn too, after the feed and in the order they were opened: FuncUI matches
-  children by position, so this keeps their controls, and their scroll positions, when one closes.
+**Columns.** Home is the whole content area: its columns side by side, the feed's, the pages of
+the sidebar's menu that are open and as many others as are open. They share Home's width (from
+three on, the sidebar shows its icons alone and leaves them its room, see `Views/`): one takes all
+of it, two half each, three a third (less the gaps), but none takes less than
+`Home.columnMinShare` (30%) of it, so from the fourth on they scroll sideways (shift and the wheel,
+or the scroll bar). Each column scrolls itself. What a note opens (its thread, its author's page, a
+hashtag's notes, a relay's page, a list's page, its Event Info) opens in a new column right of the
+column the note is in, the columns after it moving right; a note opened in a thread shows in the
+thread's column instead (see Threads). A page of the menu opens after the others, or right of the
+column that asked for it (an author's Message opens Messages right of the page; Search's "Search
+relays…" opens Settings right of Search). Each column closes with the ✕ of its header
+(`Common.columnHeader`); the feed's has none. A column, the feed's too, is dragged by its header to
+another place, and its maximize button (left of the ✕) shows it alone in the whole width. A picture
+or a video covers the columns instead.
+- `Home.Model.Columns` is the columns in their order, each a `Column`: an `Id` that stays while it is
+  open, wherever it is dragged (`NextColumnId`), and its `Page`: `FeedPage` (the feed, or the
+  welcome screen; column 0, `feedColumn`, never closed), `MenuPage` (a page of the sidebar's menu
+  other than Home, one column each: its model is App's, which draws it, `Home.view`'s `menuPage`),
+  `ThreadPage`, `AuthorPage`, `NotesPage` (an author's notes or articles, a hashtag's, a relay's),
+  `RelayPage`, `ListPage` (a list an author published) and `InfoPage` (Event Info; the note is
+  `Feed.EventInfo`, so there is one at most: another note's info takes its place, and its ✕ is
+  `Feed.CloseEventInfo`). `Viewer` is the picture (`PictureViewer`) or video (`VideoViewer`) over
+  them, whose Back takes it away.
+- Each column's head takes a `Common.ColumnFrame` (`Home.frameOf`): its ✕ (`Closes`, `OnClose`) and
+  its maximize button (`CanMaximize` while there are other columns, `Maximized`, `OnMaximize`).
+  Both buttons are always there, hidden when they do not apply, as FuncUI keeps the handler a
+  button is made with. The maximize button is a square, two when maximized (`Common.maximizeButton`).
+- `Maximized` is the column shown alone (`ToggleMaximized`): the strip gives it its whole width and
+  hides the others, keeping their controls (`StripState.Maximized`, `StripPanel`'s `Shown`; it sets
+  the other containers' `IsVisible` as it measures, and starts no drag). Its button again shows
+  them all, scrolled to it. Opening or showing another column (`reveal`) and closing it show them
+  all too; a note opened in a maximized thread stays in it. Shown alone, it counts as one column
+  for the sidebar (`Home.wantsRoom`), which is whole then.
+- Each column's cards send the feed's messages as `ColumnFeedMsg (id, msg)`, so Home knows where
+  what they open goes (`afterFeed`, `placeFor`): right after that column, wherever it is. When the
+  column it came from, or the one right of where it would go, shows the same
+  already (`showSame`, each page's `isShowing`), that one scrolls into view instead of a copy
+  opening (`openColumn`). `FeedMsg` (from App) opens at the end, and so does what a column
+  waiting on App asks when its column closed meanwhile. The pages' own messages carry their
+  column too (`ThreadMsg (id, msg)`...); an author's "Notes" and a relay's "Feed" open right of
+  their page. A round trip to App carries the column (`InspectEvent`, `ShowList`: `feedMsgIn`), and
+  a link waiting for its note remembers it (`LinkColumn`).
+- What a page of the menu opens (a notification's thread, what Search found, a relay of Settings)
+  goes through App's `openFrom page`: `Home.PageFeedMsg (page, feedMsg)`, right of the page's
+  column (`Home.columnOfPage`; at the end when it is not open). The relay traffic panel, not a
+  column, opens at the end (`FeedMsg`). A reply or a quote opens the compose box.
+- `Revealed` (a count and a column id) scrolls the strip to the column last opened or found open:
+  its frame's `revealed` attribute calls `BringIntoView` once it is laid out.
+- The strip is `VirtualList.strip`, a keyed `ItemsControl` that makes every column: a column opened,
+  closed or moved leaves the others' controls, and their scroll positions, as they were (FuncUI
+  matches children by position and would rebuild those after it), and its own when it moves.
+  - Its panel, `VirtualList.StripPanel`, lays the columns out in the rows' order, which its
+    ItemsControl keeps in its `Tag` (`StripState.Order`): the collection keeps the order they came
+    in, new ones last, as `ObservableCollection.Move` makes the ItemsControl build the moved item's
+    controls anew (tested). It sizes them from the ScrollViewer's width (`StripLayout`: `Gap`,
+    28, and `MinShare`), measured again when that width changes, and draws the lines in the gaps
+    (`StripLines`, a control under them: a `Panel`'s `Render` is sealed).
+  - Dragging: a press on a control of the handle's class (`Common.columnHandle`, which
+    `columnHeader` has, on a transparent background so that its empty parts take the press) and
+    a move of 6 px start it; buttons mark their presses handled and never start one. The column
+    follows the pointer over the others (`ZIndex`, a shadow), which make room where it would land;
+    near the strip's edges a timer scrolls it. On release the panel puts it there at once and
+    calls `moved` (Home's `MoveColumn`, the index among all the columns), whose order the next
+    render brings again.
+- App keeps a subscription for each thread, author page and list of notes, by column id
+  (`ThreadSubscriptions`, `AuthorSubscriptions`, `NotesLoads`; the Articles page has its own,
+  `ArticlesLoad`). Home works out what changed after each update (`watchChanges`, by column id)
+  and sends `WatchThread`/`UnwatchThread`, `WatchAuthor`/`UnwatchAuthor`, `LoadNotes`/`UnwatchNotes`
+  and `WatchRelay`, each with its column. Every relay snapshot reads the details of each author page
+  and the relays of each thread (`Home.threads`, `Home.authors`).
+- What a page of the menu does as its column opens or closes, App's `followPages` does (it wraps
+  `update` like `saveAccounts`, from `Home.pagesShown` before and after): notifications seen,
+  Messages' room read (`PageShown`, `PageLeft`), Bookmarks' notes asked for (`Opened`, `Left`),
+  Articles' newest asked for, Settings > Account's details read. Elsewhere, App asks whether a page
+  is open with `Home.showsPage` (the bell counts nothing while Notifications is open).
+- The page views (`Notifications.view`, `Messages.view`, `NoteList.articlesView`, `Bookmarks.view`,
+  `Search.view`, `Settings.view`) take the `ColumnFrame` for their head and have no margin, as the
+  other columns. In a column of 30% they are narrow: their rows wrap (Settings' tabs, Spam's
+  buttons), and Messages has its box above its tabs.
+- Without an account, the feed's column holds the welcome screen (`Home.view`'s `welcome`), and
+  what Search opens goes beside it.
+- Changing the account closes the columns but the feed's and the menu's pages', in their order
+  (`Home.forAnotherAccount`; App's `leaveAccount` closes the others' subscriptions).
 
 **Reactions** (NIP-25). The react button (`Feed.reactButton`), after Quote on every note card a
 reply can be made to (`acceptsActions`) and in a thread's counts row, is a face, or the account's
@@ -881,7 +959,7 @@ screen, as Amethyst does: asking for every note shown would cost about 11 KB a n
   were strangers', held and not stored.
 
 **Event Info** (`EventInfo.fs`). "Info" in a note's menu sets `Feed.Model.EventInfo`, and Home shows
-`EventInfo.view`. It draws a note (the kinds a note card draws: notes, reposts, comments, articles,
+`EventInfo.view` in a column right of the note's (one at most, see Columns). It draws a note (the kinds a note card draws: notes, reposts, comments, articles,
 highlights) with `Feed.noteCard` (kind and date in place of its buttons), and another event with a
 card of what it says (`contentsCard`), except a list (`EventLists.isList`): the page it was opened
 from, Settings or the list's own page, shows it as it reads. Then cards in the style of an author's page
@@ -905,8 +983,8 @@ and `leaveAccount` close it sooner.
   happens for an event Ndk does not hold. Ndk holds every event a relay sent that the spam filter
   accepted, whatever its kind. The thread's zaps, reposts and reactions and the author page's Events
   card use it.
-- From another page (Settings), App's `inspectInHome` (`showInHome` with `Feed.ViewEventInfo`)
-  finds the event and opens Event Info with `openInHome`, so Back goes back to that page. Every
+- From a page of the menu (Settings, Bookmarks), App's `inspectInHome` (`showInHome` with `Feed.ViewEventInfo`)
+  finds the event and opens Event Info with `openFrom`, right of the page's column. Every
   list is an event and has an Info that opens it here: Settings' lists (`InspectList`: App shows
   the newest of that kind Ndk holds of the account, published from here or sent by a relay) and a
   list's own page.
@@ -923,11 +1001,11 @@ and `leaveAccount` close it sooner.
 **Author page** (`Author.fs`). "View Author" in a note's menu, a click on a profile picture
 (`Feed.ViewAuthor`) or on a mention in a note (`Feed.ViewMention`, with the relays an nprofile
 names: Home sends them as `AuthorRelayHints` before `WatchAuthor`, and App keeps them in
-`RelayHints`), then `Feed.OpenAuthor`, makes Home put an `AuthorPage` on top (or show the
-author in the one on top, or go back to their page when it is just under the page on top, as under
-their notes). It shows the banner, the picture over its lower edge, name, NIP-05, about, whether they
-follow the current account, the pictures of the accounts they follow that it follows too (a click
-opens that account's page; Back goes back through `History`), their public key, their nprofile
+`RelayHints`), then `Feed.OpenAuthor`, makes Home open an `AuthorPage` column (see Columns). It
+shows the banner, the picture over its lower edge, name, NIP-05, about, whether they follow the
+current account, and under them its buttons, which wrap in a narrow column; the pictures of the
+accounts they follow that it follows too (a click opens that account's page in a column right of
+it: `Author.OpenAuthor`), their public key, their nprofile
 (with up to 3 of the relays they write to) and their relay list. At the bottom, "Events": their
 profile and lists (replaceable events: kinds 0, 3 and 10000-19999), the latest Ndk holds of each
 kind (`Author.PublishedEvent`), each with an Info: a follow list, relay list or list of media
@@ -939,10 +1017,10 @@ Event Info (`Feed.InspectEvent`).
   buttons after "Notes" and "Articles", lines under the about and, while the profile is edited
   (`Author.Editing`), the form in place of the about and the profile as it will be, which the page
   draws.
-- Buttons: "Notes" opens the page of the notes they posted (see below), and "Articles" that of
+- Buttons: "Notes" opens the list of the notes they posted (see below) in a column right of the page, and "Articles" that of
   their articles (NIP-23), on the account's own page too. "Feed" visits their account (see Multiple accounts): it shows their home feed without adding
   them. It is disabled once the search ends without a follow list (`Author.followsNobody`): that
-  feed would be empty. "Message" opens the Messages page on the account's room with them
+  feed would be empty. "Message" opens Messages right of the page, on the account's room with them
   (`Author.MessageTo`, Home's `MessageTo`, App's `WriteTo`; see Private messages), and is
   disabled without the secret key. "Follow" or
   "Unfollow" changes the account's follow list (see Follows), and is disabled, with the reason
@@ -951,25 +1029,25 @@ Event Info (`Feed.InspectEvent`).
   from Ndk's `tryUser` by `App.authorDetails`: the banner of the latest profile, the relay list and
   the follow list, compared with `currentAccount` and `Home.FollowedAuthors`, and the events of the
   Events card, from `NdkClient.query` (the newest version of each kind, `Event.newestVersion`).
-- App's `AuthorShown` opens a subscription for the author's latest profile, follow list, relay list
+- App's `AuthorShown` (by column) opens a subscription for the author's latest profile, follow list, relay list
   and media server list (`subscribeAuthorPage`, ids prefixed "author-"). Only its profiles go on to
   the app: a follow list must not be taken for the account's on the account's own page. Every relay
   snapshot reads the details again and sends them when they changed (`Author.Details.same`).
-  `Searching` ends at all-EOSE or after 10 s. `AuthorClosed` and `leaveAccount` close it. Missing
+  `Searching` ends at all-EOSE or after 10 s. `AuthorClosed` (the column closed) and `leaveAccount` close it. Missing
   profiles of shared follows are asked for with `Home.RequestProfile`.
 - `Nostra.Profile.banner` reads the profile's "banner"; the decoder used to drop it.
 
-**Lists' pages** (`ListPage.fs`). A list an author published, shown as it reads, on a page of its
+**Lists' pages** (`ListPage.fs`). A list an author published, shown as it reads, in a column of its
 own (`ListPage`): the accounts a follow list follows (newest first, with a filter, the ones the
 account shown follows too marked "You follow"; a click opens their page), the relays of a relay
 list with their use (a click opens the relay's page) or the servers of a list of media servers.
-Its rows are Settings' (`EventLists`) without their buttons. Its title row has Back, the kind of
-list and an Info that opens Event Info for the event (`Feed.ViewEventInfo`), and under it whose
+Its rows are Settings' (`EventLists`) without their buttons. Its title row has the kind of
+list, an Info that opens Event Info for the event (`Feed.ViewEventInfo`) and its ✕, and under it whose
 list it is (a click opens their page) and when they published it.
 - Info on a list in an author page's Events sends `Feed.ShowList` (an event id), which goes up to
   App as Home's `ShowList`; App finds the event (`NdkClient.tryEvent`) and sends `Feed.ViewList`,
-  which makes Home put the page on top (`Feed.OpenList`). From Settings > Account it goes through
-  `Settings.ShowList` and App's `showInHome`, so Back goes back to Settings.
+  which makes Home open the column right of the page's (`Feed.OpenList`). From Settings > Account it goes through
+  `Settings.ShowList` and App's `showInHome`, right of Settings' column.
 - The page shows the event it was opened with: a newer version that arrives later does not replace
   it. `followsOf`, `relaysOf` and `serversOf` read the event (a follow list once: reading keys is
   slow). Opening it asks for the profiles of the newest `ListPage.profilesWanted` (200) follows
@@ -977,17 +1055,17 @@ list it is (a click opens their page) and when they published it.
   documents (`relaysShown`).
 - Settings' lists are not opened here: Settings shows them, and their Info opens Event Info.
 
-**Lists of notes** (`NoteList.fs`). A `NotesPage` lists notes, newest first, drawn with the
+**Lists of notes** (`NoteList.fs`). A `NotesPage` column lists notes, newest first, drawn with the
 feed's cards (`Feed.feedRowView`): an author's notes, replies and reposts included ("Notes" on their
 page; `NostrService.noteListKinds`: kinds 1 and 6 for an author, 1 for the others), an author's
 articles ("Articles" on their page, kind 30023), the notes tagged with a hashtag (a click on one
 in a note: `Feed.ViewHashtag`, then `Feed.OpenHashtag`), or the notes a relay has, whoever posted
 them ("Feed" on its page). Its `NoteSource` says which (`ByAuthor`, `ArticlesBy`, `WithHashtag`,
-`OnRelay`, in `Types.fs`). A click on a note opens its thread over the page.
+`OnRelay`, in `Types.fs`). A click on a note opens its thread in a column right of the list.
 - An article is addressable (NIP-01): a newer version with the same "d" tag replaces it, and
   relays may keep the older ones. The list keeps each article (author and `Article.Identifier`)
   in its newest version. An article's card in the list is its head (see Articles).
-- App's `NotesWanted` asks once (`subscribeNoteList`, ids prefixed "notes-", its events only for
+- App's `NotesWanted` (by column, `NotesLoads`; `NotesClosed` closes it) asks once (`subscribeNoteList`, ids prefixed "notes-", its events only for
   the page) for `NoteList.pageSize` notes from each relay: the relays the app reads, and for an
   author (notes or articles) the ones they write to and those a pasted code named. A hashtag is asked for as a "t"
   tag, lowercase and as written: relays do not find a note that only writes it in its text.
@@ -1013,7 +1091,7 @@ them ("Feed" on its page). Its `NoteSource` says which (`ByAuthor`, `ArticlesBy`
 **Articles page** (`ArticlesPage`, "Articles" in the sidebar, after Home; `NoteList.articlesView`).
 The articles (NIP-23) the authors the account follows published, and those they reposted, newest
 first: a list of notes (`NoteList.Model`, App's `Model.Articles`) of the source `FollowedArticles`,
-with the sidebar pages' header. What its cards open goes to Home through `FromArticles`.
+in a column of Home's (see Columns). What its cards open goes right of it, through `FromArticles`.
 - Asked of the relays the home feed reads (`subscribeFollowedArticles`, ids prefixed "notes-", by
   the authors of the account's follow list, `Account.Following`): their articles, and their generic
   reposts (NIP-18, kind 16) with a "k" tag of 30023, a page of each. Clients repost an article so
@@ -1026,14 +1104,14 @@ with the sidebar pages' header. What its cards open goes to Home through `FromAr
   newest of its versions and its reposts, so an article reposted after it was published shows as
   the repost. A repost without an "a" tag is told apart by its id.
 - The page has a load of its own (`ArticlesLoad`, besides Home's `NotesLoad`); `toNoteList` gives a
-  list's messages to the page that shows its source. It asks for the newest each time it shows
-  (Navigation's `PageChanged`), keeping the older ones loaded, and again when the account's follow
-  list arrives while it shows (at startup, after a switch). `leaveAccount` resets it. Its stored
+  list's messages to the page that shows its source. It asks for the newest as its column opens
+  (`followPages`) and each time it is chosen in the sidebar, keeping the older ones loaded, and again when the account's follow
+  list arrives while it is open (at startup, after a switch). `leaveAccount` resets it. Its stored
   notes (`storedNotesOf`) are the followed authors' articles and reposts of articles.
 - Generic reposts are read nowhere else: the feed and threads ask for kind 6 only.
 
 **Image viewer** (`ImageViewer.fs`). A click on a picture of a note (alone or in a gallery, in any
-note card) sends `Feed.ViewImage` with the note's pictures, and Home puts an `ImagePage` on top.
+note card) sends `Feed.ViewImage` with the note's pictures, and Home shows it over the columns (`Viewer`).
 Link preview cards still open the browser.
 - App downloads the picture at its full size (`Home.LoadPicture`, `loadViewerPicture`,
   `NostrService.downloadPicture`, up to 50 MB) and decodes it off the UI thread (`ImageViewer.decode`,
@@ -1052,7 +1130,7 @@ Link preview cards still open the browser.
 **Video player** (`VideoPlayer.fs`). A link to a video file (by its extension, `Content.isVideoUrl`:
 .mp4, .webm, .mov, .m4v, .mkv, .ogv) is a `Content.VideoPart`, which a note draws as a card 200
 high with a picture of it, a play button, the site and the file's name (`Feed.videoCard`). A click
-sends `Feed.ViewVideo`, and Home puts a `VideoPage` on top. The video starts at once.
+sends `Feed.ViewVideo`, and Home shows it over the columns (`Viewer`). The video starts at once.
 - The card's picture (`Feed.videoPicture`) follows the note pictures' choice in Settings > Content.
   It is the one the note's "imeta" names (`Content.previewOf`: its "image", else its "thumb"),
   or else a frame of the video (`PictureSource.videoFrame`, in the picture cache's `video-frames`
@@ -1224,7 +1302,7 @@ needs no login, as each upload is signed (see Blossom).
 **Follows** (Settings > Follows, `Follows.fs`). The accounts the account follows: its follow list
 (NIP-02, kind 3) on its relays, which makes the home feed and which other clients go by. Each row
 has the author's picture, name and NIP-05 address (their npub without one), and their petname;
-a click opens their page (`OpenAuthor`, through App's `openInHome`). The newest follows come first.
+a click opens their page (`OpenAuthor`, right of Settings' column through App's `openFrom`). The newest follows come first.
 A filter finds authors by name, address, petname or key (the list is a `VirtualList`: it can
 name thousands). The rows are `EventLists`', as a list's own page draws a follow list, with
 Unfollow. "Info", beside "Broadcast", shows the list's event in Event Info.
@@ -1339,7 +1417,7 @@ bookmark is counted on the page).
   it (`Bookmarks.Opened`) asks for them (`NotesWanted`): App's `cacheNotes` and `cacheArticles` send
   those Ndk holds to the feed's cache, and ask for the others (ids prefixed "bookmarked-"; an
   article by its author and "d", on the relays its author writes to too,
-  `fetchBookmarkedArticles`). What it opens goes to Home through `FromBookmarks`. An article is
+  `fetchBookmarkedArticles`). What it opens goes right of its column, through `FromBookmarks`. An article is
   bookmarked by its address ("a"): every version of it shows as bookmarked.
 
 **Relays** (Settings > Relays). The account's lists, then the app's:
@@ -1391,7 +1469,7 @@ bookmark is counted on the page).
 
 **Relays' pages** (`RelayPage.fs`). A click on a relay, wherever relays are listed (Settings >
 Relays, its Info button too, an author's relay list, a thread's Relays tab, a note's Info page),
-sends `Feed.ViewRelay`, and Home puts a `RelayPage` on top (Settings' `OpenRelay` first goes to Home).
+sends `Feed.ViewRelay`, and Home opens a `RelayPage` column (Settings' `OpenRelay` opens it right of Settings' column).
 It shows what the relay's information document (NIP-11) says: its icon, name, description and
 badges (paid, login required, restricted writes), with a "Feed" button for the notes it has (see
 Lists of notes) and "Add to your relays" or "Remove from your relays" (see Relays); its name, owner (their picture and name, which
@@ -1466,7 +1544,7 @@ itself: `Find` makes App open the page, or search.
   relays. Found: `LookupEventReceived`. Not found at all-EOSE or after 15 s: `LookupEnded`.
 - The relays the code named are kept in App's `RelayHints`, by the hex of the note id or public
   key: `ThreadShown` and `AuthorShown` subscribe on them too.
-- Home shows a page Search opened even without an account (`Home.showsPage`).
+- What Search opens shows even without an account: in a column beside the welcome screen.
 - Words are searched for in notes (kind 1) and profiles (kind 0) with NIP-50 (`subscribeSearch`, ids
   prefixed "search-", 50 notes and 20 profiles from each relay, `subscribeOnly`: those relays alone),
   on the account's search relays (Settings > Relays), or the configuration's while it lists none (`AppConfig`).
@@ -1480,9 +1558,9 @@ itself: `Find` makes App open the page, or search.
   about, picture, NIP-05: `profileSays`; an empty profile is no copy), only the newest. Bots post a
   text again and again: 64 of the 147 notes three relays found for "nostr client" were one bot's.
   The status line says how many repeats were left out.
-  Notes and People are tabs: notes drawn with the feed's cards (what they open goes to Home through
-  App's `FromSearch`, so Back comes back), people as the rows of a follow list. "Search relays…"
-  opens Settings > Relays.
+  Notes and People are tabs: notes drawn with the feed's cards (what they open goes through
+  App's `FromSearch`, in a column right of Search's), people as the rows of a follow list. "Search relays…"
+  opens Settings > Relays, right of Search's column.
 
 **Notifications** (`Notifications.fs`). What others did that concerns the account shown, each an
 event of someone else's that tags it ("p"), read by `NostrService.notificationOf`: replies (NIP-10;
@@ -1524,25 +1602,25 @@ those of authors the account does not follow notify too.
 - New: dated after the account last looked (`NotificationsSeen.At`), or less than a margin before
   it (1 h, as relays deliver late) and not among those it
   saw then (`Ids`, which also keeps a future-dated one from staying new). Never looked: all new.
-- Opening the page (`Opened`, from Navigation's `PageChanged`) and leaving it (`Left`: what came
+- Opening its column (`Opened`, from App's `followPages`) and closing it (`Left`: what came
   while it was open) mark them seen, saved in `notifications.json` (not for a visited account).
   `SeenBefore` keeps the earlier time: the page tints and dots the ones new since then.
 - The bell (`Navigation.view`'s `unread`) is amber, with a red count (99+ above 99), while any are
-  new, and not while the page is shown. A switch of account on the page marks the old account's
+  new, and not while its column is open. A switch of account with the column open marks the old account's
   seen and opens the new one's.
 - A note card's messages go through App's `FromNotifications`: Home opens what they open (a
-  thread, an author's page, a picture...) and the app goes to Home, until Back on that page goes
-  back to Notifications (see Pages over the feed). A click on a reaction or zap
+  thread, an author's page, a picture...) right of the Notifications column (see Columns). A
+  click on a reaction or zap
   opens the note's thread (`ShowNote`), once the note is loaded; a click on a profile picture opens the
   author's page.
 
 **Private messages** (`Messages.fs`, NIP-17; see Private messages under Nostra). The Messages page
 lists the account's chats as cards (`chatCard`), the newest first: the people's picture (a "+N"
 on it for a group), their names, "N unread" and how old the newest message is, the newest message
-as plain text and how many there are. A click opens the chat in place of the list (`Open`), whose
-"← Back" goes back to the list (`CloseRoom`); the list stays drawn, hidden, so it keeps its scroll
-position. Messages chosen in the sidebar shows the list (Navigation's `Choose`, answered with
-`PageChosen`, where `NavigateTo` answers `PageChanged`); back on the page from one opened in Home,
+as plain text and how many there are. A click opens the chat in place of the list (`Open`); the
+"← Back" of the column's head (`columnHeaderWithBack`) goes back to the list (`CloseRoom`); the list stays drawn, hidden, so it keeps its scroll
+position. Messages chosen in the sidebar while its column is closed opens on the list (App's
+`PageChosen` sends `CloseRoom`); while it is open, it scrolls into view as it is, on
 the chat shown before. A chat shows its people (a click opens their page), its messages as bubbles
 (the account's on the right, in a deep blue that links read on), under each day's date, and the
 box to write in (Enter sends, Shift+Enter is a new line, handled on the tunnel phase). The list of
@@ -1552,15 +1630,15 @@ does not open files yet. Without message relays of its own, a card over the list
 them up.
 - A message's content is drawn as a note's (`Feed.contentView`: Markdown, mentions by name,
   hashtags, links and their cards, pictures, videos, quoted notes as cards), by the feed's own
-  renderer. What it opens goes to Home through App's `FromMessages` (`openInHome`), so Back comes
-  back to Messages. What it needs is asked for as messages arrive or are sent (`Feed.wantedBy`:
+  renderer. What it opens goes through App's `FromMessages` (`openFrom`), in a column right of
+  Messages'. What it needs is asked for as messages arrive or are sent (`Feed.wantedBy`:
   the profiles it mentions, the notes it quotes, its link previews). Its text cannot be selected:
   a right-click has "Copy text". The room list shows the newest message as plain text
   (`Feed.plainText`: no Markdown, mentions by name, a quoted note in words).
 - Tabs: "Chats", the rooms the account wrote in or opened here, those with someone it follows,
   and its notes to itself (`isChat`); "Requests", the others, where strangers' messages and spam go.
   Answering one makes it a chat.
-- Starting a room: the box right of the tabs takes npubs, nprofiles, hex keys and NIP-05 addresses,
+- Starting a room: the box above the tabs (as wide as the column, up to 420) takes npubs, nprofiles, hex keys and NIP-05 addresses,
   several for a group (`parseMembers`, at most `maxRoomSize`, 10; an nsec is refused and cleared). A name, or
   the start of an address, lists under the box up to `maxSuggested` (6) people the app knows
   (`suggestionsFor`: `Feed.knownProfiles`, matched as mentions are, by name or NIP-05 address);
@@ -1574,7 +1652,7 @@ them up.
   could be sealed.
 - Unread: someone else's message dated after both `MessagesRead.Since` (when the app first opened
   the account's messages: older ones count as read) and the room's time in `MessagesRead.Rooms`. The
-  room shown is read up to its newest message while the page is shown (`markRead`), saved in
+  room shown is read up to its newest message while its column is open (`markRead`), saved in
   `messages.json` (not for a visited account). The sidebar's envelope is amber with a red count of
   the unread messages of chats; requests are counted on their tab only.
 - Receiving: `showAccount` opens `subscribeMessages` (ids prefixed "messages-", 500 gift wraps
@@ -1625,7 +1703,7 @@ to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App 
 
 **Account startup ("metadata first").**
 0. `App.init` loads the saved accounts into Navigation (`withSavedAccounts`). Without any, Home
-   shows a welcome screen instead of the feed, with the form to add one
+   shows a welcome screen in the feed's column, with the form to add one
    (`Navigation.addAccountForm`, which the account switcher has too, both bound to the same
    text): an nsec, an npub, an nprofile, a hex public key or a NIP-05 address. An address is looked up first
    (`LookUpAccount`, App's `lookupNip05`, answered with `AccountAddressResolved`, ignored once
@@ -1696,10 +1774,12 @@ to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App 
 - The feed scrolls to the top when `Feed.Model.ScrollToTopRequests` increases.
 - A feed row is drawn again only when it changes (`Feed.sameRow`): what changes with time alone,
   like a note's age, has to update its control itself (see `Common.ageText`).
-- `VirtualList` (the feed, threads, lists of notes) keeps one item per row key, holding the row in
+- `VirtualList` (the feed, threads, lists of notes, and Home's columns themselves: `VirtualList.strip`,
+  across) keeps one item per row key, holding the row in
   a FuncUI `State`. A changed row is set on its item, and the item's `Component` draws it again
   over its controls. Replacing the item in the collection made the panel build new controls, and
   their pictures blinked while they loaded again (a thread's note did, each time a relay sent it).
+  Moving it (`ObservableCollection.Move`) does too: the strip never moves an item (see Columns).
 - FuncUI matches children by position. A conditional child placed before others shifts them, and
   any whose control type changes is recreated. For the feed, that means its scroll position is lost.
   Put conditional children last, and position them with `Grid.row` (see `Home.view`).

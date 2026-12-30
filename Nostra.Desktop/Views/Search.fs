@@ -395,12 +395,11 @@ module Search =
         :> IView
 
     /// The page. `followed` says whether the account shown follows an author. The notes' cards
-    /// send the feed's messages through `feedDispatch`: what they open is one of Home's pages.
-    let view (store: DomainStore) (feed: Feed.Model) (followed: AuthorId -> bool) (model: Model) (isConnected: bool) (onBack: unit -> unit) feedDispatch dispatch =
+    /// send the feed's messages through `feedDispatch`: what they open goes in a column of Home's.
+    let view (store: DomainStore) (feed: Feed.Model) (followed: AuthorId -> bool) (model: Model) (isConnected: bool) (frame: Common.ColumnFrame) feedDispatch dispatch =
         DockPanel.create [
-            DockPanel.margin Spacing.medium
             DockPanel.children [
-                sidebarHeader "Search" [] onBack
+                columnHeader "Search" [] frame
                 searchInputView model isConnected dispatch
                 statusView feed model dispatch
                 match model.Found with

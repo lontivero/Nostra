@@ -90,6 +90,8 @@ module Styles =
         let avatarSize = 40.0
         let avatarRadius = 20.0
         let sidebarWidth = 220.0
+        // The sidebar with its icons alone, while Home shows more columns than two
+        let compactSidebarWidth = 64.0
         let followedPanelWidth = 200.0
         let relayInputWidth = 300.0
         let searchInputWidth = 450.0

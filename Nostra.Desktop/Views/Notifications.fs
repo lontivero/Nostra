@@ -458,11 +458,10 @@ module Notifications =
         ]
 
     /// The page, for `account`. The note cards send the feed's messages to `feedDispatch`.
-    let view (store: DomainStore) (feed: Feed.Model) (account: AuthorId option) (model: Model) (onBack: unit -> unit) feedDispatch dispatch : IView =
+    let view (store: DomainStore) (feed: Feed.Model) (account: AuthorId option) (model: Model) (frame: Common.ColumnFrame) feedDispatch dispatch : IView =
         DockPanel.create [
-            DockPanel.margin Spacing.medium
             DockPanel.children [
-                Common.sidebarHeader "Notifications" [] onBack
+                Common.columnHeader "Notifications" [] frame
                 match account with
                 | None ->
                     emptyView "No account" "Add an account to see its notifications."
