@@ -344,9 +344,14 @@ module Home =
         | Some account -> FeedPage account
         | None -> WelcomePage
 
-    /// The account whose feed a column shows, if one does
+    /// The page a column shows, then the pages of its Back, the latest first
+    let private pagesIn (column: Column) = column.Page :: column.Back
+
+    /// The account whose feed a column shows, or keeps in its Back: a page shown in place of the
+    /// feed covers it, and the feed waits there with its notes and its subscription, to be shown
+    /// again as it was
     let feedAccount (model: Model) =
-        model.Columns |> List.tryPick (fun column -> match column.Page with FeedPage account -> Some account | _ -> None)
+        model.Columns |> List.tryPick (pagesIn >> List.tryPick (function FeedPage account -> Some account | _ -> None))
 
     /// The column of a page of the sidebar's menu, if it is open: Home's is the feed's, or the
     /// welcome screen's
@@ -358,17 +363,16 @@ module Home =
     /// Whether a page of the sidebar's menu has its column
     let showsPage (page: AppPage) (model: Model) = (columnOfPage page model).IsSome
 
-    /// The pages of the sidebar's menu whose columns are open
+    /// The pages of the sidebar's menu that are open: those whose columns show them, and Home's
+    /// while a column keeps the feed in its Back too (see `feedAccount`)
     let pagesShown (model: Model) =
+        let home = model.Columns |> List.exists (pagesIn >> List.exists isHome)
         model.Columns
-        |> List.choose (fun column ->
-            match column.Page with
-            | MenuPage page -> Some page
-            | page when isHome page -> Some HomePage
-            | _ -> None)
+        |> List.choose (fun column -> match column.Page with MenuPage page -> Some page | _ -> None)
+        |> List.append (if home then [ HomePage ] else [])
         |> Set.ofList
 
-    /// Home with the feed told whether its column is open: closed, it lists no notes
+    /// Home with the feed told whether it is open, shown or in a column's Back: closed, it lists no notes
     let private withFeedShown (model: Model) =
         let feed = Feed.withShown (feedAccount model).IsSome model.Feed
         if obj.ReferenceEquals(feed, model.Feed) then model else { model with Feed = feed }
@@ -1647,11 +1651,28 @@ module Home =
     /// Without any, a line says how to open one.
     let private columnsView (store: DomainStore) (model: Model) (account: AuthorId option) (appRelays: RelayConfig list) (lists: AccountLists) (welcome: IView option) menuPage dispatch : IView =
         let revealOf (column: int) = if snd model.Revealed = column then fst model.Revealed else 0
+        // A column's page on the pages of its Back, which keep their controls, hidden, so that
+        // Back shows them as they were, scrolled where they were. Each page has controls of its
+        // own: another page shown in place of one gets new ones.
+        let layersOf (column: Column) =
+            let pages = List.rev (pagesIn column)
+            let keys =
+                pages
+                |> List.mapFold (fun (seen: Map<string, int>) page ->
+                    let key = pageKey page
+                    let count = seen.TryFind key |> Option.defaultValue 0
+                    $"{key}#{count}", seen.Add(key, count + 1)) Map.empty
+                |> fst
+            List.zip pages keys
+            |> List.mapi (fun index (page, key) ->
+                let shown = index = pages.Length - 1
+                let draw () =
+                    let drawn = if shown then column else { column with Page = page }
+                    pageView store model account appRelays lists welcome menuPage dispatch drawn
+                ({ Key = key; Shown = shown; View = draw }: VirtualList.Layer))
         let rows =
             [ for column in model.Columns ->
-                  // Its page's controls are made anew when it shows another page
-                  let page = Border.create [ Border.child (pageView store model account appRelays lists welcome menuPage dispatch column) ] |> View.withKey (pageKey column.Page)
-                  columnFrame (string column.Id) (revealOf column.Id) (page :> IView) ]
+                  columnFrame (string column.Id) (revealOf column.Id) (VirtualList.stack (layersOf column) :> IView) ]
         let moved (key: string) (index: int) = dispatch (MoveColumn (int key, index))
         Panel.create [
             Panel.children [
