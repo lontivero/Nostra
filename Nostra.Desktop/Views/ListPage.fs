@@ -87,18 +87,18 @@ module ListPage =
     // The kind of list, Info, which shows the event as it was signed, and the ✕ that closes the column
     let private header (event: FeedEvent) (frame: Common.ColumnFrame) feedDispatch : IView =
         Common.columnHeader (Feed.kindName event.Kind) [
-            EventLists.infoButton (EventId.toHex event.Id) true (fun () -> feedDispatch (Feed.ViewEventInfo event))
+            EventLists.infoButton (EventId.toHex event.Id) true (fun opening -> feedDispatch (Feed.placed opening (Feed.ViewEventInfo event)))
         ] frame
 
     // Whose list it is, which opens their page, and when they published it
     let private authorLine (store: DomainStore) (feed: Feed.Model) (event: FeedEvent) feedDispatch : IView =
         let profile = Feed.profileOf store feed event.Author
-        let openAuthor () = feedDispatch (Feed.ViewAuthor event.Author)
+        let openAuthor opening = feedDispatch (Feed.placed opening (Feed.ViewAuthor event.Author))
         DockPanel.create [
             DockPanel.dock Dock.Top
             DockPanel.margin (Spacing.bottom 10.0)
             DockPanel.children [
-                Border.create (Common.opensOnClick (AuthorId.toHex event.Author) openAuthor @ [
+                Border.create (Common.opensPage (AuthorId.toHex event.Author) openAuthor @ [
                     Border.dock Dock.Left
                     Border.margin (Thickness(0.0, 0.0, 10.0, 0.0))
                     Border.child (EventLists.avatar (Feed.follows feed event.Author) 40.0 event.Author profile)
@@ -160,7 +160,7 @@ module ListPage =
               TextBlock.isVisible (not list.IsEmpty && rows.IsEmpty)
               TextBlock.text $"No one in the list matches “{model.Filter.Trim()}”."
           ])
-          scrolling (EventLists.followRowsView (Feed.ViewAuthor >> feedDispatch) ignore rows) ]
+          scrolling (EventLists.followRowsView (fun author opening -> feedDispatch (Feed.placed opening (Feed.ViewAuthor author))) ignore rows) ]
 
     let private relays (store: DomainStore) (isYours: bool) (event: FeedEvent) feedDispatch : IView list =
         let list = relaysOf event
@@ -179,7 +179,7 @@ module ListPage =
                   Border.child (
                       EventLists.rows [
                           for relay in list ->
-                              EventLists.relayRow relay (DomainStore.relayDocument relay.Url store) None (fun () -> feedDispatch (Feed.ViewRelay relay.Url)) None None ])
+                              EventLists.relayRow relay (DomainStore.relayDocument relay.Url store) None (fun opening -> feedDispatch (Feed.placed opening (Feed.ViewRelay relay.Url))) None None ])
               ]) ]
 
     let private servers (isYours: bool) (event: FeedEvent) : IView list =

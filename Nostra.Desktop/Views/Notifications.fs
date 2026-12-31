@@ -43,10 +43,10 @@ module Notifications =
         | Opened of DateTime
         /// The page was left at this time: what came while it was open was seen too
         | Left of DateTime
-        /// A click on a notification: the note it is about
-        | OpenNote of EventId
-        /// A click on who did it
-        | OpenAuthor of AuthorId
+        /// A click on a notification: the note it is about, where `Opening` says
+        | OpenNote of EventId * Opening
+        /// A click on who did it, where `Opening` says
+        | OpenAuthor of AuthorId * Opening
 
     type ExternalMsg =
         | NoOp
@@ -54,8 +54,8 @@ module Notifications =
         | NotesWanted of EventId list
         /// The account looked at its notifications: App saves it
         | SeenChanged of NotificationsSeen
-        | ShowNote of EventId
-        | ShowAuthor of AuthorId
+        | ShowNote of EventId * Opening
+        | ShowAuthor of AuthorId * Opening
 
     /// The notifications of an account that last looked at them as `seen` says
     let init (seen: NotificationsSeen option) =
@@ -119,8 +119,8 @@ module Notifications =
         | Left now ->
             let seen = seenAt now model.Items
             { model with Seen = Some seen }, SeenChanged seen
-        | OpenNote eventId -> model, ShowNote eventId
-        | OpenAuthor author -> model, ShowAuthor author
+        | OpenNote (eventId, opening) -> model, ShowNote (eventId, opening)
+        | OpenAuthor (author, opening) -> model, ShowAuthor (author, opening)
 
     // ---- View ----
 
@@ -195,7 +195,7 @@ module Notifications =
     let private avatar dispatch (followed: bool) (size: float) (author: AuthorId option) (profile: UserProfile option) =
         let opensPage =
             match author with
-            | Some author -> Common.opensOnClick (AuthorId.toHex author) (fun () -> dispatch (OpenAuthor author))
+            | Some author -> Common.opensPage (AuthorId.toHex author) (fun opening -> dispatch (OpenAuthor (author, opening)))
             | None -> []
         Feed.profilePicture size author profile (opensPage @ [ Border.verticalAlignment VerticalAlignment.Center ])
         |> Common.withFollowBadge followed size
@@ -314,19 +314,20 @@ module Notifications =
             ]
         ]
 
-    // Opens what a short card is about on a left click that nothing in it took. FuncUI's handler
-    // also runs on the tunnel phase, before the picture in it would see the press.
-    let private opensOnClick (key: string) (action: (unit -> unit) option) : IAttr<Border> list =
+    // Opens what a short card is about on a left or middle click that nothing in it took
+    // (`Opening`). FuncUI's handler also runs on the tunnel phase, before the picture in it would
+    // see the press.
+    let private opensOnClick (key: string) (action: (Opening -> unit) option) : IAttr<Border> list =
         match action with
         | None -> []
         | Some action ->
             [ Border.cursor (new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand))
               Border.onPointerPressed (
                   (fun e ->
-                      match e.Source with
-                      | :? Visual as source when e.Route = RoutingStrategies.Bubble && not e.Handled && e.GetCurrentPoint(source).Properties.IsLeftButtonPressed ->
+                      match Common.openingOf e with
+                      | Some opening when e.Route = RoutingStrategies.Bubble && not e.Handled ->
                           e.Handled <- true
-                          action ()
+                          action opening
                       | _ -> ()),
                   SubPatchOptions.OnChangeOf key) ]
 
@@ -335,7 +336,7 @@ module Notifications =
     let private shortNotification dispatch (card: Card) : IView =
         let notification = card.Notification
         let opens =
-            card.About |> Option.map (fun note -> fun () -> dispatch (OpenNote note.Id))
+            card.About |> Option.map (fun note -> fun opening -> dispatch (OpenNote (note.Id, opening)))
         let body =
             match notification.Action with
             | Zapped (_, comment) when not (String.IsNullOrWhiteSpace comment) -> Some comment
@@ -429,8 +430,12 @@ module Notifications =
             Border.padding (Thickness(8.0, 8.0))
             Border.cornerRadius Radius.large
             Border.background (if card.IsNew then Colors.newNotificationBackground else Colors.feedEventBackground)
-            // The note card inside has its own menu, with "Open with" too
-            Border.contextMenu (Feed.openWithMenu card.Applications (codeOf card))
+            // The note card inside has its own menu, with "Open with" too. A short card opens the
+            // note it is about.
+            Border.contextMenu (
+                match card.Note, card.About with
+                | None, Some note -> Feed.openingMenu $"{card.Key}-about" (fun opening -> dispatch (OpenNote (note.Id, opening))) card.Applications (codeOf card)
+                | _ -> Feed.openWithMenu card.Applications (codeOf card))
             Border.child (
                 match card.Note with
                 | Some row -> noteNotification feedDispatch card row

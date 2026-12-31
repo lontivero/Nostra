@@ -229,7 +229,7 @@ module EventInfo =
                 Common.infoCard "Author"
                     [ Button.create [
                           Button.content "View author"
-                          Button.onClick (fun _ -> dispatch (Feed.ViewAuthor event.Author))
+                          yield! Common.buttonOpens (AuthorId.toHex event.Author) (fun opening -> dispatch (Feed.placed opening (Feed.ViewAuthor event.Author)))
                       ] ]
                     (match name with
                      | Some name -> $"The public key of {name}, who signed it."
@@ -244,7 +244,7 @@ module EventInfo =
                      else
                         "The relays that sent it. They are asked for it again while this page is open, so more can show up. A click on one shows its page.")
                     [ for relay in event.Relays do
-                          Common.relayRow relay (DomainStore.relayDocument relay store) (fun () -> dispatch (Feed.ViewRelay relay)) [ Common.copyButton relay ] ]
+                          Common.relayRow relay (DomainStore.relayDocument relay store) (fun opening -> dispatch (Feed.placed opening (Feed.ViewRelay relay))) [ Common.copyButton relay ] ]
 
             let raw =
                 // A repost's FeedEvent holds a link to the note it reposts in place of its content

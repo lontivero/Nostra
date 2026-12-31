@@ -139,8 +139,8 @@ module Messages =
         /// The arrows, in the list of people for the name typed
         | MoveSuggestion of int
         | ShowEarlier
-        | ShowAuthor of AuthorId
-        | SetUpRelays
+        | ShowAuthor of AuthorId * Opening
+        | SetUpRelays of Opening
 
     type ExternalMsg =
         /// A message to the members of a room: App seals it for each, sends it, and answers `Sent`
@@ -153,9 +153,9 @@ module Messages =
         | ProfilesWanted of AuthorId list
         /// What these NIP-05 addresses name is wanted (NIP-05): App answers `AddressResolved`
         | ResolveAddresses of string list
-        | OpenAuthor of AuthorId
+        | OpenAuthor of AuthorId * Opening
         /// Settings > Relays, where the account's message relays are set
-        | OpenRelaySettings
+        | OpenRelaySettings of Opening
 
     /// The messages of `account`, which read them as `read` says
     let init (account: AuthorId option) (read: MessagesRead option) = {
@@ -437,9 +437,9 @@ module Messages =
                 { model with Earlier = Map.add room (earlier + pageSize) model.Earlier }, []
             | None -> model, []
 
-        | ShowAuthor author -> model, [ OpenAuthor author ]
+        | ShowAuthor (author, opening) -> model, [ OpenAuthor (author, opening) ]
 
-        | SetUpRelays -> model, [ OpenRelaySettings ]
+        | SetUpRelays opening -> model, [ OpenRelaySettings opening ]
 
     // ---- View ----
 
@@ -660,7 +660,7 @@ module Messages =
             DockPanel.children [
                 // Whose it is, in a room of more than two
                 if isGroup && not yours then
-                    Border.create (Common.opensOnClick (AuthorId.toHex message.From) (fun () -> dispatch (ShowAuthor message.From)) @ [
+                    Border.create (Common.opensPage (AuthorId.toHex message.From) (fun opening -> dispatch (ShowAuthor (message.From, opening))) @ [
                         Border.dock Dock.Left
                         Border.verticalAlignment VerticalAlignment.Bottom
                         Border.margin (Thickness(0.0, 0.0, 6.0, 0.0))
@@ -821,7 +821,7 @@ module Messages =
                                                 if others.IsEmpty then
                                                     TextBlock.create (Attrs.subheading @ [ TextBlock.text "Notes to yourself" ])
                                                 for author in others do
-                                                    Border.create (Common.opensOnClick (AuthorId.toHex author) (fun () -> dispatch (ShowAuthor author)) @ [
+                                                    Border.create (Common.opensPage (AuthorId.toHex author) (fun opening -> dispatch (ShowAuthor (author, opening))) @ [
                                                         Border.margin (Thickness(0.0, 0.0, 12.0, 4.0))
                                                         Border.background Brushes.Transparent
                                                         ToolTip.tip "Their page"
@@ -1179,7 +1179,7 @@ module Messages =
                                                 Button.content "Set up message relays"
                                                 // Settings cannot change the list without the key
                                                 yield! Common.blockedBy (Common.needsSecretKey feed.CanPublish "change its message relays") "Add them in Settings > Relays"
-                                                Button.onClick (fun _ -> dispatch SetUpRelays)
+                                                yield! Common.buttonOpens "set-up-relays" (SetUpRelays >> dispatch)
                                             ])
                                             TextBlock.create (Attrs.wrappedText @ [
                                                 TextBlock.verticalAlignment VerticalAlignment.Center

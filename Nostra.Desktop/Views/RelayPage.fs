@@ -28,7 +28,7 @@ module RelayPage =
     }
 
     type Msg =
-        | ViewNotes
+        | ViewNotes of Opening
         /// Add it to the account's relay list (true) or take it out
         | ChangeListed of add: bool
         // Shows or hides the request (REQ) of a subscription
@@ -37,8 +37,8 @@ module RelayPage =
     // Home tells App which relay is shown: the page does not
     type ExternalMsg =
         | NoOp
-        /// Its notes are wanted, in a list of notes beside the page
-        | ShowNotesOn of string
+        /// Its notes are wanted, in a list of notes where `Opening` says
+        | ShowNotesOn of string * Opening
         /// The account adds it to its relay list (true) or takes it out: App publishes the list
         | ChangeAccountRelay of string * add: bool
 
@@ -49,7 +49,7 @@ module RelayPage =
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
-        | ViewNotes -> model, ShowNotesOn model.Url
+        | ViewNotes opening -> model, ShowNotesOn (model.Url, opening)
         | ChangeListed add -> model, ChangeAccountRelay (model.Url, add)
         | ToggleRequest id ->
             let shown = if model.ShownRequests.Contains id then model.ShownRequests.Remove id else model.ShownRequests.Add id
@@ -177,7 +177,7 @@ module RelayPage =
                             Button.padding (Thickness(14.0, 6.0))
                             Button.content "Feed"
                             ToolTip.tip "The notes it has, whoever posted them, newest first."
-                            Button.onClick (fun _ -> dispatch ViewNotes)
+                            yield! Common.buttonOpens "notes" (ViewNotes >> dispatch)
                         ])
                         // The account's relay list, published on its relays
                         Button.create ((if listed.IsSome then Attrs.secondaryButton else Attrs.primaryButton) @ [
@@ -250,7 +250,7 @@ module RelayPage =
                 profile
                 |> Option.bind Feed.profileName
                 |> Option.defaultWith (fun () -> (NostrService.formatAuthorId author)[..15] + "...")
-            Border.create (Common.opensOnClick (AuthorId.toHex author) (fun () -> feedDispatch (Feed.ViewAuthor author)) @ [
+            Border.create (Common.opensPage (AuthorId.toHex author) (fun opening -> feedDispatch (Feed.placed opening (Feed.ViewAuthor author))) @ [
                 Border.background Brushes.Transparent
                 Border.horizontalAlignment HorizontalAlignment.Left
                 ToolTip.tip "Show their page"

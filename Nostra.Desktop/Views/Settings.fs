@@ -94,8 +94,8 @@ module Settings =
         | NoOp
         | ConnectToRelay of string
         | DisconnectFromRelay of string
-        // A relay was clicked: its page is wanted, in Home
-        | OpenRelay of string
+        // A relay was clicked: its page is wanted, in Home, where `Opening` says
+        | OpenRelay of string * Opening
         | SecretKeyEntered of SecretKey
         | SecretKeyForgotten
         | PicturesChanged of PictureSettings
@@ -131,16 +131,17 @@ module Settings =
         | BroadcastProfile
         // App uploads a file for the profile's picture or banner to the account's media servers
         | UploadProfilePicture of ProfileEditor.Field * id: int * ClipboardMedia.Media
-        // An author was clicked: their page is wanted, in Home
-        | OpenAuthor of AuthorId
-        // What a feed message opens, in Home: an author's page, a relay's, a list of notes
+        // An author was clicked: their page is wanted, in Home, where `Opening` says
+        | OpenAuthor of AuthorId * Opening
+        // What a feed message opens, in Home: an author's page, a relay's, a list of notes (in place
+        // of Settings, or right of it: `Feed.OpenRight`)
         | Open of Feed.Msg
         // An event Ndk holds is to be shown in Event Info, in Home
-        | Inspect of EventId
+        | Inspect of EventId * Opening
         // A list Ndk holds is to be shown as it reads, in Home (ListPage.fs)
-        | ShowList of EventId
+        | ShowList of EventId * Opening
         // The newest of the account's events of a kind (one of its lists) is to be shown in Event Info
-        | InspectList of Kind
+        | InspectList of Kind * Opening
 
     let init (pictures: PictureSettings) (sharedRelays: string list) (apps: ExternalApp list) (spamRules: SpamRulesEditor.Model) = {
         CurrentTab = AccountTab
@@ -244,7 +245,7 @@ module Settings =
                 | Relays.NoOp -> NoOp
                 | Relays.ConnectToRelay url -> ConnectToRelay url
                 | Relays.DisconnectFromRelay url -> DisconnectFromRelay url
-                | Relays.OpenRelay url -> OpenRelay url
+                | Relays.OpenRelay (url, opening) -> OpenRelay (url, opening)
             { model with Relays = newRelays }, externalMsg
 
         | MediaServersMsg subMsg ->
@@ -253,7 +254,7 @@ module Settings =
                 match extMsg with
                 | MediaServers.NoOp -> NoOp
                 | MediaServers.ListChanged (tags, content, publishedAt) -> MediaServersChanged (tags, content, publishedAt)
-                | MediaServers.InspectList -> InspectList Kind.BlossomServerList
+                | MediaServers.InspectList opening -> InspectList (Kind.BlossomServerList, opening)
             { model with MediaServers = servers }, externalMsg
 
         | AccountRelaysMsg subMsg ->
@@ -263,8 +264,8 @@ module Settings =
                 | AccountRelays.NoOp -> NoOp
                 | AccountRelays.ListChanged (tags, content, publishedAt) -> RelayListChanged (tags, content, publishedAt)
                 | AccountRelays.BroadcastList -> BroadcastRelayList
-                | AccountRelays.OpenRelay url -> OpenRelay url
-                | AccountRelays.InspectList -> InspectList Kind.RelayList
+                | AccountRelays.OpenRelay (url, opening) -> OpenRelay (url, opening)
+                | AccountRelays.InspectList opening -> InspectList (Kind.RelayList, opening)
             { model with AccountRelays = relays }, externalMsg
 
         | MessageRelaysMsg subMsg ->
@@ -273,8 +274,8 @@ module Settings =
                 match extMsg with
                 | RelayTagList.NoOp -> NoOp
                 | RelayTagList.ListChanged (tags, content, publishedAt) -> MessageRelaysChanged (tags, content, publishedAt)
-                | RelayTagList.OpenRelay url -> OpenRelay url
-                | RelayTagList.InspectList -> InspectList Kind.DirectMessageRelays
+                | RelayTagList.OpenRelay (url, opening) -> OpenRelay (url, opening)
+                | RelayTagList.InspectList opening -> InspectList (Kind.DirectMessageRelays, opening)
             { model with MessageRelays = relays }, externalMsg
 
         | SearchRelaysMsg subMsg ->
@@ -283,8 +284,8 @@ module Settings =
                 match extMsg with
                 | RelayTagList.NoOp -> NoOp
                 | RelayTagList.ListChanged (tags, content, publishedAt) -> SearchRelaysChanged (tags, content, publishedAt)
-                | RelayTagList.OpenRelay url -> OpenRelay url
-                | RelayTagList.InspectList -> InspectList Kind.SearchRelays
+                | RelayTagList.OpenRelay (url, opening) -> OpenRelay (url, opening)
+                | RelayTagList.InspectList opening -> InspectList (Kind.SearchRelays, opening)
             { model with SearchRelays = relays }, externalMsg
 
         | FollowsMsg subMsg ->
@@ -294,8 +295,8 @@ module Settings =
                 | Follows.NoOp -> NoOp
                 | Follows.ListChanged (tags, content, publishedAt) -> FollowListChanged (tags, content, publishedAt)
                 | Follows.BroadcastList -> BroadcastFollowList
-                | Follows.OpenAuthor author -> OpenAuthor author
-                | Follows.InspectList -> InspectList Kind.Contacts
+                | Follows.OpenAuthor (author, opening) -> OpenAuthor (author, opening)
+                | Follows.InspectList opening -> InspectList (Kind.Contacts, opening)
             { model with Follows = follows }, externalMsg
 
         | MutesMsg subMsg ->
@@ -304,8 +305,8 @@ module Settings =
                 match extMsg with
                 | MuteEditor.NoOp -> NoOp
                 | MuteEditor.ListChanged change -> MuteListChanged change
-                | MuteEditor.OpenAuthor author -> OpenAuthor author
-                | MuteEditor.InspectList -> InspectList Kind.MuteList
+                | MuteEditor.OpenAuthor (author, opening) -> OpenAuthor (author, opening)
+                | MuteEditor.InspectList opening -> InspectList (Kind.MuteList, opening)
             { model with Mutes = mutes }, externalMsg
 
         | ProfileEditorMsg subMsg ->
@@ -325,21 +326,23 @@ module Settings =
                 let externalMsg =
                     match extMsg with
                     // A follow of the account's was clicked: their page opens in Home
-                    | Author.OpenAuthor author -> Open (Feed.ViewAuthor author)
-                    | Author.ShowNotes source -> Open (Feed.ViewNotes source)
+                    | Author.OpenAuthor (author, opening) -> Open (Feed.placed opening (Feed.ViewAuthor author))
+                    | Author.ShowNotes (source, opening) -> Open (Feed.placed opening (Feed.ViewNotes source))
                     // The account's own page has no Follow, Feed or Message
                     | Author.NoOp | Author.FollowChanged _ | Author.MuteChanged _ | Author.ShowFeedOf _ | Author.MessageTo _ -> NoOp
                 { model with Profile = Some profile }, externalMsg
             | None -> model, NoOp
 
-        | ProfileFeedMsg (Feed.ShowList eventId) ->
-            model, ShowList eventId
-
-        | ProfileFeedMsg (Feed.InspectEvent eventId) ->
-            model, Inspect eventId
-
         | ProfileFeedMsg feedMsg ->
-            model, Open feedMsg
+            // In place of Settings, or right of it
+            let opening, shown =
+                match feedMsg with
+                | Feed.OpenRight shown -> Right, shown
+                | shown -> Here, shown
+            match shown with
+            | Feed.ShowList eventId -> model, ShowList (eventId, opening)
+            | Feed.InspectEvent eventId -> model, Inspect (eventId, opening)
+            | _ -> model, Open feedMsg
 
     let private tabOf (currentTab: SettingsTab) (tab: SettingsTab) (label: string) dispatch =
         Common.tab (currentTab = tab) label 0 "" (fun () -> dispatch (SwitchTab tab))

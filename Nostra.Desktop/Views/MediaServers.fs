@@ -32,7 +32,7 @@ module MediaServers =
         | RemoveServer of Uri
         | MakeDefault of Uri
         /// Info: the list as the event it is, in Event Info
-        | ShowInfo
+        | ShowInfo of Opening
         /// From the app: a version of the account's list, from Ndk's store, a relay or here
         | ListReceived of Event
         /// From the app: the relays answered for the account's lists, or took too long
@@ -45,7 +45,7 @@ module MediaServers =
         /// The list changed: App publishes it, dated at that time
         | ListChanged of tags: Tag list * content: string * publishedAt: DateTime
         /// The event of the list is to be shown in Event Info: the newest Ndk holds
-        | InspectList
+        | InspectList of Opening
 
     let init () = {
         List = PublishedList.init ()
@@ -101,8 +101,8 @@ module MediaServers =
         | MakeDefault server ->
             change (server :: (servers model |> List.filter ((<>) server))) model
 
-        | ShowInfo ->
-            if PublishedList.isPublished model.List then model, InspectList else model, NoOp
+        | ShowInfo opening ->
+            if PublishedList.isPublished model.List then model, InspectList opening else model, NoOp
 
         | ListReceived event -> { model with List = PublishedList.receive event model.List }, NoOp
 
@@ -126,7 +126,7 @@ module MediaServers =
                     // Room for the scroll bar
                     StackPanel.margin (Thickness(0.0, 0.0, 16.0, 12.0))
                     StackPanel.children [
-                        PublishedList.header texts servers.Length (PublishedList.isPublished model.List) (fun () -> dispatch ShowInfo) ignore
+                        PublishedList.header texts servers.Length (PublishedList.isPublished model.List) (ShowInfo >> dispatch) ignore
                         Common.note Colors.muted (Some texts.Description)
                         // Right under the description: the lines after it, shown or not, cannot move it
                         PublishedList.addBox texts "Add" "Add a server: https://blossom.example.com" model.NewServer blocked

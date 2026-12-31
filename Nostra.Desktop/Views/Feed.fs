@@ -226,21 +226,28 @@ module Feed =
     let openWithMenu (apps: ExternalApp list) (code: string) : Types.IView<ContextMenu> =
         ContextMenu.create [ ContextMenu.viewItems [ openWithItem apps code ] ]
 
+    /// The menu of what opens a page: "Open here" and "Open right" (`Common.openingItems`), then
+    /// "Open with" for the event `code` names
+    let openingMenu (key: string) (opens: Opening -> unit) (apps: ExternalApp list) (code: string) : Types.IView<ContextMenu> =
+        ContextMenu.create [
+            ContextMenu.viewItems [ yield! Common.openingItems key opens; Separator.create []; openWithItem apps code ] ]
+
     /// What clicks in a note's content do: a picture opens in the image viewer, with the note's
     /// other pictures, a video in the video player, a hashtag opens the notes tagged with it, and
-    /// a mention its author's page, looked for on the relays the mention names too. `Key` names
-    /// the note, so a control reused for another note gets its clicks. `Pictures` says which
-    /// pictures the content shows, and `Media` what the note says of the files it links to.
+    /// a mention its author's page, looked for on the relays the mention names too, where an
+    /// `Opening` says (`Common.opensPage`). `Key` names the note, so a control reused for another
+    /// note gets its clicks. `Pictures` says which pictures the content shows, and `Media` what
+    /// the note says of the files it links to.
     type private ContentClicks = {
         Key: string
         OpenPicture: string -> unit
         OpenVideo: string -> unit
-        OpenHashtag: string -> unit
-        OpenAuthor: AuthorId -> string list -> unit
+        OpenHashtag: string -> Opening -> unit
+        OpenAuthor: AuthorId -> string list -> Opening -> unit
         /// A link to what a NIP-19 code names (`Markdown.NostrLink`): the pointer came over it, or
         /// it was clicked
         LinkHovered: Content.ContentPart -> unit
-        OpenLinked: Content.ContentPart -> unit
+        OpenLinked: Content.ContentPart -> Opening -> unit
         /// The notes the content's links name that the row holds, by `quoteKey`, for their tips
         Linked: Map<byte[], FeedEvent>
         Pictures: PictureSettings
@@ -518,7 +525,7 @@ module Feed =
         ]
 
     /// A hashtag, drawn as a link in the line of the text around it: it opens the notes tagged
-    /// with it. FuncUI keeps the handler a control was created with: it is replaced with the tag.
+    /// with it (`Common.opensPage`), whose handlers are replaced with the tag.
     let private inlineHashtag (clicks: ContentClicks) (tag: string) (emphasis: Markdown.Emphasis) =
         InlineUIContainer.create [
             InlineUIContainer.baselineAlignment BaselineAlignment.TextBottom
@@ -529,21 +536,13 @@ module Feed =
                     TextBlock.foreground Colors.link
                     if emphasis.Bold then TextBlock.fontWeight FontWeight.Bold
                     if emphasis.Italic then TextBlock.fontStyle FontStyle.Italic
-                    TextBlock.cursor (new Cursor(StandardCursorType.Hand))
                     ToolTip.tip $"Notes tagged #{tag}"
-                    TextBlock.onPointerPressed (
-                        (fun e ->
-                            match e.Source with
-                            | :? Visual as source when e.GetCurrentPoint(source).Properties.IsLeftButtonPressed ->
-                                e.Handled <- true
-                                clicks.OpenHashtag tag
-                            | _ -> ()),
-                        SubPatchOptions.OnChangeOf $"{clicks.Key} {tag}")
+                    yield! Common.opensPage $"{clicks.Key} {tag}" (clicks.OpenHashtag tag)
                 ])
         ]
 
-    /// A mention, drawn as a link in the line of the text around it: it opens the author's page.
-    /// FuncUI keeps the handler a control was created with: it is replaced with the mention.
+    /// A mention, drawn as a link in the line of the text around it: it opens the author's page
+    /// (`Common.opensPage`), whose handlers are replaced with the mention.
     let private inlineMention (clicks: ContentClicks) (text: string) (author: AuthorId) (relays: string list) (emphasis: Markdown.Emphasis) =
         InlineUIContainer.create [
             InlineUIContainer.baselineAlignment BaselineAlignment.TextBottom
@@ -554,16 +553,8 @@ module Feed =
                     TextBlock.foreground Colors.link
                     TextBlock.fontWeight (if emphasis.Bold then FontWeight.Bold else FontWeight.SemiBold)
                     if emphasis.Italic then TextBlock.fontStyle FontStyle.Italic
-                    TextBlock.cursor (new Cursor(StandardCursorType.Hand))
                     ToolTip.tip "View profile"
-                    TextBlock.onPointerPressed (
-                        (fun e ->
-                            match e.Source with
-                            | :? Visual as source when e.GetCurrentPoint(source).Properties.IsLeftButtonPressed ->
-                                e.Handled <- true
-                                clicks.OpenAuthor author relays
-                            | _ -> ()),
-                        SubPatchOptions.OnChangeOf $"""{clicks.Key} {AuthorId.toHex author} {String.concat " " relays}""")
+                    yield! Common.opensPage $"""{clicks.Key} {AuthorId.toHex author} {String.concat " " relays}""" (clicks.OpenAuthor author relays)
                 ])
         ]
 
@@ -611,17 +602,9 @@ module Feed =
                     TextBlock.foreground Colors.link
                     if emphasis.Bold then TextBlock.fontWeight FontWeight.Bold
                     if emphasis.Italic then TextBlock.fontStyle FontStyle.Italic
-                    TextBlock.cursor (new Cursor(StandardCursorType.Hand))
                     ToolTip.tip tip
                     TextBlock.onPointerEntered ((fun _ -> clicks.LinkHovered target), SubPatchOptions.OnChangeOf $"{clicks.Key} {key}")
-                    TextBlock.onPointerPressed (
-                        (fun e ->
-                            match e.Source with
-                            | :? Visual as source when e.GetCurrentPoint(source).Properties.IsLeftButtonPressed ->
-                                e.Handled <- true
-                                clicks.OpenLinked target
-                            | _ -> ()),
-                        SubPatchOptions.OnChangeOf $"{clicks.Key} {key}")
+                    yield! Common.opensPage $"{clicks.Key} {key}" (clicks.OpenLinked target)
                 ])
         ]
 
@@ -1229,6 +1212,10 @@ module Feed =
         | None -> body
 
     type Model = {
+        // Whether the feed's column is open (Home sets it). Closed, the feed lists no notes: a
+        // note arriving is cached, as any note is, for the other columns that draw it. Its
+        // notes, below, are dropped as it closes.
+        Shown: bool
         Events: FeedEvent list
         // Notes that arrived while the feed was scrolled down. Adding them above the notes on
         // screen would make those jump, so they wait until the feed is back at the top.
@@ -1293,7 +1280,11 @@ module Feed =
         | ReactionReceived of Reaction
         | ZapReceived of Zap
         | Clear
-        // Context menu actions
+        // What the message opens goes in a new column right of the column it came from (a
+        // middle click, "Open right"), not in place of what that column shows (`Opening`).
+        // Home reads it (`ColumnFeedMsg`); the feed does with it what it does with the message.
+        | OpenRight of Msg
+        // A click on a note's card, or "Open here" and "Open right" in its menu: its thread
         | ViewThread of FeedEvent
         // Also a click on a profile picture
         | ViewAuthor of AuthorId
@@ -1356,6 +1347,13 @@ module Feed =
         // "Mute author" or "Mute thread" in a note's menu: they are added to the mute list
         | MuteRequested of MuteList.Item
 
+    /// The message that opens what `msg` opens where `opening` says: in place of what its column
+    /// shows, or right of it (`OpenRight`)
+    let placed (opening: Opening) (msg: Msg) =
+        match opening with
+        | Here -> msg
+        | Right -> OpenRight msg
+
     type ExternalMsg =
         | NoOp
         | RequestProfile of AuthorId
@@ -1408,6 +1406,7 @@ module Feed =
         | Batch of ExternalMsg list
 
     let init () = {
+        Shown = false
         Events = []
         HeldEvents = []
         IsAtTop = true
@@ -1434,9 +1433,11 @@ module Feed =
     }
 
     /// The feed of another account: its notes and the note's info it shows are dropped. The notes,
-    /// profiles and link previews already loaded are kept, since they are the same for every account.
+    /// profiles and link previews already loaded are kept, since they are the same for every
+    /// account, and so is whether its column is open.
     let forAnotherAccount (model: Model) =
         { init () with
+            Shown = model.Shown
             EventCache = model.EventCache
             ProfileCache = model.ProfileCache
             RequestedProfiles = model.RequestedProfiles
@@ -1629,22 +1630,24 @@ module Feed =
                 let model, opened = openedOnArrival cached model
                 model, requests @ opened
 
-    let update (msg: Msg) (model: Model) : Model * ExternalMsg =
+    let rec update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
+        | OpenRight msg -> update msg model
         | EventReceived event ->
             let eventBytes = EventId.toBytes event.Id
             let eventWithAuthor = toCache event model
 
             // Replies and quoted notes are not shown, only cached for the notes that quote them.
             // A note already shown is updated in place. Other notes are held while the feed is
-            // scrolled down, and shown once it is back at the top.
+            // scrolled down, and shown once it is back at the top. While the feed's column is
+            // closed, every note is only cached.
             let isShown = model.Events |> List.exists (fun e -> EventId.toBytes e.Id = eventBytes)
             // Quoted by its id, or an article by its address
             let quotedAt =
                 model.QuotedNotes
                 |> Map.tryFind eventBytes
                 |> Option.orElse (FeedEvent.address event |> Option.bind (fun address -> model.QuotedNotes |> Map.tryFind (addressKey address)))
-            let isFeedNote = event.ReplyTo.IsNone && event.ReplyToAddress.IsNone && quotedAt.IsNone
+            let isFeedNote = model.Shown && event.ReplyTo.IsNone && event.ReplyToAddress.IsNone && quotedAt.IsNone
             let updatedEvents, updatedHeldEvents =
                 if isShown || (isFeedNote && model.IsAtTop) then insertNote eventWithAuthor model.Events, model.HeldEvents
                 elif isFeedNote then model.Events, insertNote eventWithAuthor model.HeldEvents
@@ -1924,6 +1927,14 @@ module Feed =
         if sameAccount && canPublish = model.CanPublish then model
         else { model with Account = account; CanPublish = canPublish }
 
+    /// The feed with its column open or closed. Closed, it drops its notes (the cache keeps
+    /// them), and lists none until it opens again: App then fills it again. The same model when
+    /// nothing changed.
+    let withShown (shown: bool) (model: Model) =
+        if shown = model.Shown then model
+        elif shown then { model with Shown = true }
+        else { model with Shown = false; Events = []; HeldEvents = []; IsAtTop = true }
+
     /// Whether it can be replied to and reacted to: a text note, a comment or an article. A reply
     /// to a note is a note (NIP-10), to the others a comment (NIP-22).
     let acceptsActions (event: FeedEvent) =
@@ -1946,12 +1957,14 @@ module Feed =
         let note = model.EventCache |> Map.tryFind (EventId.toBytes note.Id) |> Option.defaultValue note
         "nostr:" + Shareable.encodeNevent (note.Id, List.truncate 2 note.Relays, Some note.Author, Some note.Kind)
 
-    // Context menu for each event. "Open with" opens it in Settings > Content's applications, by
-    // the code they know it by (`NostrService.codeOf`). `bookmarked`: the account bookmarked it;
-    // `muteBlocked` and `bookmarksBlocked`: why its lists cannot change now, if they cannot; `own`:
-    // it is the account's; `canPublish`: the account has its secret key here, which a reply, a
-    // repost and a quote need. The items are always there, enabled or not: FuncUI matches them
-    // by position. Disabled, an item says why, as the note's buttons do.
+    // Context menu for each event. "Open here" and "Open right" open its thread (`Opening`), as
+    // a left and a middle click on its card do; "View Author" and "Info" open in place, as a
+    // click. "Open with" opens it in Settings > Content's applications, by the code they know it
+    // by (`NostrService.codeOf`). `bookmarked`: the account bookmarked it; `muteBlocked` and
+    // `bookmarksBlocked`: why its lists cannot change now, if they cannot; `own`: it is the
+    // account's; `canPublish`: the account has its secret key here, which a reply, a repost and
+    // a quote need. The items are always there, enabled or not: FuncUI matches them by position.
+    // Disabled, an item says why, as the note's buttons do.
     let private eventContextMenu (apps: ExternalApp list) (bookmarked: bool) (muteBlocked: string option) (bookmarksBlocked: string option) (own: bool) (canPublish: bool) (event: FeedEvent) dispatch =
         let actionItem (header: string) (tip: string) (blocked: string option) (visible: bool) (msg: Msg) (changesWith: obj) =
             MenuItem.create [
@@ -1965,6 +1978,8 @@ module Feed =
         let replying = (replyName event).ToLowerInvariant()
         ContextMenu.create [
             ContextMenu.viewItems [
+                yield! Common.openingItems (EventId.toHex event.Id) (fun opening -> dispatch (placed opening (ViewThread event)))
+                Separator.create []
                 if acceptsActions event then
                     actionItem (replyName event) $"Write a {replying} to it." (Common.needsSecretKey canPublish replying) true
                         (ReplyRequested event) id
@@ -1972,10 +1987,6 @@ module Feed =
                         (RepostRequested event) id
                     actionItem "Quote" "Write a note that quotes it." (Common.needsSecretKey canPublish "quote") (acceptsReposts event)
                         (QuoteRequested event) id
-                MenuItem.create [
-                    MenuItem.header "View Thread"
-                    MenuItem.onClick (fun _ -> dispatch (ViewThread event))
-                ]
                 MenuItem.create [
                     MenuItem.header "View Author"
                     MenuItem.onClick (fun _ -> dispatch (ViewAuthor event.Author))
@@ -2522,12 +2533,15 @@ module Feed =
                 | _ -> None)
         | _ -> None
 
+    /// Makes a note card open its thread on a click (`Opening`): a left click in place of what
+    /// its column shows, a middle click in a new column right of it. Its menu has both. A press
+    /// that moves farther than `clickRadius` before its release opens nothing (it selects text).
     let private opensThreadOnClick (event: FeedEvent) dispatch : Types.IAttr<Border> list = [
         Border.classes [ "note-card" ]
         Border.onPointerPressed (fun e ->
-            match cardUnder e with
-            | Some card when e.Route = Avalonia.Interactivity.RoutingStrategies.Bubble && not e.Handled && e.GetCurrentPoint(card).Properties.IsLeftButtonPressed ->
-                card.Tag <- box (e.GetPosition card)
+            match cardUnder e, Common.openingOf e with
+            | Some card, Some opening when e.Route = Avalonia.Interactivity.RoutingStrategies.Bubble && not e.Handled ->
+                card.Tag <- box (e.GetPosition card, opening)
                 // The release comes back to the card wherever it happens
                 e.Pointer.Capture card
                 e.Handled <- true
@@ -2536,13 +2550,14 @@ module Feed =
             match cardUnder e with
             | Some card when e.Route = Avalonia.Interactivity.RoutingStrategies.Bubble && not e.Handled ->
                 match card.Tag with
-                | :? Point as pressedAt ->
+                | :? (Point * Opening) as pressed ->
+                    let pressedAt, opening = pressed
                     card.Tag <- null
                     e.Pointer.Capture null
                     let releasedAt = e.GetPosition card
                     if abs (releasedAt.X - pressedAt.X) < clickRadius && abs (releasedAt.Y - pressedAt.Y) < clickRadius then
                         e.Handled <- true
-                        dispatch (ViewThread event)
+                        dispatch (placed opening (ViewThread event))
                 | _ -> ()
             | _ -> ())
     ]
@@ -2557,9 +2572,9 @@ module Feed =
 
     /// A profile picture of a note card, `size` across: the picture, or the first letter of the
     /// name on the author's color, with the badge when the account shown follows them. A click on
-    /// it, or on its badge, opens the author's page, not the thread.
+    /// it, or on its badge, opens the author's page, not the thread (`Common.opensPage`).
     let private cardPicture dispatch (row: FeedRow) (size: float) (profile: UserProfile option) (name: string option) (author: AuthorId) (attrs: Types.IAttr<Border> list) : Types.IView<Border> =
-        Border.create (Common.opensOnClick (AuthorId.toHex author) (fun () -> dispatch (ViewAuthor author)) @ attrs @ [
+        Border.create (Common.opensPage (AuthorId.toHex author) (fun opening -> dispatch (placed opening (ViewAuthor author))) @ attrs @ [
             Border.verticalAlignment VerticalAlignment.Top
             Border.child (
                 profilePictureOf size (Some author) name (profile |> Option.bind _.PictureData) (profile |> Option.bind _.Picture) [
@@ -2666,10 +2681,10 @@ module Feed =
             { Key = EventId.toHex note.Id
               OpenPicture = fun url -> dispatch (ViewImage (pictures, url))
               OpenVideo = fun url -> dispatch (ViewVideo url)
-              OpenHashtag = fun tag -> dispatch (ViewHashtag tag)
-              OpenAuthor = fun author relays -> dispatch (ViewMention (author, relays))
+              OpenHashtag = fun tag opening -> dispatch (placed opening (ViewHashtag tag))
+              OpenAuthor = fun author relays opening -> dispatch (placed opening (ViewMention (author, relays)))
               LinkHovered = fun target -> dispatch (LinkHovered target)
-              OpenLinked = fun target -> dispatch (LinkOpened target)
+              OpenLinked = fun target opening -> dispatch (placed opening (LinkOpened target))
               Linked = row.Events
               Pictures = row.Pictures
               Media = note.Media
@@ -2801,10 +2816,10 @@ module Feed =
             { Key = EventId.toHex id
               OpenPicture = fun url -> dispatch (ViewImage (pictures, url))
               OpenVideo = fun url -> dispatch (ViewVideo url)
-              OpenHashtag = fun tag -> dispatch (ViewHashtag tag)
-              OpenAuthor = fun author relays -> dispatch (ViewMention (author, relays))
+              OpenHashtag = fun tag opening -> dispatch (placed opening (ViewHashtag tag))
+              OpenAuthor = fun author relays opening -> dispatch (placed opening (ViewMention (author, relays)))
               LinkHovered = fun target -> dispatch (LinkHovered target)
-              OpenLinked = fun target -> dispatch (LinkOpened target)
+              OpenLinked = fun target opening -> dispatch (placed opening (LinkOpened target))
               Linked = row.Events
               Pictures = model.Pictures
               Media = Map.empty

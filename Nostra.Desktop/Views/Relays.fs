@@ -23,13 +23,13 @@ module Relays =
         | Connect of string
         | RelayStatusChanged of string * RelayStatus
         // A relay was clicked: its page is wanted
-        | ViewRelay of string
+        | ViewRelay of string * Opening
 
     type ExternalMsg =
         | NoOp
         | ConnectToRelay of string
         | DisconnectFromRelay of string
-        | OpenRelay of string
+        | OpenRelay of string * Opening
 
     /// The shared relays (the configuration's `SharedRelays`), which the app connects to at start
     /// for every account
@@ -69,8 +69,8 @@ module Relays =
                     else r)
             { model with Relays = updatedRelays }, NoOp
 
-        | ViewRelay url ->
-            model, OpenRelay url
+        | ViewRelay (url, opening) ->
+            model, OpenRelay (url, opening)
 
     let private relayItemView (relay: RelayConfig) (document: RelayDocument option) dispatch =
         Border.create [
@@ -88,7 +88,7 @@ module Relays =
                             Button.padding (Thickness(8.0, 4.0))
                             Button.margin (Thickness(5.0, 0.0, 0.0, 0.0))
                             ToolTip.tip "Show the relay's page"
-                            Button.onClick (fun _ -> dispatch (ViewRelay relay.Url))
+                            yield! Common.buttonOpens relay.Url (fun opening -> dispatch (ViewRelay (relay.Url, opening)))
                         ]
 
                         // Connect button
@@ -120,7 +120,7 @@ module Relays =
                         Border.create [
                             // A relay the app does not use looks it
                             Border.opacity (if relay.Enabled then 1.0 else 0.5)
-                            Border.child (Common.relayRow relay.Url document (fun () -> dispatch (ViewRelay relay.Url)) [])
+                            Border.child (Common.relayRow relay.Url document (fun opening -> dispatch (ViewRelay (relay.Url, opening))) [])
                         ]
                     ]
                 ]

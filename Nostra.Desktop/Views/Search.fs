@@ -104,18 +104,18 @@ module Search =
         /// From the app: every relay answered, or the search took too long
         | WordsSearchEnded
         | ShowTab of ResultsTab
-        | OpenPerson of AuthorId
+        | OpenPerson of AuthorId * Opening
         /// "Choose your search relays": Settings > Relays
-        | ChooseRelays
+        | ChooseRelays of Opening
 
     type ExternalMsg =
         | NoOp
         /// Look for it, and open its page; or search for the words
         | Find of Target
-        /// Someone found was clicked: their page is wanted, in Home
-        | OpenAuthor of AuthorId
+        /// Someone found was clicked: their page is wanted, in Home, where `Opening` says
+        | OpenAuthor of AuthorId * Opening
         /// Settings > Relays, where the account's search relays are
-        | OpenRelaySettings
+        | OpenRelaySettings of Opening
 
     let init () = {
         Query = ""
@@ -284,9 +284,9 @@ module Search =
 
         | ShowTab tab -> { model with Tab = tab }, NoOp
 
-        | OpenPerson author -> model, OpenAuthor author
+        | OpenPerson (author, opening) -> model, OpenAuthor (author, opening)
 
-        | ChooseRelays -> model, OpenRelaySettings
+        | ChooseRelays opening -> model, OpenRelaySettings opening
 
     // ---- View ----
 
@@ -364,7 +364,7 @@ module Search =
                     Button.content "Search relays…"
                     ToolTip.tip "Settings > Relays: the relays Search looks on for words"
                     Button.isVisible model.Found.IsSome
-                    Button.onClick (fun _ -> dispatch ChooseRelays)
+                    yield! Common.buttonOpens "search-relays" (ChooseRelays >> dispatch)
                 ])
                 TextBlock.create (Attrs.wrappedText @ [
                     TextBlock.verticalAlignment VerticalAlignment.Center
@@ -391,7 +391,7 @@ module Search =
     let private peopleView (store: DomainStore) (feed: Feed.Model) (found: Found) (followed: AuthorId -> bool) dispatch : IView =
         let follows = unmutedPeople feed found |> List.rev |> List.map (fun author -> ({ Author = author; Relay = None; Petname = None } : FollowList.Follow))
         EventLists.followRows follows (Feed.profileOf store feed) "" false followed (Feed.follows feed)
-        |> EventLists.followRowsView (OpenPerson >> dispatch) ignore
+        |> EventLists.followRowsView (fun author opening -> dispatch (OpenPerson (author, opening))) ignore
         :> IView
 
     /// The page. `followed` says whether the account shown follows an author. The notes' cards

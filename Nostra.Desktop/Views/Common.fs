@@ -67,14 +67,17 @@ module Common =
             TextBlock.isVisible text.IsSome
         ])
 
-    let private backButtonWith (attrs: IAttr<Button> list) (onBack: unit -> unit) =
+    // "← Back", without what it does
+    let private backButtonOf (attrs: IAttr<Button> list) =
         Button.create ([
             Button.dock Dock.Left
             Button.verticalAlignment VerticalAlignment.Center
             Button.content "← Back"
             Button.margin (Thickness(0.0, 0.0, 12.0, 0.0))
-            Button.onClick (fun _ -> onBack ())
         ] @ attrs)
+
+    let private backButtonWith (attrs: IAttr<Button> list) (onBack: unit -> unit) =
+        backButtonOf (attrs @ [ Button.onClick (fun _ -> onBack ()) ])
 
     /// The Back button at the left of a page's title (`pageHeader`, `columnHeaderWithBack`)
     let backButton (onBack: unit -> unit) = backButtonWith [] onBack
@@ -108,12 +111,12 @@ module Common =
         headerWith 6.0 title actions onBack
 
     /// What a column of Home's head has besides its title and actions: the ✕ that closes it,
-    /// and the button that gives it Home's whole width (`Home.Maximized`) and gives the others
-    /// theirs back. Both buttons are always there, hidden when they do not apply: FuncUI keeps
-    /// the handler a button is made with, so theirs must keep their meaning.
+    /// the button that gives it Home's whole width (`Home.Maximized`) and gives the others
+    /// theirs back, and "← Back" while it showed other pages before (a page opened in place
+    /// of what it showed: `Opening.Here`). Every column closes, the feed's too. The maximize
+    /// and Back buttons are always there, hidden when they do not apply: FuncUI keeps the
+    /// handler a button is made with, so its must keep its meaning.
     type ColumnFrame = {
-        /// Whether the column closes: the feed's does not
-        Closes: bool
         OnClose: unit -> unit
         /// Whether it can take the whole width: not while it is the only column
         CanMaximize: bool
@@ -121,16 +124,19 @@ module Common =
         Maximized: bool
         /// Gives it the whole width, or the others theirs back
         OnMaximize: unit -> unit
+        /// Whether it showed another page before the one it shows
+        CanGoBack: bool
+        /// Shows the page it showed before again
+        OnBack: unit -> unit
     }
 
     /// The ✕ at the right of a column's title, which closes the column (`columnHeader`)
-    let closeButton (shown: bool) (onClose: unit -> unit) =
+    let closeButton (onClose: unit -> unit) =
         Button.create [
             Button.dock Dock.Right
             Button.verticalAlignment VerticalAlignment.Center
             Button.margin (Thickness(6.0, 0.0, 0.0, 0.0))
             Button.padding (Thickness(8.0, 2.0))
-            Button.isVisible shown
             Button.content "✕"
             ToolTip.tip "Close this column"
             Button.onClick (fun _ -> onClose ())
@@ -171,7 +177,22 @@ module Common =
     /// place (`VirtualList.StripPanel`)
     let columnHandle = "column-handle"
 
-    let private columnHeaderWith (back: IView option) (title: string) (actions: IView list) (frame: ColumnFrame) : IView =
+    /// A column's head: `pageBack` is the page's own Back (Messages', from a chat to the list),
+    /// which goes first, while it can go back; then the column's (`ColumnFrame`)
+    let private columnHeaderWith (pageBack: (bool * (unit -> unit)) option) (title: string) (actions: IView list) (frame: ColumnFrame) : IView =
+        let canGoBack, onBack, whose =
+            match pageBack with
+            | Some (true, onBack) -> true, onBack, "page"
+            | _ -> frame.CanGoBack, frame.OnBack, "column"
+        // Always there, hidden without somewhere to go back to, as tall as the ✕, so the
+        // column's head is as tall as the others'. FuncUI keeps the handler a button is made
+        // with: it is replaced when it goes back from the page to the column.
+        let back =
+            backButtonOf [
+                Button.isVisible canGoBack
+                Button.padding (Thickness(8.0, 2.0))
+                Button.onClick ((fun _ -> onBack ()), SubPatchOptions.OnChangeOf whose)
+            ]
         DockPanel.create [
             DockPanel.dock Dock.Top
             DockPanel.margin (Spacing.bottom 6.0)
@@ -179,7 +200,7 @@ module Common =
             // A press anywhere on it, between its buttons too, starts a drag
             DockPanel.background Brushes.Transparent
             DockPanel.children [
-                closeButton frame.Closes frame.OnClose
+                closeButton frame.OnClose
                 maximizeButton frame
                 StackPanel.create [
                     StackPanel.dock Dock.Right
@@ -193,7 +214,7 @@ module Common =
                         panel.Styles.Add style)
                     StackPanel.children actions
                 ]
-                if back.IsSome then back.Value
+                back
                 TextBlock.create (Attrs.subheading @ Attrs.ellipsisText @ [
                     TextBlock.verticalAlignment VerticalAlignment.Center
                     TextBlock.text title
@@ -201,19 +222,17 @@ module Common =
             ]
         ]
 
-    /// The head of one of Home's columns (the feed, a thread, Settings...): its title, its
-    /// actions, and at its right the button that gives it the whole width and the ✕ that closes
-    /// it (`ColumnFrame`). The column is dragged by it to another place.
+    /// The head of one of Home's columns (the feed, a thread, Settings...): "← Back" while it
+    /// showed another page before, its title, its actions, and at its right the button that gives
+    /// it the whole width and the ✕ that closes it (`ColumnFrame`). The column is dragged by it
+    /// to another place.
     let columnHeader (title: string) (actions: IView list) (frame: ColumnFrame) : IView =
         columnHeaderWith None title actions frame
 
-    /// A column's head (`columnHeader`) with "← Back" left of its title while `canGoBack`, which
-    /// `onBack` takes: a thread's, back to the note it showed before; Messages', back to the chats
+    /// A column's head (`columnHeader`) whose page goes back itself while `canGoBack`, with
+    /// `onBack`: Messages', from a chat to the list. Then Back is the column's.
     let columnHeaderWithBack (canGoBack: bool) (onBack: unit -> unit) (title: string) (actions: IView list) (frame: ColumnFrame) : IView =
-        // Always there, hidden without somewhere to go back to: FuncUI keeps the handler a
-        // button is made with
-        // As tall as the ✕, so the column's head is as tall as the others'
-        columnHeaderWith (Some (backButtonWith [ Button.isVisible canGoBack; Button.padding (Thickness(8.0, 2.0)) ] onBack)) title actions frame
+        columnHeaderWith (Some (canGoBack, onBack)) title actions frame
 
     /// A count in a red badge, of what is new or unread ("99+" past 99), hidden at 0. `tip` says
     /// what it counts.
@@ -531,10 +550,11 @@ module Common =
             ]
         ]
 
-    /// Makes a control open something on a left click, such as a profile picture its author's page.
-    /// The press is marked handled, so a note card around it does not open its thread too, as with
-    /// the links in a card. FuncUI keeps the handler a control was created with: it is replaced
-    /// when `key`, which names what it opens, changes.
+    /// Makes a control do something on a left click that opens no page, such as a picture of a
+    /// note the image viewer (a page opens with `opensPage`). The press is marked handled, so a
+    /// note card around it does not open its thread too, as with the links in a card. FuncUI
+    /// keeps the handler a control was created with: it is replaced when `key`, which names what
+    /// it does, changes.
     let opensOnClick (key: string) (action: unit -> unit) : IAttr<Border> list = [
         Border.cursor (new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand))
         Border.onPointerPressed (
@@ -545,6 +565,69 @@ module Common =
                     action ()
                 | _ -> ()),
             SubPatchOptions.OnChangeOf key)
+    ]
+
+    /// "Open here" and "Open right", the items of a menu that open a page (`Opening`). FuncUI
+    /// keeps the handler an item was created with: it is replaced when `key`, which names what
+    /// they open, changes.
+    let openingItems (key: string) (opens: Opening -> unit) : IView list = [
+        MenuItem.create [
+            MenuItem.header "Open here"
+            MenuItem.onClick ((fun _ -> opens Here), SubPatchOptions.OnChangeOf key)
+        ]
+        MenuItem.create [
+            MenuItem.header "Open right"
+            MenuItem.onClick ((fun _ -> opens Right), SubPatchOptions.OnChangeOf key)
+        ]
+    ]
+
+    /// The menu of what opens a page: "Open here" and "Open right" (`openingItems`)
+    let openingMenu (key: string) (opens: Opening -> unit) : IView<ContextMenu> =
+        ContextMenu.create [ ContextMenu.viewItems (openingItems key opens) ]
+
+    /// Where a press of a pointer's button opens a page: the left button's in place of what its
+    /// column shows, the middle button's in a new column right of it. Other buttons open none.
+    let openingOf (e: Avalonia.Input.PointerPressedEventArgs) =
+        match e.Source with
+        | :? Visual as source ->
+            match e.GetCurrentPoint(source).Properties.PointerUpdateKind with
+            | Avalonia.Input.PointerUpdateKind.LeftButtonPressed -> Some Here
+            | Avalonia.Input.PointerUpdateKind.MiddleButtonPressed -> Some Right
+            | _ -> None
+        | _ -> None
+
+    /// Makes a control open a page (`Opening`), such as a profile picture its author's: a left
+    /// click in place of what its column shows, a middle click in a new column right of it, and
+    /// its menu (a right click) has both. The press is marked handled, so a note card around it
+    /// does not open its thread too, as with the links in a card. FuncUI keeps the handlers a
+    /// control was created with: they are replaced when `key`, which names what it opens, changes.
+    let opensPage<'t when 't :> Control> (key: string) (opens: Opening -> unit) : IAttr<'t> list = [
+        Avalonia.Input.InputElement.cursor<'t> (new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand))
+        Avalonia.Input.InputElement.onPointerPressed<'t> (
+            (fun e ->
+                match openingOf e with
+                | Some opening ->
+                    e.Handled <- true
+                    opens opening
+                | None -> ()),
+            SubPatchOptions.OnChangeOf key)
+        Control.contextMenu<'t> (openingMenu key opens)
+    ]
+
+    /// Makes a button open a page, as `opensPage` does a control: a click in place of what its
+    /// column shows, a middle click in a new column right of it, and its menu has both
+    let buttonOpens (key: string) (opens: Opening -> unit) : IAttr<Button> list = [
+        Button.onClick ((fun _ -> opens Here), SubPatchOptions.OnChangeOf key)
+        // A button takes the left button's presses only
+        Button.onPointerPressed (
+            (fun e ->
+                match openingOf e with
+                | Some Right ->
+                    e.Handled <- true
+                    opens Right
+                | _ -> ()),
+            SubPatchOptions.OnChangeOf key)
+        Button.contextMenu (openingMenu key opens)
     ]
 
     /// A relay's address without its scheme: nos.lol for wss://nos.lol/
@@ -612,8 +695,8 @@ module Common =
         siteIcon (relayHost relay) (relayName relay document) icon size
 
     /// A relay in a list: its icon, its name and its address. A click on them opens the relay's
-    /// page (`openPage`). `extra` is drawn at the row's right end.
-    let relayRow (relay: string) (document: RelayDocument option) (openPage: unit -> unit) (extra: IView list) : IView =
+    /// page (`openPage`, see `opensPage`). `extra` is drawn at the row's right end.
+    let relayRow (relay: string) (document: RelayDocument option) (openPage: Opening -> unit) (extra: IView list) : IView =
         DockPanel.create [
             DockPanel.children [
                 StackPanel.create [
@@ -624,7 +707,7 @@ module Common =
                     StackPanel.margin (Thickness(10.0, 0.0, 0.0, 0.0))
                     StackPanel.children extra
                 ]
-                Border.create (opensOnClick $"relay:{relay}" openPage @ [
+                Border.create (opensPage $"relay:{relay}" openPage @ [
                     // So the whole row can be clicked, between the letters too
                     Border.background Brushes.Transparent
                     ToolTip.tip "Show the relay's page"
