@@ -27,6 +27,12 @@
    follow list arriving later (the stored one at startup, then a newer one from a relay) closes
    the ones made before, and the metadata subscription still pending for the earlier list. Both
    stayed open before, and relays sent every note twice.
+   It asks for the notes of the last 2 days, but of an author every relay answered for already
+   (`FeedLoad.Answered`, set as the subscription's all-EOSE comes, `FeedNotesAnswered`) only for
+   what came since the newest note the feed lists (`FeedLoad.notesSince`). With one `since` for
+   all, an author just followed showed none of their notes older than the feed's newest, and at
+   startup, when the account's own new note came before its follow list, the feed missed every
+   older note of whom it follows.
 4. Missing notes and profiles are batched: `QueueNoteFetches` and `QueueProfileFetches`, then the
    `FetchQueued*` messages after 300 ms.
 

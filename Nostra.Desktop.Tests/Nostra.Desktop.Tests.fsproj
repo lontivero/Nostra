@@ -9,6 +9,7 @@
         <Compile Include="Fixtures.fs" />
         <Compile Include="FeedTests.fs" />
         <Compile Include="ColumnTests.fs" />
+        <Compile Include="FeedLoadTests.fs" />
     </ItemGroup>
 
     <ItemGroup>

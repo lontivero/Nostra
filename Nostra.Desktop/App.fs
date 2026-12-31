@@ -117,9 +117,26 @@ module App =
     type FeedLoad = {
         FeedOf: AuthorId
         Follows: AuthorId list
+        /// The authors whose notes the relays have sent the feed: those its notes' subscription
+        /// asked for, once every relay answered it (EOSE). An author a later follow list drops
+        /// leaves it: the feed drops their notes.
+        Answered: AuthorId list
         Notes: SubscriptionId option
         Metadata: SubscriptionId option
     }
+
+    module FeedLoad =
+        /// The authors a feed asks for the notes of, with since when: those the relays answered
+        /// for since `latest`, the newest note it lists, the others since `start`. One `since`
+        /// for all missed the older notes of an author just followed, as it missed those of
+        /// whom the account follows when its own new note came before its follow list.
+        let notesSince (start: DateTime) (latest: DateTime) (load: FeedLoad) : (AuthorId list * DateTime) list =
+            let answered = load.Answered |> List.map AuthorId.toHex |> Set.ofList
+            let known, added =
+                load.FeedOf :: load.Follows
+                |> List.distinctBy AuthorId.toHex
+                |> List.partition (fun author -> answered.Contains (AuthorId.toHex author))
+            [ known, latest; added, start ] |> List.filter (fst >> List.isEmpty >> not)
 
     /// What each account has of its own, live while the app runs, whether a column shows it or
     /// not: its pages of the sidebar and what they ask of the relays
@@ -298,6 +315,8 @@ module App =
         | UpdateStats of (ConnectionStats -> ConnectionStats)
         // Metadata-first subscription flow
         | MetadataEoseReceived of subscriptionId: string
+        // Every relay answered a feed's notes' subscription (`FeedLoad.Answered`)
+        | FeedNotesAnswered of subscriptionId: string
         // Ndk is attached: relays connect, and every account's session opens
         | StartSession
         // Removes the cached pictures kept long enough, then again an hour later
@@ -499,15 +518,18 @@ module App =
 
     // ---- Feeds ----
 
-    /// The newest note a feed lists (held back while it is scrolled down too), or 2 days ago:
-    /// its subscription asks for what came since
+    /// How far back a feed asks for the notes of an author: 2 days
+    let private feedStart () = DateTime.UtcNow.AddDays(-2.0)
+
+    /// The newest note a feed lists (held back while it is scrolled down too), or `feedStart`:
+    /// its subscription asks for what came since, of the authors the relays answered for
     let private latestOf (feedOf: AuthorId) (model: Model) =
         let newest =
             Feed.feedList feedOf model.Home.Feed
             |> Option.map (fun list -> [ list.HeldEvents; list.Events ] |> List.choose List.tryHead)
             |> Option.defaultValue []
         match newest with
-        | [] -> DateTime.UtcNow.AddDays(-2.0)
+        | [] -> feedStart ()
         | newest -> newest |> List.map _.CreatedAt |> List.max
 
     /// Whom a feed's subscriptions are for: the account whose feed it is, which Ndk sends them
@@ -516,10 +538,13 @@ module App =
         if isAccount feedOf model then Some feedOf else None
 
     /// Subscribes a feed to the notes and reposts of its author and whom they follow, in place
-    /// of the subscription made before: relays would send every note twice
+    /// of the subscription made before: relays would send every note twice. It asks for what came
+    /// since the feed's newest note of the authors the relays answered for, and for the last 2
+    /// days of the others (`FeedLoad.notesSince`).
     let private subscribeFeedNotes (load: FeedLoad) (model: Model) =
         load.Notes |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
-        { load with Notes = subscribeEventsOnly model.Ndk (feedOwner load.FeedOf model) (load.FeedOf :: load.Follows) (latestOf load.FeedOf model) }
+        let authors = load |> FeedLoad.notesSince (feedStart ()) (latestOf load.FeedOf model)
+        { load with Notes = subscribeEventsOnly model.Ndk (feedOwner load.FeedOf model) authors }
 
     /// Whom an author follows: an account's list as the app has it, else the one Ndk holds
     let private followsOf (author: AuthorId) (model: Model) =
@@ -557,7 +582,12 @@ module App =
             |> List.truncate 200  // Limit to avoid overwhelming the UI
         let storedNoteCmds =
             storedNotes |> List.map (fun event -> Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.EventReceived (toFeedEvent [] event)))))
-        let load = { FeedOf = feedOf; Follows = contacts; Notes = None; Metadata = subscribeMetadataOnly model.Ndk (feedOwner feedOf model) authorsNeedingMetadata }
+        // The authors the relays answered for before, still listed: the feed dropped the others' notes
+        let listed = authors |> List.map AuthorId.toHex |> Set.ofList
+        let answered =
+            model.Feeds |> Map.tryFind key |> Option.map _.Answered |> Option.defaultValue []
+            |> List.filter (fun author -> listed.Contains (AuthorId.toHex author))
+        let load = { FeedOf = feedOf; Follows = contacts; Answered = answered; Notes = None; Metadata = subscribeMetadataOnly model.Ndk (feedOwner feedOf model) authorsNeedingMetadata }
         let load, status =
             if load.Metadata.IsNone then
                 subscribeFeedNotes load model,
@@ -2548,6 +2578,14 @@ module App =
                 // Unknown subscription, ignore
                 model, Cmd.none
 
+        | FeedNotesAnswered subscriptionId ->
+            // Every relay sent what it holds of the authors a feed's notes' subscription asked
+            // for: a later one asks only for what came since its newest note. One closed before
+            // matches no load.
+            let answer (load: FeedLoad) =
+                if load.Notes = Some subscriptionId then { load with Answered = load.FeedOf :: load.Follows } else load
+            { model with Feeds = model.Feeds |> Map.map (fun _ load -> answer load) }, Cmd.none
+
         | ThreadShown (column, note) ->
             model.ThreadSubscriptions |> Map.tryFind column |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
             let root = NdkClient.tryEvent note.Id model.Ndk |> Option.bind (fun event -> ThreadTags.root event.Tags)
@@ -3474,6 +3512,8 @@ module App =
                     dispatch (NotesLoadEnded subscriptionId)
                 if isAccountMetadataSubscription subscriptionId then
                     dispatch (AccountMetadataEnded subscriptionId)
+                if isFeedNotesSubscription subscriptionId then
+                    dispatch (FeedNotesAnswered subscriptionId)
                 onEose subscriptionId
             OnNotice = fun relayUrl notice ->
                 dispatch (RelayLogged (relayUrl, { At = DateTime.UtcNow; Kind = LogNotice; Message = notice }))
