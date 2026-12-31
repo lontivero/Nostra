@@ -128,11 +128,12 @@ let webSocketHandler () =
 
         let notifyEvent : EventEvaluator =
             fun event ->
+                // Every subscription the event matches gets it (NIP-01), not only the first
                 subscriptions
-                |> Seq.map (fun (KeyValue(s,fs)) -> s, Filter.eventMatchesAnyFilter fs event)
-                |> Seq.tryFind(fun (_, m) -> m = true)
-                |> Option.iter (fun (subscriptionId, _) ->
-                    send (RMEvent (subscriptionId, event.Serialized)))
+                |> Seq.filter (fun (KeyValue(_, filters)) -> Filter.eventMatchesAnyFilter filters event)
+                |> Seq.map (fun (KeyValue(subscriptionId, _)) -> subscriptionId)
+                |> List.ofSeq
+                |> List.iter (fun subscriptionId -> send (RMEvent (subscriptionId, event.Serialized)))
 
         let processRequest req = processRequest env clientId subscriptions req
 

@@ -80,12 +80,19 @@ module Relay =
                     | None, Some until -> eventInfo.Event.CreatedAt <= until
                     | Some since, Some until -> eventInfo.Event.CreatedAt >= since && eventInfo.Event.CreatedAt <= until
 
-                let removeCat (tagKey:string) = if tagKey.StartsWith("#") then tagKey[1..] else tagKey
+                // Each "#x" of the filter is a condition of its own, which the event must meet as it
+                // must meet the others (NIP-01): it has an "x" tag with one of the condition's
+                // values. As the database does (`Database.save`), any value of the tag counts.
+                let eventTags = Tag.ungroup eventInfo.Event.Tags
+                let matchesTag (Tag (key, values)) =
+                    let name = if key.StartsWith "#" then key[1..] else key
+                    values.IsEmpty || eventTags |> List.exists (fun (tagName, value) -> tagName = name && List.contains value values)
+
                 isInTimeWindow &&
                 filter.Ids     |> matchList [eventInfo.Id] &&
                 filter.Kinds   |> matchList [eventInfo.Event.Kind] &&
                 filter.Authors |> matchList [eventInfo.PubKey] &&
-                filter.Tags    |> Tag.ungroup |> List.map (fun (k,v) -> removeCat k, v ) |> matchList (Tag.ungroup eventInfo.Event.Tags)
+                filter.Tags    |> List.forall matchesTag
 
             let eventMatchesAnyFilter (filters: Filter list) (event: StoredEvent) =
                 filters |> List.exists (eventMatchesFilter event)
