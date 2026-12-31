@@ -2887,6 +2887,17 @@ module Feed =
             ValueNone,
             fun () -> 0)
 
+    /// The notes the feed holds back while scrolled down that Show puts above the note at its
+    /// top (`showHeldNotes`): those not older than it. Held notes are not all new: a relay that
+    /// answers late sends its newest notes since the feed asked, mostly older than the top, and
+    /// Counts brings the reposts of the notes coming on screen. Show puts those below the top,
+    /// among the notes shown, where they are no new notes to scroll up to.
+    let private newNotes (model: Model) =
+        let held = model.HeldEvents |> List.filter (isMuted model >> not)
+        match model.Events |> List.tryFind (isMuted model >> not) with
+        | Some top -> held |> List.filter (fun note -> note.CreatedAt >= top.CreatedAt)
+        | None -> held
+
     let private newNotesBanner (count: int) dispatch =
         Button.create (Attrs.primaryButton @ [
             Button.horizontalAlignment HorizontalAlignment.Center
@@ -2923,8 +2934,8 @@ module Feed =
             Panel.children [
                 feedContent
 
-                match model.HeldEvents |> List.filter (isMuted model >> not) with
+                match newNotes model with
                 | [] -> ()
-                | held -> newNotesBanner held.Length dispatch
+                | fresh -> newNotesBanner fresh.Length dispatch
             ]
         ]
