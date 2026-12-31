@@ -128,11 +128,12 @@ let webSocketHandler () =
 
         let notifyEvent : EventEvaluator =
             fun event ->
+                // Every subscription the event matches gets it (NIP-01), not only the first
                 subscriptions
-                |> Seq.map (fun (KeyValue(s,fs)) -> s, Filter.eventMatchesAnyFilter fs event)
-                |> Seq.tryFind(fun (_, m) -> m = true)
-                |> Option.iter (fun (subscriptionId, _) ->
-                    send (RMEvent (subscriptionId, event.Serialized)))
+                |> Seq.filter (fun (KeyValue(_, filters)) -> Filter.eventMatchesAnyFilter filters event)
+                |> Seq.map (fun (KeyValue(subscriptionId, _)) -> subscriptionId)
+                |> List.ofSeq
+                |> List.iter (fun subscriptionId -> send (RMEvent (subscriptionId, event.Serialized)))
 
         let processRequest req = processRequest env clientId subscriptions req
 
@@ -175,12 +176,16 @@ let buildContext (config: RelayConfig) (logger: TextWriter) =
         conn.Open()
         conn
 
-    use initConn = connectionFactory ()
-    Database.createTables (Fumble.Sql.existingConnection initConn)
-
     let limits = config.RelayInfo.Limitation
     let ifEnabled minLevel action =
         if minLevel >= config.LogLevel then action else ignore
+
+    use initConn = connectionFactory ()
+    Database.createTables (Fumble.Sql.existingConnection initConn)
+    // A database of an earlier relay is indexed again: it can take a while for a large one
+    match Database.migrate (Fumble.Sql.existingConnection initConn) with
+    | Some tags -> ifEnabled LogLevel.Info (fun (line: string) -> logger.WriteLine line) $"Indexed the events' tags again, the first value of each only (NIP-01): {tags} tags"
+    | None -> ()
 
     let pluginManager =
         match config.WritePolicy.Plugin with

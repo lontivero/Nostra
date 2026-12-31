@@ -65,6 +65,39 @@ let createTables connection =
         | Ok _ -> ()
         | Error exn -> raise exn)
 
+/// Brings a database made by an earlier relay up to date, as its `user_version` says. Version 1:
+/// the tags table holds only the first value of each tag (NIP-01), where earlier relays kept every
+/// value; it is filled again from the events. Returns how many tags it holds when it had to.
+let migrate connection : int option =
+    let version =
+        connection
+        |> Sql.query "PRAGMA user_version"
+        |> Sql.execute (fun read -> read.int "user_version")
+        |> function Ok (version :: _) -> version | Ok [] -> 0 | Error error -> raise error
+    if version >= 1 then None
+    else
+        // An event whose JSON could not be read (none should) keeps no tags, rather than
+        // stopping the relay from starting
+        connection
+        |> Sql.command
+            """
+            BEGIN;
+            DELETE FROM tags;
+            INSERT INTO tags(event_id, name, value, created_at, kind)
+                SELECT DISTINCT e.id, json_extract(t.value, '$[0]'), json_extract(t.value, '$[1]'), e.created_at, e.kind
+                FROM events e,
+                     json_each(CASE WHEN json_valid(e.serialized_event) THEN e.serialized_event ELSE '{}' END, '$.tags') t
+                WHERE json_array_length(t.value) >= 2;
+            PRAGMA user_version = 1;
+            COMMIT;
+            """
+        |> Sql.executeCommand
+        |> function Ok _ -> () | Error error -> raise error
+        connection
+        |> Sql.query "SELECT COUNT(*) AS tags FROM tags"
+        |> Sql.execute (fun read -> read.int "tags")
+        |> function Ok (count :: _) -> Some count | Ok [] -> Some 0 | Error error -> raise error
+
 let nip16Replacement connection author kind createdAt =
     connection
     |> Sql.query "
@@ -93,7 +126,8 @@ let nip33Replacement connection author kind createdAt value =
     |> AsyncResult.map (fun rows -> rows |> List.isEmpty |> not)
 
 let save connection eventId author preprocessedEvent = asyncResult {
-    let tags = Tag.ungroup preprocessedEvent.Event.Tags
+    // Only the first value of each tag, which NIP-01 matches filters against (see `migrate`)
+    let tags = Tag.firstValues preprocessedEvent.Event.Tags
 
     let! ids =
         connection

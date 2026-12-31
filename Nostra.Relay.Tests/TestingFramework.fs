@@ -238,7 +238,8 @@ let ``publish events`` (specs: EventSpec list) : TestStep =
     }
 
 let verify f ctx =
-    let result = ctx |> Async.RunSynchronously
+    // A message that never comes fails the test, rather than hanging the run
+    let result = Async.RunSynchronously(ctx, timeout = 10_000)
     f result
     result.Cts.Cancel()
 
