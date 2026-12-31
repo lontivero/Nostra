@@ -494,3 +494,29 @@ module VirtualList =
     /// sideways.
     let strip (layout: StripLayout) (maximized: string option) (moved: string -> int -> unit) (keyOf: 'row -> string) (same: 'row -> 'row -> bool) (itemView: 'row -> IView<'view>) (rows: 'row list) =
         itemsIn stripPanel itemView (stripAttr layout maximized moved keyOf same rows)
+
+    /// A layer of a `stack`: its key, whether it is the one shown, and its view, drawn only when it
+    /// is shown or has just been hidden
+    type Layer = {
+        Key: string
+        Shown: bool
+        View: unit -> IView
+    }
+
+    // The layers lie on each other, every one with its controls
+    let private stackPanel = FuncTemplate<Panel>(fun () -> Panel())
+
+    let private layerView (layer: Layer) =
+        Border.create [
+            Border.isVisible layer.Shown
+            Border.child (layer.View ())
+        ]
+
+    /// `layers` on each other, the shown one alone visible: the hidden ones keep their controls,
+    /// and their scroll positions, to be shown again as they were. They are matched by key, as
+    /// `create`'s rows are, so a layer taken off the bottom or the top leaves the others' controls
+    /// as they were. A hidden layer is not drawn again while it stays hidden: its view is asked
+    /// for when it is shown.
+    let stack (layers: Layer list) =
+        let bothHidden (last: Layer) (next: Layer) = not last.Shown && not next.Shown
+        itemsIn stackPanel layerView (rowsAttr _.Key bothHidden layers)

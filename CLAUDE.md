@@ -834,7 +834,10 @@ whole width. A picture or a video covers the columns instead.
 - `Home.Model.Columns` is the columns in their order, each a `Column`: an `Id` that stays while it is
   open, wherever it is dragged (`NextColumnId`), its `Page` and `Back`, the pages it showed
   before (the latest first, at most `backLimit`, 50, closed until Back shows them again: their
-  subscriptions end, see `watchChanges`). The pages: `FeedPage` (the feed of an
+  subscriptions end, see `watchChanges`; the feed stays open, see below). A column is drawn as
+  a stack (`VirtualList.stack`): its page over the pages of its Back, which keep their controls,
+  hidden and not drawn again while hidden, so Back shows them as they were, scrolled where they
+  were (before columns, Home kept its pages so). The pages: `FeedPage` (the feed of an
   account, the account shown: `Home.feedAccount`), `WelcomePage` (the welcome screen, Home's
   column while there is no account), `MenuPage` (a page of the sidebar's menu other than Home, one
   column each: its model is App's, which draws it, `Home.view`'s `menuPage`),
@@ -847,7 +850,8 @@ whole width. A picture or a video covers the columns instead.
   of the other columns when it shows in one (`withColumns`); a column showing Event Info when
   another column opens it goes back, or closes without a Back. `pageKey` names what a page shows
   (a thread's note, an author, a source of notes, a relay...): `watchChanges` compares it, and
-  each column's page is keyed by it, so another page gets controls of its own.
+  each layer of a column's stack is keyed by it (and how many times the stack held it below),
+  so another page gets controls of its own.
 - Home's column follows the account shown (`Home.withAccount`, from App's `showAccount`, and at
   startup): open, it shows the new account's feed where it is, or the welcome screen without one,
   which an account added turns into its feed, in a Back too. Closed, it stays closed. "View feed"
@@ -912,9 +916,12 @@ whole width. A picture or a video covers the columns instead.
   Messages' room read (`PageShown`, `PageLeft`), Bookmarks' notes asked for (`Opened`, `Left`),
   Articles' newest asked for, Settings > Account's details read. Elsewhere, App asks whether a page
   is open with `Home.showsPage` (the bell counts nothing while Notifications is open).
-- The feed lists notes only while its column is open (`Feed.Model.Shown`, which Home sets after
+- The feed lists notes only while it is open (`Feed.Model.Shown`, which Home sets after
   each update, `withFeedShown`): closed, it drops them, and a note arriving is only cached, as
   the other columns draw it. Opened again, App fills it again from Ndk's store and the relays.
+  A feed in a column's Back is open (`Home.feedAccount`, and Home in `pagesShown`): a page shown
+  in its place covers it, and it keeps its notes and its subscription, so Back shows it scrolled
+  where it was. Closed, it dropped its notes and Back drew it anew, at its top.
 - The page views (`Notifications.view`, `Messages.view`, `NoteList.articlesView`, `Bookmarks.view`,
   `Search.view`, `Settings.view`) take the `ColumnFrame` for their head and have no margin, as the
   other columns. In a column of 30% they are narrow: their rows wrap (Settings' tabs, Spam's
@@ -1833,6 +1840,9 @@ to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App 
   over its controls. Replacing the item in the collection made the panel build new controls, and
   their pictures blinked while they loaded again (a thread's note did, each time a relay sent it).
   Moving it (`ObservableCollection.Move`) does too: the strip never moves an item (see Columns).
+  `VirtualList.stack` (a column's pages, see Columns) lays its items on each other in a `Panel`,
+  the last shown, and does not draw a hidden one again while it stays hidden (`Layer.View` is
+  called only for the one shown and the one just hidden).
 - FuncUI matches children by position. A conditional child placed before others shifts them, and
   any whose control type changes is recreated. For the feed, that means its scroll position is lost.
   Put conditional children last, and position them with `Grid.row` (see `Home.view`).
