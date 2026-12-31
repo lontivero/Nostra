@@ -922,6 +922,13 @@ whole width. A picture or a video covers the columns instead.
   A feed in a column's Back is open (`Home.feedAccount`, and Home in `pagesShown`): a page shown
   in its place covers it, and it keeps its notes and its subscription, so Back shows it scrolled
   where it was. Closed, it dropped its notes and Back drew it anew, at its top.
+- The feed holds back the notes that arrive while it is scrolled down (`Feed.Model.HeldEvents`),
+  so the cards do not move under the reader: they join it at its top, or by its banner ("↑ 3 new
+  notes", `ShowNewNotes`). The banner counts only those Show puts above the note at its top
+  (`Feed.newNotes`: not older than it). The others are no new notes: a relay that answers late
+  sends its newest notes since the feed asked, mostly older than the top, and Counts brings the
+  reposts of the notes coming on screen. Against the shipped relays, 7 of 8 notes held while
+  scrolling were 2 to 5 hours older than the top, and the banner counted all 8.
 - The page views (`Notifications.view`, `Messages.view`, `NoteList.articlesView`, `Bookmarks.view`,
   `Search.view`, `Settings.view`) take the `ColumnFrame` for their head and have no margin, as the
   other columns. In a column of 30% they are narrow: their rows wrap (Settings' tabs, Spam's
