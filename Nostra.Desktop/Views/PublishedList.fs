@@ -102,7 +102,7 @@ module PublishedList =
 
     /// Its title, with the count of its items once a version is known (`published`), then Info and,
     /// where the list has one, Broadcast
-    let header (texts: Texts) (count: int) (published: bool) (onInfo: unit -> unit) (onBroadcast: unit -> unit) : IView =
+    let header (texts: Texts) (count: int) (published: bool) (onInfo: Opening -> unit) (onBroadcast: unit -> unit) : IView =
         EventLists.settingsHeader (if published then $"{texts.Title} ({count})" else texts.Title) [
             EventLists.infoButton texts.InfoKey published onInfo
             match texts.Broadcast with

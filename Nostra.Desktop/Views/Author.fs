@@ -69,7 +69,7 @@ module Author =
 
     type Msg =
         /// A picture of an account they follow was clicked
-        | ShowAuthor of AuthorId
+        | ShowAuthor of AuthorId * Opening
         | DetailsFound of AuthorId * Details
         /// Every relay answered, or some took too long
         | SearchEnded of AuthorId
@@ -78,29 +78,29 @@ module Author =
         /// Mute them (true) or unmute them: the account's mute list changes
         | ChangeMute of mute: bool
         /// Their feed is wanted: the notes of the accounts they follow
-        | ViewFeed
+        | ViewFeed of Opening
         /// A private message to them: their room with the account
-        | WriteMessage
+        | WriteMessage of Opening
         /// The notes they posted are wanted
-        | ViewNotes
+        | ViewNotes of Opening
         /// The articles they published are wanted (NIP-23)
-        | ViewArticles
+        | ViewArticles of Opening
 
     // Home tells App which author is shown: the page does not
     type ExternalMsg =
         | NoOp
-        /// The page of an account they follow is wanted: Home opens it beside this one
-        | OpenAuthor of AuthorId
+        /// The page of an account they follow is wanted: Home opens it where `Opening` says
+        | OpenAuthor of AuthorId * Opening
         /// The account follows them (true) or no longer: App publishes its follow list
         | FollowChanged of AuthorId * follow: bool
         /// The account mutes them (true) or no longer: App publishes its mute list
         | MuteChanged of AuthorId * mute: bool
         /// Show their feed as if their account were added, without adding it
-        | ShowFeedOf of AuthorId
+        | ShowFeedOf of AuthorId * Opening
         /// Open the account's private messages with them
-        | MessageTo of AuthorId
+        | MessageTo of AuthorId * Opening
         /// Show a list of their notes: those they posted (`ByAuthor`), or their articles (`ArticlesBy`)
-        | ShowNotes of NoteSource
+        | ShowNotes of NoteSource * Opening
 
     /// The account's profile being edited, on its own page: the page draws its picture, banner,
     /// name and NIP-05 as they will be, and the form in place of the about
@@ -130,17 +130,17 @@ module Author =
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
-        | ShowAuthor author -> model, OpenAuthor author
+        | ShowAuthor (author, opening) -> model, OpenAuthor (author, opening)
         | DetailsFound (author, details) when isShowing author model -> { model with Details = Some details }, NoOp
         | SearchEnded author when isShowing author model -> { model with Searching = false }, NoOp
         | DetailsFound _
         | SearchEnded _ -> model, NoOp
         | ChangeFollow follow -> model, FollowChanged (model.Author, follow)
         | ChangeMute mute -> model, MuteChanged (model.Author, mute)
-        | ViewFeed -> model, ShowFeedOf model.Author
-        | ViewNotes -> model, ShowNotes (ByAuthor model.Author)
-        | ViewArticles -> model, ShowNotes (ArticlesBy model.Author)
-        | WriteMessage -> model, MessageTo model.Author
+        | ViewFeed opening -> model, ShowFeedOf (model.Author, opening)
+        | ViewNotes opening -> model, ShowNotes (ByAuthor model.Author, opening)
+        | ViewArticles opening -> model, ShowNotes (ArticlesBy model.Author, opening)
+        | WriteMessage opening -> model, MessageTo (model.Author, opening)
 
     // ---- View ----
 
@@ -279,7 +279,7 @@ module Author =
                             Button.content "Notes"
                             Button.isVisible (not isEditing)
                             ToolTip.tip "The notes they posted, newest first."
-                            Button.onClick (fun _ -> dispatch ViewNotes)
+                            yield! Common.buttonOpens "notes" (ViewNotes >> dispatch)
                         ])
                         // Their long-form posts (NIP-23)
                         Button.create (Attrs.secondaryButton @ [
@@ -287,7 +287,7 @@ module Author =
                             Button.content "Articles"
                             Button.isVisible (not isEditing)
                             ToolTip.tip "The articles they published (long-form posts, NIP-23), newest first."
-                            Button.onClick (fun _ -> dispatch ViewArticles)
+                            yield! Common.buttonOpens "articles" (ViewArticles >> dispatch)
                         ])
                         yield! own |> Option.map _.Buttons |> Option.defaultValue []
                         if not isYou then
@@ -299,7 +299,7 @@ module Author =
                                         Some "No follow list was found for them: their home feed, the notes of the accounts they follow, would be empty. Their own notes are under Notes."
                                      else None)
                                     "Their home feed, the notes of the accounts they follow, as if their account were added. Read only, and not added to your accounts."
-                                Button.onClick (fun _ -> dispatch ViewFeed)
+                                yield! Common.buttonOpens "feed" (ViewFeed >> dispatch)
                             ])
                             // A private message (NIP-17): only they and the account can read it.
                             // It is sealed and signed with the account's secret key.
@@ -308,7 +308,7 @@ module Author =
                                 Button.content "Message"
                                 yield! Common.blockedBy (Common.needsSecretKey canPublish "send private messages")
                                     "Send them a private message (NIP-17): only they can read it, and no one else can tell you wrote to them."
-                                Button.onClick (fun _ -> dispatch WriteMessage)
+                                yield! Common.buttonOpens "message" (WriteMessage >> dispatch)
                             ])
                             // Whom the account follows: its follow list, published on its relays
                             Button.create ((if isFollowed then Attrs.secondaryButton else Attrs.primaryButton) @ [
@@ -337,7 +337,7 @@ module Author =
     /// A picture of an account they follow, which opens its page
     let private followed (store: DomainStore) (feed: Feed.Model) (author: AuthorId) dispatch : IView =
         let profile = Feed.profileOf store feed author
-        Border.create (Common.opensOnClick (AuthorId.toHex author) (fun () -> dispatch (ShowAuthor author)) @ [
+        Border.create (Common.opensPage (AuthorId.toHex author) (fun opening -> dispatch (ShowAuthor (author, opening))) @ [
             Border.margin (Thickness(0.0, 0.0, 6.0, 6.0))
             ToolTip.tip (nameOf profile |> Option.defaultWith (fun () -> shortNpub author))
             // Accounts the account follows too: each has the badge
@@ -384,7 +384,7 @@ module Author =
             | _ -> "Their relay list (NIP-65): they publish to the relays they write to, and others reach them at the relays they read. A click on one shows its page."
         Common.infoCard $"Relays ({relays.Length})" [] description [
             for url, usage in relays do
-                Common.relayRow url (DomainStore.relayDocument url store) (fun () -> feedDispatch (Feed.ViewRelay url)) [
+                Common.relayRow url (DomainStore.relayDocument url store) (fun opening -> feedDispatch (Feed.placed opening (Feed.ViewRelay url))) [
                     TextBlock.create (Attrs.caption @ [
                         TextBlock.width 100.0
                         TextBlock.verticalAlignment VerticalAlignment.Center
@@ -420,10 +420,9 @@ module Author =
                             ToolTip.tip (
                                 if isList then "Show the list: its entries, then its own Info for the event as it was signed."
                                 else "Show the event as it was signed: its ids, the relays it was seen on and its JSON.")
-                            // A handler is kept from the first render unless told: the rows can change
-                            Button.onClick (
-                                (fun _ -> feedDispatch (if isList then Feed.ShowList event.Id else Feed.InspectEvent event.Id)),
-                                SubPatchOptions.OnChangeOf (EventId.toHex event.Id))
+                            // Its handlers are replaced with the event: the rows can change
+                            yield! Common.buttonOpens (EventId.toHex event.Id) (fun opening ->
+                                feedDispatch (Feed.placed opening (if isList then Feed.ShowList event.Id else Feed.InspectEvent event.Id)))
                         ]
                         TextBlock.create (Attrs.tinyText @ [
                             TextBlock.dock Dock.Right

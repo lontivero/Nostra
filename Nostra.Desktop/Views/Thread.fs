@@ -28,8 +28,6 @@ module Thread =
 
     type Model = {
         Note: FeedEvent
-        // The notes shown in the column before this one, the last first: Back goes to them
-        History: FeedEvent list
         Tab: Tab
         // The relays Ndk received the note from
         SeenOn: string list
@@ -37,31 +35,21 @@ module Thread =
 
     type Msg =
         | SelectTab of Tab
-        // The note shown before this one in the column
-        | Back
         | RelaysSeen of EventId * string list
 
     // Home closes the column the thread is in: the thread tells it nothing
     type ExternalMsg =
         | NoOp
 
-    let init (note: FeedEvent) = { Note = note; History = []; Tab = RepliesTab; SeenOn = [] }
+    let init (note: FeedEvent) = { Note = note; Tab = RepliesTab; SeenOn = [] }
 
     let isShowing (note: EventId) (model: Model) =
         EventId.toBytes model.Note.Id = EventId.toBytes note
-
-    /// Shows another note in the column, keeping the one shown to come back to
-    let show (note: FeedEvent) (model: Model) =
-        { init note with History = model.Note :: model.History }
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
         | SelectTab tab ->
             { model with Tab = tab }, NoOp
-        | Back ->
-            match model.History with
-            | previous :: earlier -> { init previous with History = earlier }, NoOp
-            | [] -> model, NoOp
         | RelaysSeen (note, relays) when isShowing note model ->
             { model with SeenOn = relays }, NoOp
         | RelaysSeen _ ->
@@ -214,7 +202,7 @@ module Thread =
     let private avatar feedDispatch (followed: bool) (size: float) (author: AuthorId option) (profile: UserProfile option) =
         let opensPage =
             match author with
-            | Some author -> Common.opensOnClick (AuthorId.toHex author) (fun () -> feedDispatch (Feed.ViewAuthor author))
+            | Some author -> Common.opensPage (AuthorId.toHex author) (fun opening -> feedDispatch (Feed.placed opening (Feed.ViewAuthor author)))
             | None -> []
         Feed.profilePicture size author profile (opensPage @ [ Border.verticalAlignment VerticalAlignment.Center ])
         |> Common.withFollowBadge followed size
@@ -428,7 +416,7 @@ module Thread =
                             Button.margin (Thickness(10.0, 0.0, 0.0, 0.0))
                             Button.verticalAlignment VerticalAlignment.Center
                             Button.content "Info"
-                            Button.onClick (fun _ -> feedDispatch (Feed.InspectEvent event))
+                            yield! Common.buttonOpens (EventId.toHex event) (fun opening -> feedDispatch (Feed.placed opening (Feed.InspectEvent event)))
                         ]
                         TextBlock.create (Attrs.tinyText @ [
                             TextBlock.dock Dock.Right
@@ -474,9 +462,9 @@ module Thread =
                 Button.foreground Colors.muted
                 Button.isEnabled parent.IsSome
                 // Drawn before the parent arrives, the button would keep a handler that has none
-                Button.onClick (
-                    (fun _ -> parent |> Option.iter (fun (note, _) -> feedDispatch (Feed.ViewThread note))),
-                    SubPatchOptions.OnChangeOf (parent |> Option.map (fun (note, _) -> Convert.ToHexString(EventId.toBytes note.Id))))
+                yield! Common.buttonOpens
+                    (parent |> Option.map (fun (note, _) -> Convert.ToHexString(EventId.toBytes note.Id)) |> Option.defaultValue "")
+                    (fun opening -> parent |> Option.iter (fun (note, _) -> feedDispatch (Feed.placed opening (Feed.ViewThread note))))
             ]
         | Top focus ->
             StackPanel.create [
@@ -525,7 +513,7 @@ module Thread =
         | RelayRow (relay, document) ->
             Border.create (Attrs.feedEvent @ [
                 Border.margin (Thickness(0.0, 3.0))
-                Border.child (Common.relayRow relay document (fun () -> feedDispatch (Feed.ViewRelay relay)) [])
+                Border.child (Common.relayRow relay document (fun opening -> feedDispatch (Feed.placed opening (Feed.ViewRelay relay))) [])
             ])
         | Notice text ->
             TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [
@@ -537,13 +525,12 @@ module Thread =
     let private rowView feedDispatch dispatch (row: Row) =
         Border.create [ Border.child (rowContent feedDispatch dispatch row) ]
 
-    /// The thread, in a column of Home's, which `frame` closes and maximizes. A note opened in it shows in its
-    /// place, and Back goes back to the one shown before. Its cards' context menus send the
-    /// feed's messages.
+    /// The thread, in a column of Home's, which `frame` closes, maximizes and takes back to the
+    /// page it showed before. Its cards send the feed's messages.
     let view (store: DomainStore) (feed: Feed.Model) (model: Model) (frame: Common.ColumnFrame) feedDispatch dispatch =
         DockPanel.create [
             DockPanel.children [
-                Common.columnHeaderWithBack (not model.History.IsEmpty) (fun () -> dispatch Back) "Thread" [] frame
+                Common.columnHeader "Thread" [] frame
                 // A new list for each note, which starts at the top
                 ScrollViewer.create [
                     ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Auto

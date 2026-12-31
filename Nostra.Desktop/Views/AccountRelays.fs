@@ -36,10 +36,10 @@ module AccountRelays =
         | SetUsage of string * RelayUsage
         | Remove of string
         | AddAgain
-        | ShowRelay of string
+        | ShowRelay of string * Opening
         | Broadcast
         /// Info: the list as the event it is, in Event Info
-        | ShowInfo
+        | ShowInfo of Opening
         /// From the app: a version of the account's list, from Ndk's store, a relay or here
         | ListReceived of Event
         /// From the app: the relays answered for the account's list, or took too long
@@ -54,9 +54,9 @@ module AccountRelays =
         /// App sends the list again, as it was published, to the shared relays and the account's
         | BroadcastList
         /// A relay of the list was clicked: its page is wanted, in Home
-        | OpenRelay of string
+        | OpenRelay of string * Opening
         /// The event of the list is to be shown in Event Info: the newest Ndk holds
-        | InspectList
+        | InspectList of Opening
 
     let init () = {
         List = PublishedList.init ()
@@ -138,10 +138,10 @@ module AccountRelays =
             | Some (url, _) -> change (addedTags url model) model
             | None -> model, NoOp
 
-        | ShowRelay url -> model, OpenRelay url
+        | ShowRelay (url, opening) -> model, OpenRelay (url, opening)
 
-        | ShowInfo ->
-            if PublishedList.isPublished model.List then model, InspectList else model, NoOp
+        | ShowInfo opening ->
+            if PublishedList.isPublished model.List then model, InspectList opening else model, NoOp
 
         | Broadcast ->
             if PublishedList.isPublished model.List then model, BroadcastList else model, NoOp
@@ -179,7 +179,7 @@ module AccountRelays =
             StackPanel.orientation Orientation.Vertical
             StackPanel.spacing 10.0
             StackPanel.children [
-                PublishedList.header texts relays.Length (PublishedList.isPublished model.List) (fun () -> dispatch ShowInfo) (fun () -> dispatch Broadcast)
+                PublishedList.header texts relays.Length (PublishedList.isPublished model.List) (ShowInfo >> dispatch) (fun () -> dispatch Broadcast)
                 Common.note Colors.muted (Some texts.Description)
                 // Right under the description: the lines after it, shown or not, cannot move it
                 PublishedList.addBox texts "Add" "Add a relay: wss://relay.example.com" model.NewRelay blocked
@@ -200,7 +200,7 @@ module AccountRelays =
                 EventLists.rows [
                     for relay in relays ->
                         let url = relay.Url
-                        EventLists.relayRow relay (documentOf url) (Some (statusOf url)) (fun () -> dispatch (ShowRelay url))
+                        EventLists.relayRow relay (documentOf url) (Some (statusOf url)) (fun opening -> dispatch (ShowRelay (url, opening)))
                             (if editable then Some (fun usage -> dispatch (SetUsage (url, usage))) else None)
                             (if editable then Some (fun () -> dispatch (Remove url)) else None)
                 ]

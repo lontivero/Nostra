@@ -109,6 +109,13 @@ type AppPage =
     | SearchPage
     | SettingsPage
 
+/// Where a page opens, from the column of what asked for it (a note, a profile picture, a
+/// relay...): in place of what that column shows, which its Back shows again (a left click,
+/// "Open here"), or in a new column right of it (a middle click, "Open right")
+type Opening =
+    | Here
+    | Right
+
 // Pure domain type - profile data from Nostr (no UI state like IsFollowed)
 type UserProfile = {
     AuthorId: AuthorId

@@ -30,9 +30,9 @@ module RelayTagList =
         | UpdateNewRelay of string
         | AddTyped
         | Remove of string
-        | ShowRelay of string
+        | ShowRelay of string * Opening
         /// Info: the list as the event it is, in Event Info
-        | ShowInfo
+        | ShowInfo of Opening
         /// From the app: a version of the account's list, from Ndk's store, a relay or here
         | ListReceived of Event
         /// From the app: the relays answered for the account's lists, or took too long
@@ -45,9 +45,9 @@ module RelayTagList =
         /// The list changed: App publishes it, dated at that time
         | ListChanged of tags: Tag list * content: string * publishedAt: DateTime
         /// A relay of the list was clicked: its page is wanted, in Home
-        | OpenRelay of string
+        | OpenRelay of string * Opening
         /// The event of the list is to be shown in Event Info: the newest Ndk holds
-        | InspectList
+        | InspectList of Opening
 
     let init () = {
         List = PublishedList.init ()
@@ -88,10 +88,10 @@ module RelayTagList =
 
         | Remove url -> change (RelayTags.without url model.List.Tags) model
 
-        | ShowRelay url -> model, OpenRelay url
+        | ShowRelay (url, opening) -> model, OpenRelay (url, opening)
 
-        | ShowInfo ->
-            if PublishedList.isPublished model.List then model, InspectList else model, NoOp
+        | ShowInfo opening ->
+            if PublishedList.isPublished model.List then model, InspectList opening else model, NoOp
 
         | ListReceived event -> { model with List = PublishedList.receive event model.List }, NoOp
 
@@ -177,7 +177,7 @@ module RelayTagList =
             StackPanel.orientation Orientation.Vertical
             StackPanel.spacing 10.0
             StackPanel.children [
-                PublishedList.header texts.List relays.Length (PublishedList.isPublished model.List) (fun () -> dispatch ShowInfo) ignore
+                PublishedList.header texts.List relays.Length (PublishedList.isPublished model.List) (ShowInfo >> dispatch) ignore
                 Common.note Colors.muted (Some texts.List.Description)
                 // Right under the description: the lines after it, shown or not, cannot move it
                 PublishedList.addBox texts.List "Add" $"Add a relay: {texts.Example}" model.NewRelay blocked
@@ -196,7 +196,7 @@ module RelayTagList =
 
                 EventLists.rows [
                     for url in relays ->
-                        EventLists.listedRelayRow url (documentOf url) (if texts.KeptConnected then Some (statusOf url) else None) (fun () -> dispatch (ShowRelay url))
+                        EventLists.listedRelayRow url (documentOf url) (if texts.KeptConnected then Some (statusOf url) else None) (fun opening -> dispatch (ShowRelay (url, opening)))
                             (if blocked.IsNone then Some (fun () -> dispatch (Remove url)) else None)
                 ]
             ]

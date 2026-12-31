@@ -39,10 +39,10 @@ module Follows =
         | Follow of AuthorId * relay: string option
         | Unfollow of AuthorId
         | FollowAgain
-        | ShowAuthor of AuthorId
+        | ShowAuthor of AuthorId * Opening
         | Broadcast
         /// Info: the list as the event it is, in Event Info
-        | ShowInfo
+        | ShowInfo of Opening
         /// From the app: a version of the account's list, from Ndk's store, a relay or here
         | ListReceived of Event
         /// From the app: the relays answered for the account's list, or took too long
@@ -57,9 +57,9 @@ module Follows =
         /// App sends the list again, as it was published, to the app's relays and the account's
         | BroadcastList
         /// An author of the list was clicked: their page is wanted, in Home
-        | OpenAuthor of AuthorId
+        | OpenAuthor of AuthorId * Opening
         /// The event of the list is to be shown in Event Info: the newest Ndk holds
-        | InspectList
+        | InspectList of Opening
 
     let init () = {
         List = PublishedList.init ()
@@ -146,10 +146,10 @@ module Follows =
             | Some (author, _) -> change (followTags author None model) model
             | None -> model, NoOp
 
-        | ShowAuthor author -> model, OpenAuthor author
+        | ShowAuthor (author, opening) -> model, OpenAuthor (author, opening)
 
-        | ShowInfo ->
-            if PublishedList.isPublished model.List then model, InspectList else model, NoOp
+        | ShowInfo opening ->
+            if PublishedList.isPublished model.List then model, InspectList opening else model, NoOp
 
         | Broadcast ->
             if PublishedList.isPublished model.List then model, BroadcastList else model, NoOp
@@ -181,7 +181,7 @@ module Follows =
                     StackPanel.spacing 10.0
                     StackPanel.margin (Spacing.bottom 10.0)
                     StackPanel.children [
-                        PublishedList.header texts follows.Length (PublishedList.isPublished model.List) (fun () -> dispatch ShowInfo) (fun () -> dispatch Broadcast)
+                        PublishedList.header texts follows.Length (PublishedList.isPublished model.List) (ShowInfo >> dispatch) (fun () -> dispatch Broadcast)
                         Common.note Colors.muted (Some texts.Description)
                         // Right under the description: the lines after it, shown or not, cannot move it
                         PublishedList.addBox texts "Follow" "Follow someone: their npub, nprofile or public key in hex" model.NewFollow blocked
@@ -211,7 +211,7 @@ module Follows =
                     // Past the right edge of the rest, as far as the rows leave room for its scroll bar
                     ScrollViewer.margin (Thickness(0.0, 0.0, -EventLists.rowRoom, 0.0))
                     ScrollViewer.verticalScrollBarVisibility Primitives.ScrollBarVisibility.Auto
-                    ScrollViewer.content (EventLists.followRowsView (ShowAuthor >> dispatch) (Unfollow >> dispatch) rows)
+                    ScrollViewer.content (EventLists.followRowsView (fun author opening -> dispatch (ShowAuthor (author, opening))) (Unfollow >> dispatch) rows)
                 ]
             ]
         ]

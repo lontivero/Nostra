@@ -66,9 +66,9 @@ module EventLists =
         ]
 
     /// "Info" on a list: the list is an event its author signed, which Event Info shows, with its
-    /// ids, the relays it was seen on and its JSON. `key` names what it shows: FuncUI keeps the
-    /// handler a button was created with.
-    let infoButton (key: string) (enabled: bool) (onClick: unit -> unit) : IView =
+    /// ids, the relays it was seen on and its JSON, where `Opening` says. `key` names what it
+    /// shows: FuncUI keeps the handlers a button was created with.
+    let infoButton (key: string) (enabled: bool) (onClick: Opening -> unit) : IView =
         Button.create [
             Button.content "Info"
             Button.isEnabled enabled
@@ -76,7 +76,7 @@ module EventLists =
             ToolTip.tip (
                 if enabled then "The list is an event its author signed: show its ids, the relays it was seen on and its JSON."
                 else "No version of this list has arrived yet.")
-            Button.onClick ((fun _ -> onClick ()), SubPatchOptions.OnChangeOf key)
+            yield! Common.buttonOpens key onClick
         ]
 
     /// The title of one of the account's lists in Settings, with its buttons on its right: Info,
@@ -183,7 +183,7 @@ module EventLists =
 
     // A followed author: their picture, name (and petname) and address, which open their page,
     // and Unfollow on the account's own list
-    let private followRowView (onOpen: AuthorId -> unit) (onUnfollow: AuthorId -> unit) (row: FollowRow) : IView<Border> =
+    let private followRowView (onOpen: AuthorId -> Opening -> unit) (onUnfollow: AuthorId -> unit) (row: FollowRow) : IView<Border> =
         let author = row.Follow.Author
         let name = displayName author row.Profile
         let petname = row.Follow.Petname |> Option.filter (fun petname -> petname <> name)
@@ -209,7 +209,7 @@ module EventLists =
                             Border.margin (Thickness(10.0, 0.0, 0.0, 0.0))
                             Border.child (tag "You follow" "You follow them too" false)
                         ]
-                    Border.create (Common.opensOnClick row.Key (fun () -> onOpen author) @ [
+                    Border.create (Common.opensPage row.Key (onOpen author) @ [
                         // Clicks between the texts open the page too
                         Border.background Brushes.Transparent
                         ToolTip.tip (
@@ -249,7 +249,7 @@ module EventLists =
     /// The rows of a follow list, which makes controls only for those on screen: a list can name
     /// thousands. Wrap it in a ScrollViewer. The handlers are kept from the first render, as
     /// VirtualList keeps its item view.
-    let followRowsView (onOpen: AuthorId -> unit) (onUnfollow: AuthorId -> unit) (rows: FollowRow list) =
+    let followRowsView (onOpen: AuthorId -> Opening -> unit) (onUnfollow: AuthorId -> unit) (rows: FollowRow list) =
         VirtualList.create _.Key sameFollowRow (followRowView onOpen onUnfollow) rows
 
     /// The box that filters a follow list
@@ -340,7 +340,7 @@ module EventLists =
     /// A relay of a relay list: how the app gets on with it, where it keeps it connected
     /// (`status`), its icon, name and address, which open its page, then how it is used. Where the
     /// list can change, `change` sets its use and `remove` takes it out, with ✕.
-    let relayRow (relay: RelayList.Relay) (document: RelayDocument option) (status: RelayStatus option) (openPage: unit -> unit) (change: (RelayUsage -> unit) option) (remove: (unit -> unit) option) : IView =
+    let relayRow (relay: RelayList.Relay) (document: RelayDocument option) (status: RelayStatus option) (openPage: Opening -> unit) (change: (RelayUsage -> unit) option) (remove: (unit -> unit) option) : IView =
         let controls = [
             yield! usageControls relay.Url relay.Usage change
             match remove with
@@ -359,7 +359,7 @@ module EventLists =
 
     /// A relay of a list of "relay" tags (NIP-51), as the relays someone receives private messages
     /// on (NIP-17, kind 10050) or searches on (kind 10007): they have no use to show, as all are for that
-    let listedRelayRow (url: string) (document: RelayDocument option) (status: RelayStatus option) (openPage: unit -> unit) (remove: (unit -> unit) option) : IView =
+    let listedRelayRow (url: string) (document: RelayDocument option) (status: RelayStatus option) (openPage: Opening -> unit) (remove: (unit -> unit) option) : IView =
         let controls = [
             match remove with
             | Some remove -> removeButton url "Take it out of the list" remove

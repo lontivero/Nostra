@@ -31,9 +31,9 @@ module MuteEditor =
         /// From a note's menu or an author's page too
         | Mute of MuteList.Item
         | Unmute of MuteList.Item
-        | ShowAuthor of AuthorId
+        | ShowAuthor of AuthorId * Opening
         /// Info: the list as the event it is, in Event Info
-        | ShowInfo
+        | ShowInfo of Opening
         /// From the app: a version of the account's list, with its private items as App read them
         | ListReceived of Event * PrivateList.Private
         /// From the app: the relays answered for the account's lists, or took too long
@@ -46,9 +46,9 @@ module MuteEditor =
         /// The list changed: App encrypts its private items and publishes it
         | ListChanged of PrivateList.Change
         /// An author of the list was clicked: their page is wanted, in Home
-        | OpenAuthor of AuthorId
+        | OpenAuthor of AuthorId * Opening
         /// The event of the list is to be shown in Event Info: the newest Ndk holds
-        | InspectList
+        | InspectList of Opening
 
     let init () = {
         List = PrivateList.init ()
@@ -123,10 +123,10 @@ module MuteEditor =
         | Unmute item ->
             PrivateList.remove (MuteList.names item) model.List |> changed model
 
-        | ShowAuthor author -> model, OpenAuthor author
+        | ShowAuthor (author, opening) -> model, OpenAuthor (author, opening)
 
-        | ShowInfo ->
-            if model.List.PublishedAt.IsSome then model, InspectList else model, NoOp
+        | ShowInfo opening ->
+            if model.List.PublishedAt.IsSome then model, InspectList opening else model, NoOp
 
         | ListReceived (event, items) ->
             { model with List = PrivateList.receive event items model.List }, NoOp
@@ -214,7 +214,7 @@ module MuteEditor =
                     DockPanel.children [
                         unmuteButton canChange (fun () -> dispatch (Unmute (MuteList.author author)))
                         publicTag isPublic
-                        Border.create (Common.opensOnClick (AuthorId.toHex author) (fun () -> dispatch (ShowAuthor author)) @ [
+                        Border.create (Common.opensPage (AuthorId.toHex author) (fun opening -> dispatch (ShowAuthor (author, opening))) @ [
                             Border.background Brushes.Transparent
                             ToolTip.tip "Open their page"
                             Border.child (
@@ -309,7 +309,7 @@ module MuteEditor =
                     StackPanel.spacing 10.0
                     StackPanel.margin (Spacing.bottom 10.0)
                     StackPanel.children [
-                        PublishedList.header texts items.Length list.PublishedAt.IsSome (fun () -> dispatch ShowInfo) ignore
+                        PublishedList.header texts items.Length list.PublishedAt.IsSome (ShowInfo >> dispatch) ignore
                         Common.note Colors.muted (Some texts.Description)
                         // Right under the description: the lines after it, shown or not, cannot move it
                         PublishedList.addBox texts "Mute" "Mute a word, a #hashtag, or someone by their npub or public key" model.NewItem blocked

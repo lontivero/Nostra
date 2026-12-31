@@ -29,7 +29,7 @@ module Bookmarks =
         /// From a note's or an article's menu: bookmark it (true) or take its bookmark away
         | Change of BookmarkList.Item * bookmarked: bool
         /// Info: the list as the event it is, in Event Info
-        | ShowInfo
+        | ShowInfo of Opening
         /// From the app: a version of the account's list, with its private items as App read them
         | ListReceived of Event * PrivateList.Private
         /// From the app: the relays answered for the account's lists, or took too long
@@ -45,7 +45,7 @@ module Bookmarks =
         /// those Ndk holds and asks the relays for the others
         | NotesWanted of BookmarkList.Item list
         /// The event of the list is to be shown in Event Info: the newest Ndk holds
-        | InspectList
+        | InspectList of Opening
 
     let init () = {
         List = PrivateList.init ()
@@ -99,8 +99,8 @@ module Bookmarks =
             | Some change -> { model with List = list }, ListChanged change
             | None -> model, NoOp
 
-        | ShowInfo ->
-            if model.List.PublishedAt.IsSome then model, InspectList else model, NoOp
+        | ShowInfo opening ->
+            if model.List.PublishedAt.IsSome then model, InspectList opening else model, NoOp
 
         | ListReceived (event, items) ->
             let list = PrivateList.receive event items model.List
@@ -192,7 +192,7 @@ module Bookmarks =
             DockPanel.children [
                 Common.columnHeader
                     (if list.PublishedAt.IsSome then $"{texts.Title} ({count})" else texts.Title)
-                    [ EventLists.infoButton texts.InfoKey list.PublishedAt.IsSome (fun () -> dispatch ShowInfo) ]
+                    [ EventLists.infoButton texts.InfoKey list.PublishedAt.IsSome (ShowInfo >> dispatch) ]
                     frame
                 // As Settings' lists say it (`PublishedList`)
                 line Colors.warning (

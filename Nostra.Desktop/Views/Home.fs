@@ -21,9 +21,13 @@ module Home =
 
     /// What a column of Home's shows
     type Page =
-        /// The feed, or the welcome screen while there is no account. It does not close.
-        | FeedPage
-        /// A note shown alone with its replies, and the notes shown in its column before it
+        /// The feed of an account: the notes of the authors it follows. It is the account shown,
+        /// the one Ndk gives the app the notes of, and it changes with it (`withAccount`).
+        | FeedPage of account: AuthorId
+        /// The welcome screen, with the form to add an account: Home's column while there is no
+        /// account, which turns into the account's feed once one is added
+        | WelcomePage
+        /// A note shown alone with its replies
         | ThreadPage of Thread.Model
         /// An author's page
         | AuthorPage of Author.Model
@@ -40,9 +44,26 @@ module Home =
         /// draws it (`view`'s `menuPage`).
         | MenuPage of AppPage
 
-    /// A column of Home's. Its id stays the same while it is open, wherever it is dragged: it keys
-    /// the column's controls, and what App asks the relays for it.
-    type Column = { Id: int; Page: Page }
+    /// A column of Home's: the page it shows, and those it showed before, which its Back shows
+    /// again (a page opened in it, in place of what it showed: `Opening.Here`). Its id stays the
+    /// same while it is open, wherever it is dragged: it keys the column's controls, and what App
+    /// asks the relays for the page it shows. A page it showed before is closed as a column is:
+    /// App asks nothing for it, until Back shows it again.
+    type Column = {
+        Id: int
+        Page: Page
+        /// The pages it showed before, the last first
+        Back: Page list
+    }
+
+    /// Where a page opens (`Opening`), from the column it was asked from
+    type Placement =
+        /// In that column, in place of what it shows, which its Back shows again
+        | InColumn of int
+        /// In a new column right of it
+        | RightOf of int
+        /// After every column: it was asked from none (from App, the relay traffic panel)
+        | AtEnd
 
     /// What covers the columns, as it needs the room
     type Viewer =
@@ -50,9 +71,6 @@ module Home =
         | PictureViewer of ImageViewer.Model
         /// A video of a note, playing
         | VideoViewer of VideoPlayer.Model
-
-    /// The feed's column, the first until it is dragged elsewhere, which does not close
-    let feedColumn = 0
 
     /// A picture or video pasted in the compose box, dropped on it or chosen, on its way to the
     /// account's media servers
@@ -97,9 +115,9 @@ module Home =
         NextColumnId: int
         // What covers the columns: a picture or a video of a note
         Viewer: Viewer option
-        // The column a link was clicked in, while the note it names is on its way: its thread
-        // opens right of that column, or in it when it is a thread's
-        LinkColumn: int option
+        // Where a link was clicked, while the note it names is on its way: its thread opens there
+        // (in the link's column, or right of it)
+        LinkPlacement: Placement option
         // How many times a column was opened, or found open already, and the last one: the
         // columns scroll to show it each time
         Revealed: int * int
@@ -111,17 +129,21 @@ module Home =
     type Msg =
         // A message of the feed's from App: what it opens goes after every column
         | FeedMsg of Feed.Msg
-        // A message of a column's cards (the feed's own is `feedColumn`): what it opens goes
-        // right of that column, and a note opened in a thread shows in the thread's column
+        // A message of a column's cards (the feed's too): what it opens goes in that column, in
+        // place of what it shows, or right of it (`Feed.OpenRight`)
         | ColumnFeedMsg of column: int * Feed.Msg
         // A message of the cards of a page of the sidebar's menu, from App: what it opens goes
-        // right of the page's column (after every column when it is not open)
+        // in the page's column or right of it, as `ColumnFeedMsg`'s (after every column when it
+        // is not open)
         | PageFeedMsg of page: AppPage * Feed.Msg
-        // A page of the sidebar's menu is wanted: its column opens right of `origin` (after
-        // every column for None), or scrolls into view when it is open. Home's is the feed's.
-        | OpenPage of page: AppPage * origin: int option
+        // A page of the sidebar's menu is wanted: it opens where `Placement` says, or its column
+        // scrolls into view when it is open. Home's is the feed's, or the welcome screen's while
+        // there is no account.
+        | OpenPage of page: AppPage * Placement
         // The ✕ of a column
         | CloseColumn of int
+        // The Back of a column: it shows the page it showed before again
+        | GoBack of column: int
         // The button left of a column's ✕: it is shown alone, in the whole width, or no longer
         | ToggleMaximized of column: int
         // A column was dragged to another place: its index there, among all the columns
@@ -207,11 +229,11 @@ module Home =
         | UnwatchThread of column: int
         // A note's info is shown: the relays it came from are wanted
         | WatchEventInfo of FeedEvent
-        // The info of an event Ndk holds is wanted: App finds it and shows it right of the
-        // column it was asked from (`ColumnFeedMsg`), or after every column
-        | InspectEvent of column: int option * EventId
+        // The info of an event Ndk holds is wanted: App finds it and shows it where it was asked
+        // for (`feedMsgAt`)
+        | InspectEvent of Placement * EventId
         // A list Ndk holds is to be shown as it reads: App finds it and shows it as `InspectEvent` does
-        | ShowList of column: int option * EventId
+        | ShowList of Placement * EventId
         // The note's info was closed
         | UnwatchEventInfo
         // The relays where to look for an author, named by a mention of them. Sent before their
@@ -223,9 +245,10 @@ module Home =
         | WatchRelay of string
         // The column of an author's page was closed
         | UnwatchAuthor of column: int
-        // An author's feed is wanted, as if their account were added, without adding it
-        | ViewFeedOf of AuthorId
-        // A private message to an author: Messages, opened right of their page, shows their room
+        // An author's feed is wanted, as if their account were added, without adding it: Home's
+        // column, when it is closed, opens where `Placement` says
+        | ViewFeedOf of AuthorId * Placement
+        // A private message to an author: Messages, opened from their page, shows their room
         | MessageTo of AuthorId
         // A column's notes are wanted: the newest, or those posted until a time
         | LoadNotes of column: int * NoteSource * until: System.DateTime option
@@ -235,15 +258,23 @@ module Home =
         | UnwatchNotes of column: int
         | Batch of ExternalMsg list
 
-    /// The message of the feed's for a column's cards (`ColumnFeedMsg`), or for none (`FeedMsg`)
-    let feedMsgIn (column: int option) (feedMsg: Feed.Msg) =
-        match column with
-        | Some column -> ColumnFeedMsg (column, feedMsg)
-        | None -> FeedMsg feedMsg
+    /// Where a page asked for from a column opens (`Opening`): in it, or right of it
+    let placementOf (column: int) (opening: Opening) =
+        match opening with
+        | Here -> InColumn column
+        | Right -> RightOf column
 
-    /// What App must do for what the feed asks, from a column (None: from App). What opens a
+    /// The message of the feed's that opens what `feedMsg` opens at `placement`: a column's
+    /// cards' (`ColumnFeedMsg`), or App's (`FeedMsg`)
+    let feedMsgAt (placement: Placement) (feedMsg: Feed.Msg) =
+        match placement with
+        | InColumn column -> ColumnFeedMsg (column, feedMsg)
+        | RightOf column -> ColumnFeedMsg (column, Feed.OpenRight feedMsg)
+        | AtEnd -> FeedMsg feedMsg
+
+    /// What App must do for what the feed asks, from where what it opens goes. What opens a
     /// column or a viewer, or the compose box, Home does itself (see `afterFeed`).
-    let rec private fromFeed (column: int option) (feedMsg: Feed.ExternalMsg) =
+    let rec private fromFeed (placement: Placement) (feedMsg: Feed.ExternalMsg) =
         match feedMsg with
         | Feed.NoOp -> NoOp
         | Feed.RequestProfile author -> RequestProfile author
@@ -257,13 +288,15 @@ module Home =
         | Feed.BookmarkChanged (note, bookmarked) -> ChangeBookmark (note, bookmarked)
         | Feed.MuteWanted item -> ChangeMute (item, true)
         | Feed.EventInfoShown note -> WatchEventInfo note
-        | Feed.InspectWanted eventId -> InspectEvent (column, eventId)
-        | Feed.ListWanted eventId -> ShowList (column, eventId)
+        | Feed.InspectWanted eventId -> InspectEvent (placement, eventId)
+        | Feed.ListWanted eventId -> ShowList (placement, eventId)
         | Feed.EventInfoClosed -> UnwatchEventInfo
         | Feed.StartQuote _ | Feed.OpenLinked _ | Feed.OpenThread _ | Feed.OpenAuthor _ | Feed.OpenImages _
         | Feed.OpenVideo _ | Feed.OpenHashtag _ | Feed.OpenNotes _ | Feed.OpenRelay _ | Feed.OpenList _ -> NoOp
-        | Feed.Batch feedMsgs -> Batch (List.map (fromFeed column) feedMsgs)
+        | Feed.Batch feedMsgs -> Batch (List.map (fromFeed placement) feedMsgs)
 
+    /// Home with the welcome screen alone: App gives it the account shown, if any, whose feed
+    /// then takes its place (`withAccount`)
     let init () = {
         Feed = Feed.init ()
         FollowedAuthors = Set.empty
@@ -278,11 +311,11 @@ module Home =
         Mention = None
         ComposerPreview = false
         ComposerProofOfWork = None
-        Columns = [ { Id = feedColumn; Page = FeedPage } ]
-        NextColumnId = feedColumn + 1
+        Columns = [ { Id = 0; Page = WelcomePage; Back = [] } ]
+        NextColumnId = 1
         Viewer = None
-        LinkColumn = None
-        Revealed = 0, feedColumn
+        LinkPlacement = None
+        Revealed = 0, 0
         Maximized = None
     }
 
@@ -301,20 +334,44 @@ module Home =
     /// Whether Home wants the sidebar's room for its columns: more than two shown
     let wantsRoom (model: Model) = (maximized model).IsNone && model.Columns.Length > 2
 
-    /// The column of a page of the sidebar's menu, if it is open: Home's is the feed's
+    /// Whether a page is Home's, the sidebar's first: the feed of the account shown, or the
+    /// welcome screen while there is none
+    let private isHome = function FeedPage _ | WelcomePage -> true | _ -> false
+
+    /// Home's page for the account shown: its feed, or the welcome screen without one
+    let private homeOf (account: AuthorId option) =
+        match account with
+        | Some account -> FeedPage account
+        | None -> WelcomePage
+
+    /// The account whose feed a column shows, if one does
+    let feedAccount (model: Model) =
+        model.Columns |> List.tryPick (fun column -> match column.Page with FeedPage account -> Some account | _ -> None)
+
+    /// The column of a page of the sidebar's menu, if it is open: Home's is the feed's, or the
+    /// welcome screen's
     let columnOfPage (page: AppPage) (model: Model) =
         match page with
-        | HomePage -> Some feedColumn
+        | HomePage -> model.Columns |> List.tryPick (fun column -> if isHome column.Page then Some column.Id else None)
         | _ -> model.Columns |> List.tryPick (fun column -> match column.Page with MenuPage shown when shown = page -> Some column.Id | _ -> None)
 
-    /// Whether a page of the sidebar's menu has its column: Home's always has
+    /// Whether a page of the sidebar's menu has its column
     let showsPage (page: AppPage) (model: Model) = (columnOfPage page model).IsSome
 
-    /// The pages of the sidebar's menu whose columns are open, Home's left out
+    /// The pages of the sidebar's menu whose columns are open
     let pagesShown (model: Model) =
         model.Columns
-        |> List.choose (fun column -> match column.Page with MenuPage page -> Some page | _ -> None)
+        |> List.choose (fun column ->
+            match column.Page with
+            | MenuPage page -> Some page
+            | page when isHome page -> Some HomePage
+            | _ -> None)
         |> Set.ofList
+
+    /// Home with the feed told whether its column is open: closed, it lists no notes
+    let private withFeedShown (model: Model) =
+        let feed = Feed.withShown (feedAccount model).IsSome model.Feed
+        if obj.ReferenceEquals(feed, model.Feed) then model else { model with Feed = feed }
 
     /// Whether a file pasted in the compose box is still uploading
     let isUploading (model: Model) = model.Uploads |> List.exists (fun upload -> upload.Failure.IsNone)
@@ -336,7 +393,7 @@ module Home =
               | ListPage page -> yield! ListPage.relaysOf page.Event |> List.map _.Url
               | NotesPage { Source = OnRelay relay } -> relay
               // App asks for the relays of Settings itself
-              | FeedPage | ThreadPage _ | NotesPage _ | MenuPage _ -> () ]
+              | FeedPage _ | WelcomePage | ThreadPage _ | NotesPage _ | MenuPage _ -> () ]
 
     let private batchOf = function
         | [] -> NoOp
@@ -345,35 +402,76 @@ module Home =
 
     let private batched (model: Model, msgs: ExternalMsg list) = model, batchOf msgs
 
+    /// What a page shows, as a text: two pages that show the same have the same. A column's
+    /// controls are made anew when its page shows something else (`pageView`), and App asks for
+    /// what the new page shows (`watchChanges`).
+    let private pageKey (page: Page) =
+        match page with
+        | FeedPage _ -> "feed"
+        | WelcomePage -> "welcome"
+        | ThreadPage thread -> "thread:" + EventId.toHex thread.Note.Id
+        | AuthorPage page -> "author:" + AuthorId.toHex page.Author
+        | NotesPage page ->
+            match page.Source with
+            | ByAuthor author -> "notes-by:" + AuthorId.toHex author
+            | ArticlesBy author -> "articles-by:" + AuthorId.toHex author
+            | WithHashtag tag -> "hashtag:" + tag.ToLowerInvariant()
+            | OnRelay relay -> "notes-on:" + RelayInformation.normalizeUrl relay
+            | FollowedArticles -> "followed-articles"
+        | RelayPage page -> "relay:" + RelayInformation.normalizeUrl page.Url
+        | ListPage page -> "list:" + EventId.toHex page.Event.Id
+        | InfoPage -> "info"
+        | MenuPage page -> $"menu:{page}"
+
     /// What App must ask for, or stop asking for, once the columns changed: for each thread,
-    /// author's page and list of notes opened or closed, and each thread's column that shows
-    /// another note
+    /// author's page and list of notes a column shows, or no longer shows (closed, or in its Back)
     let private watchChanges (before: Column list) (after: Column list) =
         let pagesOf (columns: Column list) = columns |> List.map (fun column -> column.Id, column.Page) |> Map.ofList
-        let stayed, kept = pagesOf before, pagesOf after
+        let shownBefore, shownAfter = pagesOf before, pagesOf after
+        // Whether a column shows another page than it did, or did not show one
+        let changed (column: Column) (others: Map<int, Page>) =
+            match others.TryFind column.Id with
+            | Some other -> pageKey other <> pageKey column.Page
+            | None -> true
         [ for column in before do
-              if not (kept.ContainsKey column.Id) then
+              if changed column shownAfter then
                   match column.Page with
                   | ThreadPage _ -> UnwatchThread column.Id
                   | AuthorPage _ -> UnwatchAuthor column.Id
                   | NotesPage _ -> UnwatchNotes column.Id
-                  // Nothing to stop: a relay's information is asked for once, and the feed
-                  // closes a note's info (`Feed.CloseEventInfo`)
-                  | FeedPage | RelayPage _ | ListPage _ | InfoPage | MenuPage _ -> ()
+                  // Nothing to stop: a relay's information is asked for once, the feed closes a
+                  // note's info (`Feed.CloseEventInfo`), and App follows the feed's column and the
+                  // menu's pages as they open and close (`pagesShown`)
+                  | FeedPage _ | WelcomePage | RelayPage _ | ListPage _ | InfoPage | MenuPage _ -> ()
           for column in after do
-              match stayed.TryFind column.Id, column.Page with
-              | None, ThreadPage thread -> WatchThread (column.Id, thread.Note)
-              | None, AuthorPage page -> WatchAuthor (column.Id, page.Author)
-              | None, NotesPage page -> LoadNotes (column.Id, page.Source, page.AskedUntil)
-              | None, RelayPage page -> WatchRelay page.Url
-              // App subscribes to the note in place of the one shown before
-              | Some (ThreadPage shown), ThreadPage thread when not (Thread.isShowing shown.Note.Id thread) ->
-                  WatchThread (column.Id, thread.Note)
-              | None, (FeedPage | ListPage _ | InfoPage | MenuPage _)
-              | Some _, _ -> () ]
+              if changed column shownBefore then
+                  match column.Page with
+                  | ThreadPage thread -> WatchThread (column.Id, thread.Note)
+                  | AuthorPage page -> WatchAuthor (column.Id, page.Author)
+                  | NotesPage page -> LoadNotes (column.Id, page.Source, page.AskedUntil)
+                  | RelayPage page -> WatchRelay page.Url
+                  | FeedPage _ | WelcomePage | ListPage _ | InfoPage | MenuPage _ -> () ]
 
-    /// Home with these columns, and what App must ask for them
+    /// The pages that are shown in one place at most: Home's, each of the menu's and Event Info
+    let private singleKey (page: Page) =
+        match page with
+        | FeedPage _ | WelcomePage -> Some "home"
+        | MenuPage page -> Some $"menu:{page}"
+        | InfoPage -> Some "info"
+        | ThreadPage _ | AuthorPage _ | NotesPage _ | RelayPage _ | ListPage _ -> None
+
+    /// How many pages a column's Back keeps
+    let private backLimit = 50
+
+    /// Home with these columns, and what App must ask for them. A page shown in one place at most
+    /// that a column shows leaves the others' Back, which would show it twice.
     let private withColumns (columns: Column list) (model: Model) =
+        let shown = columns |> List.choose (_.Page >> singleKey) |> Set.ofList
+        let columns =
+            columns
+            |> List.map (fun column ->
+                let back = column.Back |> List.filter (fun page -> singleKey page |> Option.forall (shown.Contains >> not)) |> List.truncate backLimit
+                if back.Length = column.Back.Length then column else { column with Back = back })
         { model with Columns = columns }, watchChanges model.Columns columns
 
     /// The columns scroll to show this one. When another is shown alone, they are all shown again.
@@ -393,28 +491,36 @@ module Home =
         | None -> columns.Length
 
     /// Whether two pages show the same: a column is not opened beside one that shows it already
-    let private showSame (a: Page) (b: Page) =
-        match a, b with
-        | ThreadPage a, ThreadPage b -> Thread.isShowing a.Note.Id b
-        | AuthorPage a, AuthorPage b -> Author.isShowing a.Author b
-        | NotesPage a, NotesPage b -> NoteList.isShowing a.Source b
-        | RelayPage a, RelayPage b -> RelayPage.isShowing a.Url b
-        | ListPage a, ListPage b -> ListPage.isShowing a.Event.Id b
-        | InfoPage, InfoPage -> true
-        | _ -> false
+    let private showSame (a: Page) (b: Page) = pageKey a = pageKey b
 
-    /// Home with a new column of `page` right of `origin` (see `placeFor`), and what App must ask
-    /// for it. When the column it was opened from, or the one right of where it would go, shows
-    /// the same already, that one scrolls into view instead.
-    let private openColumn (origin: int option) (page: Page) (model: Model) =
-        let index = placeFor origin model.Columns
-        let beside = [ if index > 0 then model.Columns[index - 1]
-                       if index < model.Columns.Length then model.Columns[index] ]
-        match beside |> List.tryFind (fun column -> showSame column.Page page) with
-        | Some shown -> reveal shown.Id model, []
+    /// Home with `page` opened where `placement` says, and what App must ask for it: in place of
+    /// what a column shows, which its Back keeps, or in a new column right of one, or after every
+    /// column (see `placeFor`; also when the column it was asked from closed meanwhile). When the
+    /// column it was opened from, or the one right of where it would go, shows the same already,
+    /// that one scrolls into view instead.
+    let private openColumn (placement: Placement) (page: Page) (model: Model) =
+        let inColumn =
+            match placement with
+            | InColumn column -> model.Columns |> List.tryFind (fun shown -> shown.Id = column)
+            | RightOf _ | AtEnd -> None
+        match inColumn with
+        | Some column when showSame column.Page page -> reveal column.Id model, []
+        | Some column ->
+            let replaced = { column with Page = page; Back = column.Page :: column.Back }
+            withColumns (model.Columns |> List.map (fun shown -> if shown.Id = column.Id then replaced else shown)) (reveal column.Id model)
         | None ->
-            let column = { Id = model.NextColumnId; Page = page }
-            withColumns (List.insertAt index column model.Columns) (reveal column.Id { model with NextColumnId = column.Id + 1 })
+            let origin =
+                match placement with
+                | InColumn column | RightOf column -> Some column
+                | AtEnd -> None
+            let index = placeFor origin model.Columns
+            let beside = [ if index > 0 then model.Columns[index - 1]
+                           if index < model.Columns.Length then model.Columns[index] ]
+            match beside |> List.tryFind (fun column -> showSame column.Page page) with
+            | Some shown -> reveal shown.Id model, []
+            | None ->
+                let column = { Id = model.NextColumnId; Page = page; Back = [] }
+                withColumns (List.insertAt index column model.Columns) (reveal column.Id { model with NextColumnId = column.Id + 1 })
 
     let private isInfo = function InfoPage -> true | _ -> false
 
@@ -422,40 +528,42 @@ module Home =
     let private pageOf (column: int) (model: Model) =
         model.Columns |> List.tryFind (fun shown -> shown.Id = column) |> Option.map _.Page
 
-    /// Home with a column's page changed
+    /// Home with a column's page changed, as it shows the same (see `openColumn` for another)
     let private withPage (column: int) (page: Page) (model: Model) =
         { model with Columns = model.Columns |> List.map (fun shown -> if shown.Id = column then { shown with Page = page } else shown) }
 
-    /// Home with a note's thread shown, opened from `origin`, and what App must ask for it: in the
-    /// column it was opened from when that shows a thread, which keeps the one it showed for
-    /// Back, so a thread opens no columns; else in a column right of it (`openColumn`)
-    let private openThread (origin: int option) (note: FeedEvent) (model: Model) =
-        match origin |> Option.bind (fun column -> pageOf column model |> Option.map (fun page -> column, page)) with
-        | Some (column, ThreadPage thread) when Thread.isShowing note.Id thread -> reveal column model, []
-        | Some (column, ThreadPage thread) ->
-            let shown = withPage column (ThreadPage (Thread.show note thread)) model
-            withColumns shown.Columns (reveal column model)
-        | _ -> openColumn origin (ThreadPage (Thread.init note)) model
+    /// Home with a note's thread shown where `placement` says (`openColumn`), and what App must ask for it
+    let private openThread (placement: Placement) (note: FeedEvent) (model: Model) =
+        openColumn placement (ThreadPage (Thread.init note)) model
 
     /// Home with the column of a page of the sidebar's menu: it scrolls into view when it is
-    /// open, else it opens right of `origin` (after every column for None). Home's is the feed's.
-    let private openPage (page: AppPage) (origin: int option) (model: Model) =
+    /// open, else it opens where `placement` says. Home's is the feed of the account shown, or
+    /// the welcome screen without one.
+    let private openPage (page: AppPage) (placement: Placement) (model: Model) =
         match columnOfPage page model with
         | Some column -> reveal column model, []
-        | None -> openColumn origin (MenuPage page) model
+        | None when page = HomePage -> openColumn placement (homeOf model.Feed.Account) model
+        | None -> openColumn placement (MenuPage page) model
 
-    /// Whether a column stays for another account: the feed's and the menu's pages, which show
-    /// the account shown, whichever it is
-    let private staysForAnotherAccount (column: Column) =
-        match column.Page with
-        | FeedPage | MenuPage _ -> true
+    /// Whether a page stays for another account: Home's and the menu's pages, which show the
+    /// account shown, whichever it is
+    let private staysForAnotherAccount (page: Page) =
+        match page with
+        | FeedPage _ | WelcomePage | MenuPage _ -> true
         | ThreadPage _ | AuthorPage _ | NotesPage _ | RelayPage _ | ListPage _ | InfoPage -> false
 
     /// Home for another account: its feed and follows are dropped, and so is the draft, which
-    /// must not be published as the other account. Its columns close, but the feed's and the
-    /// menu's pages, in their order: App closed what it asked for the others.
+    /// must not be published as the other account. Its columns keep only Home's and the menu's
+    /// pages, in their order: a column shows the last it showed of them, and closes without
+    /// one. App closed what it asked for the others. The feed's column, if open, shows the next
+    /// account's once App gives it (`withAccount`).
     let forAnotherAccount (model: Model) =
-        let columns = model.Columns |> List.filter staysForAnotherAccount
+        let columns =
+            model.Columns
+            |> List.choose (fun column ->
+                match column.Page :: column.Back |> List.filter staysForAnotherAccount with
+                | page :: back -> Some { column with Page = page; Back = back }
+                | [] -> None)
         { init () with
             Feed = Feed.forAnotherAccount model.Feed
             ComposerPreview = model.ComposerPreview
@@ -463,6 +571,24 @@ module Home =
             NextColumnId = model.NextColumnId
             Revealed = model.Revealed
             Maximized = model.Maximized |> Option.filter (fun column -> columns |> List.exists (fun kept -> kept.Id = column)) }
+        |> withFeedShown
+
+    /// Home for the account shown (None: there is none): Home's column, if open, shows its feed,
+    /// or the welcome screen, where it is (a column's Back too). Closed, it stays closed.
+    let withAccount (account: AuthorId option) (model: Model) =
+        let home = homeOf account
+        let samePage (page: Page) =
+            match page, home with
+            | FeedPage shown, FeedPage account -> AuthorId.equals shown account
+            | WelcomePage, WelcomePage -> true
+            | _ -> false
+        let forAccount (page: Page) = if isHome page && not (samePage page) then home else page
+        let columns =
+            model.Columns
+            |> List.map (fun column ->
+                if List.forall samePage (List.filter isHome (column.Page :: column.Back)) then column
+                else { column with Page = forAccount column.Page; Back = List.map forAccount column.Back })
+        { model with Columns = columns } |> withFeedShown
 
     /// What a text quotes, each once, in the order it quotes them: notes, and events by their
     /// address (naddr). Read as a note is, as Markdown: a link to a note cites it, and quotes nothing.
@@ -496,87 +622,126 @@ module Home =
             | [ part ] when key.IsSome && Feed.quoteKey part = key -> ""
             | _ -> reference.Value)
 
-    /// What Home does with what the feed asks, from a column (None: from App): it opens columns,
+    /// What Home does with what the feed asks, from where what it opens goes: it opens pages,
     /// the viewers and the compose box, and passes the rest on to App
-    let rec private afterFeed (column: int option) (extMsg: Feed.ExternalMsg) (model: Model) : Model * ExternalMsg list =
+    let rec private afterFeed (placement: Placement) (extMsg: Feed.ExternalMsg) (model: Model) : Model * ExternalMsg list =
         match extMsg with
         | Feed.Batch extMsgs ->
             extMsgs
             |> List.fold (fun (model, msgs) extMsg ->
-                let model, more = afterFeed column extMsg model
+                let model, more = afterFeed placement extMsg model
                 model, msgs @ more) (model, [])
-        | Feed.StartReply parent -> { model with ReplyingTo = Some parent; ComposerOpen = true }, [ fromFeed column extMsg ]
+        | Feed.StartReply parent -> { model with ReplyingTo = Some parent; ComposerOpen = true }, [ fromFeed placement extMsg ]
         // Added under what was written, unless quoted already, with an empty line above it
         // to write in: the caret starts there
         | Feed.StartQuote note when quotes note.Id model.ComposeText -> { model with ComposerOpen = true }, []
         | Feed.StartQuote note ->
             let text = model.ComposeText.TrimEnd() + "\n\n" + Feed.quoteReference model.Feed note
             { model with ComposeText = text; ComposerOpen = true }, []
-        | Feed.OpenThread note -> openThread column note model
-        // A link waited for its note: its thread opens right of the column the link was in (in
-        // it, when it is a thread's)
+        | Feed.OpenThread note -> openThread placement note model
+        // A link waited for its note: its thread opens where the link was clicked
         | Feed.OpenLinked note ->
-            let model, msgs = openThread model.LinkColumn note model
-            { model with LinkColumn = None }, msgs
+            let model, msgs = openThread (model.LinkPlacement |> Option.defaultValue AtEnd) note model
+            { model with LinkPlacement = None }, msgs
         | Feed.OpenAuthor (author, relays) ->
-            let model, msgs = openColumn column (AuthorPage (Author.init author)) model
+            let model, msgs = openColumn placement (AuthorPage (Author.init author)) model
             // The relays a mention named go first: WatchAuthor looks for the author there
             model, (if relays.IsEmpty then msgs else AuthorRelayHints (author, relays) :: msgs)
-        | Feed.OpenHashtag tag -> openColumn column (NotesPage (NoteList.init (WithHashtag tag))) model
-        | Feed.OpenNotes source -> openColumn column (NotesPage (NoteList.init source)) model
-        | Feed.OpenRelay relay -> openColumn column (RelayPage (RelayPage.init relay)) model
+        | Feed.OpenHashtag tag -> openColumn placement (NotesPage (NoteList.init (WithHashtag tag))) model
+        | Feed.OpenNotes source -> openColumn placement (NotesPage (NoteList.init source)) model
+        | Feed.OpenRelay relay -> openColumn placement (RelayPage (RelayPage.init relay)) model
         | Feed.OpenList event ->
             // A follow list's rows show the names and pictures of its newest follows
             let feed, wanted = Feed.update (Feed.ProfilesWanted (ListPage.followsWanted event)) model.Feed
-            let model, msgs = openColumn column (ListPage (ListPage.init event)) { model with Feed = feed }
-            model, msgs @ [ fromFeed column wanted ]
+            let model, msgs = openColumn placement (ListPage (ListPage.init event)) { model with Feed = feed }
+            model, msgs @ [ fromFeed placement wanted ]
         | Feed.OpenImages (urls, index) ->
             let page, extMsg = ImageViewer.start urls index
             { model with Viewer = Some (PictureViewer page) },
             (match extMsg with ImageViewer.Load url -> [ LoadPicture url ] | _ -> [])
         | Feed.OpenVideo url -> { model with Viewer = Some (VideoViewer (VideoPlayer.init url)) }, []
-        // One at most: it takes the place of the one open, right of the column it was opened from
+        // One at most: a column that shows another note's info goes back to what it showed
+        // before, or closes, unless the new one shows in it
         | Feed.EventInfoShown _ ->
-            let index = placeFor column model.Columns
-            let columns, index =
-                match List.tryFindIndex (fun shown -> isInfo shown.Page) model.Columns with
-                | Some shownAt -> List.removeAt shownAt model.Columns, (if shownAt < index then index - 1 else index)
-                | None -> model.Columns, index
-            let opened = { Id = model.NextColumnId; Page = InfoPage }
-            let model, msgs = withColumns (List.insertAt index opened columns) (reveal opened.Id { model with NextColumnId = opened.Id + 1 })
-            model, msgs @ [ fromFeed column extMsg ]
+            let here =
+                match placement with
+                | InColumn column -> Some column
+                | RightOf _ | AtEnd -> None
+            let columns =
+                model.Columns
+                |> List.choose (fun column ->
+                    if not (isInfo column.Page) || here = Some column.Id then Some column
+                    else
+                        match column.Back with
+                        | previous :: earlier -> Some { column with Page = previous; Back = earlier }
+                        | [] -> None)
+            let model, closed = withColumns columns model
+            let model, opened = openColumn placement InfoPage model
+            model, closed @ opened @ [ fromFeed placement extMsg ]
+        // The info shown goes, wherever it is: a column that shows it goes back to what it
+        // showed before, or closes
         | Feed.EventInfoClosed ->
-            let model, msgs = withColumns (model.Columns |> List.filter (fun shown -> not (isInfo shown.Page))) model
-            model, msgs @ [ fromFeed column extMsg ]
-        | _ -> model, [ fromFeed column extMsg ]
+            let columns =
+                model.Columns
+                |> List.choose (fun column ->
+                    let back = column.Back |> List.filter (isInfo >> not)
+                    match column.Page, back with
+                    | InfoPage, previous :: earlier -> Some { column with Page = previous; Back = earlier }
+                    | InfoPage, [] -> None
+                    | _ -> Some (if back.Length = column.Back.Length then column else { column with Back = back }))
+            let model, msgs = withColumns columns model
+            model, msgs @ [ fromFeed placement extMsg ]
+        | _ -> model, [ fromFeed placement extMsg ]
 
-    /// The feed's message, from a column (None: from App)
-    let private updateFeed (column: int option) (feedMsg: Feed.Msg) (model: Model) =
-        let feed, extMsg = Feed.update feedMsg model.Feed
-        let model =
-            match feedMsg with
-            // The note a link names opens right of its column, once it arrives
-            | Feed.LinkOpened _ -> { model with Feed = feed; LinkColumn = column }
-            | _ -> { model with Feed = feed }
-        afterFeed column extMsg model |> batched
+    /// The feed's message, and where what it opens goes. `Feed.OpenRight` opens it right of the
+    /// column it came from.
+    let rec private updateFeed (placement: Placement) (feedMsg: Feed.Msg) (model: Model) =
+        match feedMsg with
+        | Feed.OpenRight feedMsg ->
+            let placement =
+                match placement with
+                | InColumn column | RightOf column -> RightOf column
+                | AtEnd -> AtEnd
+            updateFeed placement feedMsg model
+        | _ ->
+            let feed, extMsg = Feed.update feedMsg model.Feed
+            let model =
+                match feedMsg with
+                // The note a link names opens where the link was clicked, once it arrives
+                | Feed.LinkOpened _ -> { model with Feed = feed; LinkPlacement = Some placement }
+                | _ -> { model with Feed = feed }
+            afterFeed placement extMsg model |> batched
 
-    let rec update (msg: Msg) (model: Model) : Model * ExternalMsg =
+    let private updateHome (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
-        | FeedMsg feedMsg -> updateFeed None feedMsg model
-        | ColumnFeedMsg (column, feedMsg) -> updateFeed (Some column) feedMsg model
-        | PageFeedMsg (page, feedMsg) -> updateFeed (columnOfPage page model) feedMsg model
-        | OpenPage (page, origin) -> openPage page origin model |> batched
+        | FeedMsg feedMsg -> updateFeed AtEnd feedMsg model
+        | ColumnFeedMsg (column, feedMsg) -> updateFeed (InColumn column) feedMsg model
+        | PageFeedMsg (page, feedMsg) ->
+            let placement =
+                match columnOfPage page model with
+                | Some column -> InColumn column
+                | None -> AtEnd
+            updateFeed placement feedMsg model
+        | OpenPage (page, placement) -> openPage page placement model |> batched
 
         | CloseColumn column ->
-            let closed, extMsg =
-                match pageOf column model with
-                // Its note is the feed's: the feed forgets it, and the column closes with it
-                | Some InfoPage -> updateFeed None Feed.CloseEventInfo model
-                // The feed's has no ✕
-                | Some FeedPage | None -> model, NoOp
-                | Some _ -> withColumns (model.Columns |> List.filter (fun shown -> shown.Id <> column)) model |> batched
-            // The column shown alone closed: the others show again
-            { closed with Maximized = maximized closed }, extMsg
+            match model.Columns |> List.tryFind (fun shown -> shown.Id = column) with
+            | Some closing ->
+                let closed, msgs = withColumns (model.Columns |> List.filter (fun shown -> shown.Id <> column)) model
+                // A note's info it showed is the feed's: the feed forgets it
+                let closed, infoMsg =
+                    if closing.Page :: closing.Back |> List.exists isInfo then updateFeed AtEnd Feed.CloseEventInfo closed
+                    else closed, NoOp
+                // The column shown alone closed: the others show again
+                { closed with Maximized = maximized closed }, batchOf (msgs @ [ infoMsg ])
+            | None -> model, NoOp
+
+        | GoBack column ->
+            match model.Columns |> List.tryFind (fun shown -> shown.Id = column) with
+            | Some ({ Back = previous :: earlier } as shown) ->
+                let back = { shown with Page = previous; Back = earlier }
+                withColumns (model.Columns |> List.map (fun other -> if other.Id = column then back else other)) model |> batched
+            | _ -> model, NoOp
 
         | ToggleMaximized column ->
             match maximized model with
@@ -597,9 +762,7 @@ module Home =
             match pageOf column model with
             | Some (ThreadPage thread) ->
                 let thread, Thread.NoOp = Thread.update subMsg thread
-                // Back may show another note, which App subscribes to (`watchChanges`)
-                let shown = withPage column (ThreadPage thread) model
-                withColumns shown.Columns model |> batched
+                withPage column (ThreadPage thread) model, NoOp
             | _ -> model, NoOp
 
         | AuthorMsg (column, subMsg) ->
@@ -609,14 +772,16 @@ module Home =
                 let model = withPage column (AuthorPage page) model
                 match extMsg with
                 | Author.NoOp -> model, NoOp
-                | Author.OpenAuthor author -> openColumn (Some column) (AuthorPage (Author.init author)) model |> batched
-                | Author.ShowNotes source -> openColumn (Some column) (NotesPage (NoteList.init source)) model |> batched
+                | Author.OpenAuthor (author, opening) ->
+                    openColumn (placementOf column opening) (AuthorPage (Author.init author)) model |> batched
+                | Author.ShowNotes (source, opening) ->
+                    openColumn (placementOf column opening) (NotesPage (NoteList.init source)) model |> batched
                 | Author.FollowChanged (author, follow) -> model, ChangeFollow (author, follow)
                 | Author.MuteChanged (author, mute) -> model, ChangeMute (MuteList.author author, mute)
-                | Author.ShowFeedOf author -> model, ViewFeedOf author
-                // Messages opens right of the page, on the room with them
-                | Author.MessageTo author ->
-                    let model, msgs = openPage MessagesPage (Some column) model
+                | Author.ShowFeedOf (author, opening) -> model, ViewFeedOf (author, placementOf column opening)
+                // Messages opens from the page, on the room with them
+                | Author.MessageTo (author, opening) ->
+                    let model, msgs = openPage MessagesPage (placementOf column opening) model
                     model, batchOf (msgs @ [ MessageTo author ])
             | _ -> model, NoOp
 
@@ -636,7 +801,8 @@ module Home =
                 let page, extMsg = RelayPage.update subMsg page
                 let model = withPage column (RelayPage page) model
                 match extMsg with
-                | RelayPage.ShowNotesOn relay -> openColumn (Some column) (NotesPage (NoteList.init (OnRelay relay))) model |> batched
+                | RelayPage.ShowNotesOn (relay, opening) ->
+                    openColumn (placementOf column opening) (NotesPage (NoteList.init (OnRelay relay))) model |> batched
                 | RelayPage.ChangeAccountRelay (url, add) -> model, ChangeAccountRelay (url, add)
                 | RelayPage.NoOp -> model, NoOp
             | _ -> model, NoOp
@@ -691,7 +857,7 @@ module Home =
             let feed, previewsMsg =
                 if model.ComposerPreview then Feed.update (Feed.PreviewsWanted (finishedPreviewUrls text)) feed
                 else feed, Feed.NoOp
-            { model with ComposeText = text; Feed = feed }, fromFeed None (Feed.Batch [ quotesMsg; previewsMsg ])
+            { model with ComposeText = text; Feed = feed }, fromFeed AtEnd (Feed.Batch [ quotesMsg; previewsMsg ])
 
         | ToggleComposerPreview ->
             let shown = not model.ComposerPreview
@@ -699,7 +865,7 @@ module Home =
             let feed, extMsg =
                 if shown then Feed.update (Feed.PreviewsWanted (Feed.previewUrlsOf model.ComposeText)) model.Feed
                 else model.Feed, Feed.NoOp
-            { model with ComposerPreview = shown; Feed = feed }, fromFeed None extMsg
+            { model with ComposerPreview = shown; Feed = feed }, fromFeed AtEnd extMsg
 
         | RemoveQuote quote ->
             { model with ComposeText = withoutQuote quote model.ComposeText }, NoOp
@@ -791,6 +957,12 @@ module Home =
 
         | DismissUpload id ->
             { model with Uploads = model.Uploads |> List.filter (fun upload -> upload.Id <> id) }, NoOp
+
+    /// `updateHome`, after which the feed knows whether its column is open: one that closed drops
+    /// its notes
+    let update (msg: Msg) (model: Model) : Model * ExternalMsg =
+        let model, extMsg = updateHome msg model
+        withFeedShown model, extMsg
 
     /// What the compose box writes in answer to an event: a reply to a note or a comment (NIP-10,
     /// NIP-22), a comment on an article (NIP-22)
@@ -1429,29 +1601,36 @@ module Home =
                 Border.child content
             ] }
 
-    /// What a column's head has besides its title (`Common.ColumnFrame`): its ✕, unless it is the
-    /// feed's, and the button that shows it alone, while there are others
+    /// What a column's head has besides its title (`Common.ColumnFrame`): its ✕, and the button
+    /// that shows it alone, while there are others
     let private frameOf (model: Model) dispatch (column: Column) : Common.ColumnFrame =
-        { Closes = (match column.Page with FeedPage -> false | _ -> true)
-          OnClose = fun () -> dispatch (CloseColumn column.Id)
+        { OnClose = fun () -> dispatch (CloseColumn column.Id)
           CanMaximize = model.Columns.Length > 1
           Maximized = maximized model = Some column.Id
-          OnMaximize = fun () -> dispatch (ToggleMaximized column.Id) }
+          OnMaximize = fun () -> dispatch (ToggleMaximized column.Id)
+          CanGoBack = not column.Back.IsEmpty
+          OnBack = fun () -> dispatch (GoBack column.Id) }
 
     let private pageView (store: DomainStore) (model: Model) (account: AuthorId option) (appRelays: RelayConfig list) (lists: AccountLists) (welcome: IView option) (menuPage: AppPage -> Common.ColumnFrame -> IView) dispatch (column: Column) : IView =
         let feedDispatch feedMsg = dispatch (ColumnFeedMsg (column.Id, feedMsg))
         let frame = frameOf model dispatch column
         match column.Page with
-        | FeedPage ->
-            match welcome with
-            | Some welcome -> welcome
-            | None ->
-                DockPanel.create [
-                    DockPanel.children [
-                        feedHeaderView model frame
-                        Feed.view store model.Feed feedDispatch
-                    ]
+        | FeedPage _ ->
+            DockPanel.create [
+                DockPanel.children [
+                    feedHeaderView model frame
+                    Feed.view store model.Feed feedDispatch
                 ]
+            ]
+        | WelcomePage ->
+            DockPanel.create [
+                DockPanel.children [
+                    Common.columnHeader "Welcome" [] frame
+                    match welcome with
+                    | Some welcome -> welcome
+                    | None -> ()
+                ]
+            ]
         | ThreadPage thread -> Thread.view store model.Feed thread frame feedDispatch (fun msg -> dispatch (ThreadMsg (column.Id, msg)))
         | AuthorPage page -> Author.view store model.Feed model.FollowedAuthors lists.FollowBlocked lists.MuteBlocked page frame feedDispatch (fun msg -> dispatch (AuthorMsg (column.Id, msg)))
         | RelayPage page -> RelayPage.view store model.Feed appRelays lists.Relays lists.RelaysBlocked page frame feedDispatch (fun msg -> dispatch (RelayMsg (column.Id, msg)))
@@ -1462,21 +1641,35 @@ module Home =
             |> Option.defaultWith (fun () -> TextBlock.create [] :> IView)
         | MenuPage page -> menuPage page frame
 
-    /// The columns, side by side, the feed's among them (`welcome` takes its place while there is
-    /// no account). They share the width, and each moves when dragged by its header. The column
-    /// shown alone (`Maximized`) takes all of it, the others hidden.
+    /// The columns, side by side, the feed's among them when it is open (the welcome screen takes
+    /// its place while there is no account). They share the width, and each moves when dragged
+    /// by its header. The column shown alone (`Maximized`) takes all of it, the others hidden.
+    /// Without any, a line says how to open one.
     let private columnsView (store: DomainStore) (model: Model) (account: AuthorId option) (appRelays: RelayConfig list) (lists: AccountLists) (welcome: IView option) menuPage dispatch : IView =
         let revealOf (column: int) = if snd model.Revealed = column then fst model.Revealed else 0
         let rows =
             [ for column in model.Columns ->
-                  columnFrame (string column.Id) (revealOf column.Id) (pageView store model account appRelays lists welcome menuPage dispatch column) ]
+                  // Its page's controls are made anew when it shows another page
+                  let page = Border.create [ Border.child (pageView store model account appRelays lists welcome menuPage dispatch column) ] |> View.withKey (pageKey column.Page)
+                  columnFrame (string column.Id) (revealOf column.Id) (page :> IView) ]
         let moved (key: string) (index: int) = dispatch (MoveColumn (int key, index))
-        ScrollViewer.create [
-            ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Auto
-            // Each column scrolls its own
-            ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Disabled
-            // Every render draws each column again: what it shows comes from the whole model
-            ScrollViewer.content (VirtualList.strip stripLayout (maximized model |> Option.map string) moved _.Key (fun _ _ -> false) _.View rows)
+        Panel.create [
+            Panel.children [
+                ScrollViewer.create [
+                    ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Auto
+                    // Each column scrolls its own
+                    ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Disabled
+                    // Every render draws each column again: what it shows comes from the whole model
+                    ScrollViewer.content (VirtualList.strip stripLayout (maximized model |> Option.map string) moved _.Key (fun _ _ -> false) _.View rows)
+                ]
+                TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [
+                    TextBlock.isVisible model.Columns.IsEmpty
+                    TextBlock.horizontalAlignment HorizontalAlignment.Center
+                    TextBlock.verticalAlignment VerticalAlignment.Center
+                    TextBlock.textAlignment TextAlignment.Center
+                    TextBlock.text "No column is open. Choose a page in the sidebar: Home opens the feed."
+                ])
+            ]
         ]
 
     /// Home. `appRelays` are the shared relays, from Settings, which a relay's page tells about.
@@ -1485,8 +1678,8 @@ module Home =
     /// account's (Settings > Content), which a note gets unless the compose box changes it, and
     /// `mining` the events whose proof of work is being computed. `lists` is what the author and
     /// relay pages show of the account's follow list and relay list. `welcome` is shown in the
-    /// feed's column while there is no account. `menuPage` draws a page of the sidebar's menu in its
-    /// column, with what its head has besides its title.
+    /// welcome column (`WelcomePage`) while there is no account. `menuPage` draws a page of the
+    /// sidebar's menu in its column, with what its head has besides its title.
     let view (store: DomainStore) (model: Model) (canPublish: bool) (defaultProofOfWork: int) (mining: Mining list) (account: AuthorId option) (appRelays: RelayConfig list) (writeRelaysOf: AuthorId -> string list) (lists: AccountLists) (welcome: IView option) (menuPage: AppPage -> Common.ColumnFrame -> IView) dispatch : IView =
         Panel.create [
             Panel.children [
