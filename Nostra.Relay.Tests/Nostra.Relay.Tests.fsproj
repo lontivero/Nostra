@@ -31,6 +31,7 @@
       <Compile Include="ClientServer.fs" />
       <Compile Include="TestingFramework.fs" />
       <Compile Include="Nip01Tests.fs" />
+      <Compile Include="DatabaseTests.fs" />
       <Compile Include="Nip09Tests.fs" />
       <Compile Include="Nip11Tests.fs" />
       <Compile Include="Nip16Tests.fs" />

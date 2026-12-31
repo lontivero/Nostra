@@ -81,9 +81,9 @@ module Relay =
                     | Some since, Some until -> eventInfo.Event.CreatedAt >= since && eventInfo.Event.CreatedAt <= until
 
                 // Each "#x" of the filter is a condition of its own, which the event must meet as it
-                // must meet the others (NIP-01): it has an "x" tag with one of the condition's
-                // values. As the database does (`Database.save`), any value of the tag counts.
-                let eventTags = Tag.ungroup eventInfo.Event.Tags
+                // must meet the others (NIP-01): it has an "x" tag whose first value is one of the
+                // condition's values. Only first values count, as the database keeps (`Database.save`).
+                let eventTags = Tag.firstValues eventInfo.Event.Tags
                 let matchesTag (Tag (key, values)) =
                     let name = if key.StartsWith "#" then key[1..] else key
                     values.IsEmpty || eventTags |> List.exists (fun (tagName, value) -> tagName = name && List.contains value values)

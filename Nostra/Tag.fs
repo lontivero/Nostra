@@ -21,6 +21,13 @@ module Tag =
     let group (tags: SingleTag list) : Tag list = tags |> List.groupBy fst |> List.map (fun (k,vs) -> Tag (k, vs |> List.map snd))
     let normalize (tags: Tag list) = tags |> ungroup |> group
 
+    /// Each tag's name and first value, once each: what a relay matches a filter's "#x" against
+    /// (NIP-01 indexes the first value only). A tag without a value has none.
+    let firstValues (tags: Tag list) : SingleTag list =
+        tags
+        |> List.choose (fun (Tag (key, values)) -> values |> List.tryHead |> Option.map (fun value -> key, value))
+        |> List.distinct
+
     let findByKey key (tags : Tag list) =
         tags
         |> ungroup

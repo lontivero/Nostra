@@ -200,3 +200,32 @@ type ``NIP-01 Basic Protocol``() =
         $ ``given`` Alice AlicePrivateKey
         $ ``receive messages`` [ExpectEvent (withContent "abcd" "Hello"); ExpectEvent (withContent "efgh" "Hello")]
         |> verify (fun _ -> ())
+
+    [<Fact>]
+    let ``Only a tag's first value matches a filter's tag condition`` () =
+        // NIP-01 indexes the first value of a tag: a relay URL or a marker after it is not matched
+        startWithAliceAndBob ()
+        $ ``given`` Bob BobPrivateKey
+        $ ``publish event`` (note "Tagged" 1722337838L |> tags [Tag("r", ["first"; "second"])])
+        $ ``receive messages`` [ExpectOk true]
+        $ ``given`` Alice AlicePrivateKey
+        $ ``subscribe`` "abcd" [Filter.all |> Filter.tags [Tag("r", ["second"])]]
+        $ ``receive messages`` [ExpectEose "abcd"]
+        $ ``subscribe`` "efgh" [Filter.all |> Filter.tags [Tag("r", ["first"])]]
+        $ ``receive messages`` [ExpectEvent (withContent "efgh" "Tagged"); ExpectEose "efgh"]
+        |> verify (fun _ -> ())
+
+    [<Fact>]
+    let ``Only a tag's first value matches a filter's tag condition, for a future event too`` () =
+        startWithAliceAndBob ()
+        $ ``given`` Alice AlicePrivateKey
+        $ ``subscribe`` "abcd" [Filter.all |> Filter.tags [Tag("r", ["second"])]]
+        $ ``receive messages`` [ExpectEose "abcd"]
+        $ ``given`` Bob BobPrivateKey
+        $ ``publish event`` (note "Second after first" 1722337838L |> tags [Tag("r", ["first"; "second"])])
+        $ ``receive messages`` [ExpectOk true]
+        $ ``publish event`` (note "Second first" 1722337839L |> tags [Tag("r", ["second"])])
+        $ ``receive messages`` [ExpectOk true]
+        $ ``given`` Alice AlicePrivateKey
+        $ ``receive messages`` [ExpectEvent (withContent "abcd" "Second first")]
+        |> verify (fun _ -> ())
