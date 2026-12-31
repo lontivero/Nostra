@@ -238,18 +238,19 @@ module Thread =
 
     // The count of the note's replies or reposts, which acts as the feed's button of that icon:
     // disabled, with the reason, without the account's secret key (`action` completes "it cannot ...")
-    let private countButton (geometry: Lazy<Geometry>) (count: int) (tip: string) (canPublish: bool) (action: string) (msg: Feed.Msg) feedDispatch =
+    let private countButton (geometry: Lazy<Geometry>) (count: int) (tip: string) (acting: AuthorId option) (canPublish: bool) (action: string) (msg: AuthorId -> Feed.Msg) feedDispatch =
         let blocked = Common.needsSecretKey canPublish action
         Button.create [
             Button.content (countContent geometry count)
             Button.padding (Thickness(8.0, 4.0))
             yield! Common.iconButton blocked
             yield! Common.blockedBy blocked tip
-            Button.onClick (fun _ -> feedDispatch msg)
+            // The handler is kept from the first render unless told: the note may act as another account
+            Button.onClick ((fun _ -> acting |> Option.iter (msg >> feedDispatch)), SubPatchOptions.OnChangeOf (acting |> Option.map AuthorId.toHex |> Option.defaultValue ""))
         ]
 
     // The feed's Quote button, which has no count: quotes are not counted
-    let private quoteButton (canPublish: bool) (note: FeedEvent) feedDispatch =
+    let private quoteButton (acting: AuthorId option) (canPublish: bool) (note: FeedEvent) feedDispatch =
         let blocked = Common.needsSecretKey canPublish "quote"
         Button.create [
             Button.content (Feed.icon Feed.quoteIcon Colors.muted 16.0 true)
@@ -257,7 +258,9 @@ module Thread =
             Button.verticalAlignment VerticalAlignment.Center
             yield! Common.iconButton blocked
             yield! Common.blockedBy blocked "Quote"
-            Button.onClick (fun _ -> feedDispatch (Feed.QuoteRequested note))
+            Button.onClick (
+                (fun _ -> acting |> Option.iter (fun account -> feedDispatch (Feed.QuoteRequested (account, note)))),
+                SubPatchOptions.OnChangeOf (acting |> Option.map AuthorId.toHex |> Option.defaultValue ""))
         ]
 
     // The same count, for a note that takes no reply or repost here
@@ -327,12 +330,12 @@ module Thread =
                             WrapPanel.children [
                                 let canAct = Feed.acceptsActions note
                                 let replying = Feed.replyName note
-                                if canAct then countButton Feed.replyIcon focus.Replies replying focus.Card.CanPublish (replying.ToLowerInvariant()) (Feed.ReplyRequested note) feedDispatch
+                                if canAct then countButton Feed.replyIcon focus.Replies replying focus.Card.Acting focus.Card.CanPublish (replying.ToLowerInvariant()) (fun account -> Feed.ReplyRequested (account, note)) feedDispatch
                                 else countLabel Feed.replyIcon focus.Replies
-                                if Feed.acceptsReposts note then countButton Feed.repostIcon focus.Reposts "Repost" focus.Card.CanPublish "repost" (Feed.RepostRequested note) feedDispatch
+                                if Feed.acceptsReposts note then countButton Feed.repostIcon focus.Reposts "Repost" focus.Card.Acting focus.Card.CanPublish "repost" (fun account -> Feed.RepostRequested (account, note)) feedDispatch
                                 else countLabel Feed.repostIcon focus.Reposts
-                                if Feed.acceptsReposts note then quoteButton focus.Card.CanPublish note feedDispatch
-                                if canAct then Feed.reactButton note yours focus.Card.CanPublish pictures feedDispatch
+                                if Feed.acceptsReposts note then quoteButton focus.Card.Acting focus.Card.CanPublish note feedDispatch
+                                if canAct then Feed.reactButton focus.Card.Acting note yours focus.Card.CanPublish pictures feedDispatch
                                 TextBlock.create (Attrs.caption @ [
                                     TextBlock.verticalAlignment VerticalAlignment.Center
                                     TextBlock.margin (Thickness(8.0, 0.0))
@@ -380,8 +383,9 @@ module Thread =
                                             Border.borderBrush (if isYours then Colors.primaryButton else Brushes.Transparent :> IBrush)
                                             Border.child reactionChip ]
                                             @ (if canReact then
-                                                Common.opensOnClick $"{EventId.toHex note.Id}:{group.Emoji}:{group.Picture}" (fun () ->
-                                                    feedDispatch (Feed.ReactRequested (note, NoteInteractions.contentOf group.Emoji, group.Picture)))
+                                                Common.opensOnClick $"{EventId.toHex note.Id}:{group.Emoji}:{group.Picture}:{focus.Card.Acting |> Option.map AuthorId.toHex}" (fun () ->
+                                                    focus.Card.Acting |> Option.iter (fun account ->
+                                                        feedDispatch (Feed.ReactRequested (account, note, NoteInteractions.contentOf group.Emoji, group.Picture))))
                                                else []))
                             ]
                         ]

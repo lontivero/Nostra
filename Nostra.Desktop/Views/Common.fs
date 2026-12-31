@@ -128,6 +128,18 @@ module Common =
         CanGoBack: bool
         /// Shows the page it showed before again
         OnBack: unit -> unit
+        /// The account it acts as, shown in its head while there are several: its picture
+        /// before the title, and a line in its color under the head
+        Account: ColumnAccount option
+    }
+
+    /// The account a column acts as, as its head shows it (`ColumnFrame.Account`)
+    and ColumnAccount = {
+        Name: string
+        /// Its color, `Colors.accountColor`
+        Color: IBrush
+        /// Its profile picture, small
+        Picture: IView
     }
 
     /// The ✕ at the right of a column's title, which closes the column (`columnHeader`)
@@ -200,6 +212,16 @@ module Common =
             // A press anywhere on it, between its buttons too, starts a drag
             DockPanel.background Brushes.Transparent
             DockPanel.children [
+                // Under the head, the color of the account the column acts as. Always there, so
+                // the controls after it keep theirs.
+                Border.create [
+                    Border.dock Dock.Bottom
+                    Border.height 2.0
+                    Border.margin (Spacing.top 4.0)
+                    Border.cornerRadius (CornerRadius 1.0)
+                    Border.isVisible frame.Account.IsSome
+                    Border.background (frame.Account |> Option.map _.Color |> Option.defaultValue Brushes.Transparent)
+                ]
                 closeButton frame.OnClose
                 maximizeButton frame
                 StackPanel.create [
@@ -215,6 +237,16 @@ module Common =
                     StackPanel.children actions
                 ]
                 back
+                // The picture of the account the column acts as, before the title
+                Border.create [
+                    Border.dock Dock.Left
+                    Border.verticalAlignment VerticalAlignment.Center
+                    Border.margin (Thickness(0.0, 0.0, 8.0, 0.0))
+                    Border.isVisible frame.Account.IsSome
+                    // The tip names it: the column's cards act as it, unless set to another
+                    ToolTip.tip (frame.Account |> Option.map (fun account -> $"As {account.Name}: what is done in this column is done as this account") |> Option.defaultValue "")
+                    Border.child (frame.Account |> Option.map _.Picture)
+                ]
                 TextBlock.create (Attrs.subheading @ Attrs.ellipsisText @ [
                     TextBlock.verticalAlignment VerticalAlignment.Center
                     TextBlock.text title

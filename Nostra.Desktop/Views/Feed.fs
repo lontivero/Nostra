@@ -207,7 +207,7 @@ module Feed =
                 match apps with
                 | [] ->
                     yield MenuItem.create [
-                        MenuItem.header "No applications yet: add them in Settings > Content"
+                        MenuItem.header "No applications yet: add them in App settings > Content"
                         MenuItem.isEnabled false
                     ]
                 | apps ->
@@ -1211,11 +1211,44 @@ module Feed =
         | Some article -> stack 10.0 [ articleHead click true article; body ]
         | None -> body
 
-    type Model = {
-        // Whether the feed's column is open (Home sets it). Closed, the feed lists no notes: a
-        // note arriving is cached, as any note is, for the other columns that draw it. Its
-        // notes, below, are dropped as it closes.
-        Shown: bool
+    /// An account the cards can act as: what its actions, and what the cards mark, need of it.
+    /// App makes one for each account (`withAccounts`).
+    type AccountView = {
+        Key: AuthorId
+        Name: string
+        Picture: string option
+        // Whether it has its secret key here, which a reply, a repost, a quote and a reaction need
+        CanPublish: bool
+        // What its mute list hides (NIP-51), and the notes and articles it bookmarked
+        Mutes: Mutes
+        Bookmarked: Set<BookmarkList.Item>
+        // Why its mute list and its bookmarks cannot change now, if they cannot: the notes' menus
+        // disable their items with the reason
+        MuteBlocked: string option
+        BookmarksBlocked: string option
+        // The authors it follows, by key bytes: a mark on their pictures says so
+        Followed: Set<byte[]>
+        // Its color, `Colors.accountColorAt` its place in the sidebar: what is done as it is
+        // marked with it
+        Color: IBrush
+    }
+
+    /// Whom a column's cards act as: the column's account, and the cards of its notes set to
+    /// another account ("On behalf of"), by the hex of the note's id. None: there is no account.
+    type Actor = {
+        Account: AuthorId option
+        OnBehalfOf: Map<string, AuthorId>
+    }
+
+    module Actor =
+        let none = { Account = None; OnBehalfOf = Map.empty }
+
+        let ofAccount (account: AuthorId option) = { Account = account; OnBehalfOf = Map.empty }
+
+    /// The notes of a feed: of the authors an account follows, and its own
+    type FeedList = {
+        // Whose notes it lists, by key bytes: the follows of whose feed it is, and that author
+        Authors: Set<byte[]>
         Events: FeedEvent list
         // Notes that arrived while the feed was scrolled down. Adding them above the notes on
         // screen would make those jump, so they wait until the feed is back at the top.
@@ -1223,6 +1256,17 @@ module Feed =
         IsAtTop: bool
         // Each increment scrolls the feed to the top
         ScrollToTopRequests: int
+    }
+
+    module FeedList =
+        let empty (author: AuthorId) =
+            { Authors = Set.singleton (AuthorId.toBytes author); Events = []; HeldEvents = []; IsAtTop = true; ScrollToTopRequests = 0 }
+
+    type Model = {
+        // The feeds Home's columns show, by the hex of whose feed each is (Home sets them:
+        // `withFeeds`). A feed whose column closes drops its notes; the cache keeps them, for the
+        // other columns that draw them.
+        Lists: Map<string, FeedList>
         // The notes loaded, by their id; and each article by its address too (`addressKey`), in
         // the newest of its versions loaded (`withCached`): what an naddr names
         EventCache: Map<byte[], FeedEvent>
@@ -1251,21 +1295,13 @@ module Feed =
         // The events their authors asked to delete (NIP-09), by id bytes, with who asked: a
         // reaction among them that arrives later does not count either
         DeletedReactions: Map<byte[], AuthorId>
-        // The account shown, whose reactions the cards mark, and whether it can react: it has
-        // its secret key here. App sets them (`withAccount`).
-        Account: AuthorId option
-        CanPublish: bool
-        // What the account's mute list hides (NIP-51), and the notes and articles it bookmarked:
-        // App sets them from its lists (`withLists`)
-        Mutes: Mutes
-        Bookmarked: Set<BookmarkList.Item>
-        // Why the mute list and the bookmarks cannot change now, if they cannot: the notes' menus
-        // disable their items with the reason
-        MuteBlocked: string option
-        BookmarksBlocked: string option
-        // The authors the account shown follows, by key bytes: a mark on their pictures says so.
-        // Home sets them with its own (`SetFollowed`); another account starts without any.
-        Followed: Set<byte[]>
+        // The accounts, in the order the sidebar lists them, which cards act as: App sets them
+        // (`withAccounts`)
+        Accounts: AccountView list
+        // Whom the cards drawn act as. The feed itself acts as no one (`Actor.none`): each column
+        // draws its pages with a copy acting as its account (`actingAs`), whose cards' messages
+        // name the account they act as.
+        Acting: Actor
         // What a click on a link waits for (`quoteKey`), and when it was clicked: it opens as it
         // arrives, unless that took longer than `linkWait`
         LinkOpening: (byte[] * System.DateTime) option
@@ -1279,7 +1315,9 @@ module Feed =
         | RepostReceived of NoteRepost
         | ReactionReceived of Reaction
         | ZapReceived of Zap
-        | Clear
+        // The authors a feed lists, by whose feed it is: the accounts it follows, from its
+        // follow list (App sets them as it starts the feed)
+        | FeedAuthors of feedOf: AuthorId * AuthorId list
         // What the message opens goes in a new column right of the column it came from (a
         // middle click, "Open right"), not in place of what that column shows (`Opening`).
         // Home reads it (`ColumnFeedMsg`); the feed does with it what it does with the message.
@@ -1312,13 +1350,13 @@ module Feed =
         | EventInfoRelaysSeen of EventId * string list
         // URL preview
         | UrlPreviewReceivedFull of url: string * preview: UrlPreview
-        // Scrolling
-        | AtTopChanged of atTop: bool
-        | ShowNewNotes
-        // Note actions
-        | ReplyRequested of FeedEvent
-        | RepostRequested of FeedEvent
-        | QuoteRequested of FeedEvent
+        // Scrolling of a feed, by whose feed it is
+        | AtTopChanged of feedOf: AuthorId * atTop: bool
+        | ShowNewNotes of feedOf: AuthorId
+        // Note actions, each with the account it is done as: the card's (`FeedRow.Acting`)
+        | ReplyRequested of AuthorId * FeedEvent
+        | RepostRequested of AuthorId * FeedEvent
+        | QuoteRequested of AuthorId * FeedEvent
         // A link to what a NIP-19 code names (`Markdown.NostrLink`): the pointer came over it, so
         // what it names is asked for; or it was clicked, so it opens
         | LinkHovered of Content.ContentPart
@@ -1339,13 +1377,16 @@ module Feed =
         // The react button: a reaction to a note, "+", "-" or an emoji, or a custom emoji's
         // :shortcode: with its picture (NIP-30). The account's own emoji again takes its reaction
         // back; another replaces it.
-        | ReactRequested of FeedEvent * content: string * emojiPicture: string option
+        | ReactRequested of AuthorId * FeedEvent * content: string * emojiPicture: string option
         // "Remove" in the react button's picker: the account's reaction is taken back
-        | UnreactRequested of FeedEvent
+        | UnreactRequested of AuthorId * FeedEvent
         // "Bookmark" or "Remove bookmark" in a note's menu
-        | BookmarkRequested of FeedEvent * bookmarked: bool
+        | BookmarkRequested of AuthorId * FeedEvent * bookmarked: bool
         // "Mute author" or "Mute thread" in a note's menu: they are added to the mute list
-        | MuteRequested of MuteList.Item
+        | MuteRequested of AuthorId * MuteList.Item
+        // "On behalf of" in a note's menu: its card acts as that account in its column, until
+        // set back to the column's (None). Home keeps it, by column (`Column.OnBehalfOf`).
+        | ActAs of FeedEvent * AuthorId option
 
     /// The message that opens what `msg` opens where `opening` says: in place of what its column
     /// shows, or right of it (`OpenRight`)
@@ -1362,10 +1403,11 @@ module Feed =
         // the naddr names
         | RequestArticles of (AuthorId * string * string list) list
         | RequestUrlPreview of string
-        | StartReply of FeedEvent
-        | RequestRepost of FeedEvent
-        // A note is to be quoted in a new note: the compose box opens with it
-        | StartQuote of FeedEvent
+        // A reply is to be written as the account: the compose box opens for it
+        | StartReply of AuthorId * FeedEvent
+        | RequestRepost of AuthorId * FeedEvent
+        // A note is to be quoted in a new note of the account: the compose box opens with it
+        | StartQuote of AuthorId * FeedEvent
         // A note was clicked: it is shown alone, with its replies
         | OpenThread of FeedEvent
         // A note or an article a click on a link waited for arrived: App opens its thread over
@@ -1394,23 +1436,21 @@ module Feed =
         | OpenNotes of NoteSource
         // A relay's page is to be shown: its information (NIP-11)
         | OpenRelay of string
-        // A reaction to a note is to be published, once the account's earlier ones to it, which
-        // it replaces, are deleted
-        | React of FeedEvent * content: string * emojiPicture: string option * replacing: Reaction list
+        // A reaction of the account to a note is to be published, once its earlier ones to it,
+        // which it replaces, are deleted
+        | React of AuthorId * FeedEvent * content: string * emojiPicture: string option * replacing: Reaction list
         // The account's reactions to a note are to be deleted (NIP-09)
-        | Unreact of Reaction list
+        | Unreact of AuthorId * Reaction list
         // The account bookmarks a note (true) or takes its bookmark away: its bookmarks change
-        | BookmarkChanged of BookmarkList.Item * bookmarked: bool
+        | BookmarkChanged of AuthorId * BookmarkList.Item * bookmarked: bool
         // The account mutes an author or a thread: its mute list changes
-        | MuteWanted of MuteList.Item
+        | MuteWanted of AuthorId * MuteList.Item
+        // A card is to act as another account in its column, or as the column's again (None)
+        | ActingChanged of FeedEvent * AuthorId option
         | Batch of ExternalMsg list
 
     let init () = {
-        Shown = false
-        Events = []
-        HeldEvents = []
-        IsAtTop = true
-        ScrollToTopRequests = 0
+        Lists = Map.empty
         EventCache = Map.empty
         QuotedNotes = Map.empty
         ProfileCache = Map.empty
@@ -1422,37 +1462,59 @@ module Feed =
         Applications = []
         ReactionsById = Map.empty
         DeletedReactions = Map.empty
-        Account = None
-        CanPublish = false
-        Mutes = Mutes.none
-        Bookmarked = Set.empty
-        MuteBlocked = None
-        BookmarksBlocked = None
-        Followed = Set.empty
+        Accounts = []
+        Acting = Actor.none
         LinkOpening = None
     }
 
-    /// The feed of another account: its notes and the note's info it shows are dropped. The notes,
-    /// profiles and link previews already loaded are kept, since they are the same for every
-    /// account, and so is whether its column is open.
-    let forAnotherAccount (model: Model) =
-        { init () with
-            Shown = model.Shown
-            EventCache = model.EventCache
-            ProfileCache = model.ProfileCache
-            RequestedProfiles = model.RequestedProfiles
-            UrlPreviewCache = model.UrlPreviewCache
-            Interactions = model.Interactions
-            ReactionsById = model.ReactionsById
-            DeletedReactions = model.DeletedReactions
-            Pictures = model.Pictures
-            Applications = model.Applications
-            Mutes = model.Mutes
-            Bookmarked = model.Bookmarked
-            MuteBlocked = model.MuteBlocked
-            BookmarksBlocked = model.BookmarksBlocked
-            // The new feed starts at the top
-            ScrollToTopRequests = model.ScrollToTopRequests + 1 }
+    /// An account the cards can act as, by its key
+    let accountView (account: AuthorId) (model: Model) =
+        let key = AuthorId.toBytes account
+        model.Accounts |> List.tryFind (fun view -> AuthorId.toBytes view.Key = key)
+
+    /// The color of an account of these (`AccountView.Color`), or one from its key
+    let colorIn (accounts: AccountView list) (account: AuthorId) =
+        let key = AuthorId.toBytes account
+        accounts
+        |> List.tryFind (fun view -> AuthorId.toBytes view.Key = key)
+        |> Option.map _.Color
+        |> Option.defaultWith (fun () -> Colors.accountColor key)
+
+    /// The account the cards drawn act as, unless their menu set another (`Actor.OnBehalfOf`)
+    let acting (model: Model) =
+        model.Acting.Account |> Option.bind (fun account -> accountView account model)
+
+    /// The account a note's card acts as: the one its menu set ("On behalf of"), else the column's
+    let actingFor (note: FeedEvent) (model: Model) =
+        match model.Acting.OnBehalfOf |> Map.tryFind (EventId.toHex note.Id) with
+        | Some account -> accountView account model |> Option.orElse (acting model)
+        | None -> acting model
+
+    /// The feed as a column draws it: its cards act as `actor`
+    let actingAs (actor: Actor) (model: Model) =
+        if obj.ReferenceEquals(actor, model.Acting) then model else { model with Acting = actor }
+
+    /// What the account the cards act as mutes (NIP-51): nothing without an account
+    let mutes (model: Model) =
+        acting model |> Option.map _.Mutes |> Option.defaultValue Mutes.none
+
+    /// Whether the account the cards act as has its secret key here
+    let canPublish (model: Model) =
+        acting model |> Option.exists _.CanPublish
+
+    /// Whether an account has its secret key here
+    let canPublishAs (account: AuthorId) (model: Model) =
+        accountView account model |> Option.exists _.CanPublish
+
+    /// The feed with what the account the cards act as mutes, but an author: their own list of
+    /// notes shows their notes
+    let exceptMuted (author: AuthorId) (model: Model) =
+        match acting model with
+        | Some view ->
+            let key = AuthorId.toBytes view.Key
+            let view = { view with Mutes = Mutes.except author view.Mutes }
+            { model with Accounts = model.Accounts |> List.map (fun other -> if AuthorId.toBytes other.Key = key then view else other) }
+        | None -> model
 
     // Adds a note to a list sorted newest first, replacing an earlier copy of it
     let private insertNote (event: FeedEvent) (events: FeedEvent list) =
@@ -1460,10 +1522,43 @@ module Feed =
         event :: (events |> List.filter (fun e -> EventId.toBytes e.Id <> eventBytes))
         |> List.sortByDescending _.CreatedAt
 
-    let private showHeldNotes (model: Model) =
-        { model with
-            Events = model.HeldEvents @ model.Events |> List.sortByDescending _.CreatedAt
+    let private showHeldNotes (list: FeedList) =
+        { list with
+            Events = list.HeldEvents @ list.Events |> List.sortByDescending _.CreatedAt
             HeldEvents = [] }
+
+    /// The feed with whose feed's list changed, if it is open
+    let private withList (feedOf: AuthorId) (change: FeedList -> FeedList) (model: Model) =
+        let key = AuthorId.toHex feedOf
+        match model.Lists |> Map.tryFind key with
+        | Some list -> { model with Lists = model.Lists |> Map.add key (change list) }
+        | None -> model
+
+    /// The feeds the columns show, by whose feed each is: a feed opened starts empty (App fills
+    /// it), one closed drops its notes. The same model when nothing changed.
+    let withFeeds (feeds: AuthorId list) (model: Model) =
+        let keys = feeds |> List.map AuthorId.toHex |> Set.ofList
+        let current = model.Lists |> Map.keys |> Set.ofSeq
+        if keys = current then model
+        else
+            let lists =
+                feeds
+                |> List.distinctBy AuthorId.toHex
+                |> List.map (fun feedOf ->
+                    let key = AuthorId.toHex feedOf
+                    key, model.Lists |> Map.tryFind key |> Option.defaultWith (fun () -> FeedList.empty feedOf))
+                |> Map.ofList
+            { model with Lists = lists }
+
+    /// The notes a feed lists, newest first, and those held while it is scrolled down
+    let feedList (feedOf: AuthorId) (model: Model) = model.Lists |> Map.tryFind (AuthorId.toHex feedOf)
+
+    /// Whether a note is one a feed lists: a note or a repost by an author it lists
+    let private listsNote (list: FeedList) (event: FeedEvent) = list.Authors.Contains (AuthorId.toBytes event.Author)
+
+    /// Whether a feed a column shows lists an author's notes
+    let listsAuthor (author: AuthorId) (model: Model) =
+        model.Lists |> Map.exists (fun _ list -> list.Authors.Contains (AuthorId.toBytes author))
 
     let private batch (msgs: ExternalMsg list) =
         match msgs with
@@ -1638,20 +1733,25 @@ module Feed =
             let eventWithAuthor = toCache event model
 
             // Replies and quoted notes are not shown, only cached for the notes that quote them.
-            // A note already shown is updated in place. Other notes are held while the feed is
-            // scrolled down, and shown once it is back at the top. While the feed's column is
-            // closed, every note is only cached.
-            let isShown = model.Events |> List.exists (fun e -> EventId.toBytes e.Id = eventBytes)
+            // Each feed lists the notes of its authors (whom its account follows, and itself): a
+            // note already shown is updated in place, others are held while the feed is scrolled
+            // down, and shown once it is back at the top. Without a feed that lists it, a note is
+            // only cached.
             // Quoted by its id, or an article by its address
             let quotedAt =
                 model.QuotedNotes
                 |> Map.tryFind eventBytes
                 |> Option.orElse (FeedEvent.address event |> Option.bind (fun address -> model.QuotedNotes |> Map.tryFind (addressKey address)))
-            let isFeedNote = model.Shown && event.ReplyTo.IsNone && event.ReplyToAddress.IsNone && quotedAt.IsNone
-            let updatedEvents, updatedHeldEvents =
-                if isShown || (isFeedNote && model.IsAtTop) then insertNote eventWithAuthor model.Events, model.HeldEvents
-                elif isFeedNote then model.Events, insertNote eventWithAuthor model.HeldEvents
-                else model.Events, model.HeldEvents
+            let isNote = event.ReplyTo.IsNone && event.ReplyToAddress.IsNone && quotedAt.IsNone
+            let lists =
+                model.Lists
+                |> Map.map (fun _ list ->
+                    let isShown = list.Events |> List.exists (fun e -> EventId.toBytes e.Id = eventBytes)
+                    let isFeedNote = isNote && listsNote list event
+                    if isShown || (isFeedNote && list.IsAtTop) then { list with Events = insertNote eventWithAuthor list.Events }
+                    elif isFeedNote then { list with HeldEvents = insertNote eventWithAuthor list.HeldEvents }
+                    else list)
+            let isFeedNote = isNote && model.Lists |> Map.exists (fun _ list -> listsNote list event)
 
             // The notes a feed note quotes are asked for the first time it is seen, and so are
             // the notes a quoted note quotes, to be drawn one level deeper (a repost's note, at
@@ -1664,8 +1764,7 @@ module Feed =
             let model, requests =
                 askForWhatItShows quoteDepth eventWithAuthor
                     { model with
-                        Events = updatedEvents
-                        HeldEvents = updatedHeldEvents
+                        Lists = lists
                         EventCache = model.EventCache |> withCached eventWithAuthor
                         Interactions = countReply event model.Interactions }
             let model, opened = openedOnArrival eventWithAuthor model
@@ -1742,11 +1841,14 @@ module Feed =
                     else e)
             { model with
                 ProfileCache = updatedCache
-                Events = withAuthorName model.Events
-                HeldEvents = withAuthorName model.HeldEvents }, NoOp
+                Lists = model.Lists |> Map.map (fun _ list -> { list with Events = withAuthorName list.Events; HeldEvents = withAuthorName list.HeldEvents }) }, NoOp
 
-        | Clear ->
-            { model with Events = []; HeldEvents = [] }, NoOp
+        // Its notes of authors it no longer lists go; those of the authors it lists now come as
+        // App sends them
+        | FeedAuthors (feedOf, authors) ->
+            let listed = (feedOf :: authors) |> List.map AuthorId.toBytes |> Set.ofList
+            let keep (events: FeedEvent list) = events |> List.filter (fun event -> listed.Contains (AuthorId.toBytes event.Author))
+            withList feedOf (fun list -> { list with Authors = listed; Events = keep list.Events; HeldEvents = keep list.HeldEvents }) model, NoOp
 
         // A note's info stays: it is a column of its own, beside the thread
         | ViewThread event ->
@@ -1831,20 +1933,20 @@ module Feed =
             let updatedCache = model.UrlPreviewCache |> Map.add url preview
             { model with UrlPreviewCache = updatedCache }, NoOp
 
-        | AtTopChanged true ->
-            showHeldNotes { model with IsAtTop = true }, NoOp
+        | AtTopChanged (feedOf, true) ->
+            withList feedOf (fun list -> showHeldNotes { list with IsAtTop = true }) model, NoOp
 
-        | AtTopChanged false ->
-            { model with IsAtTop = false }, NoOp
+        | AtTopChanged (feedOf, false) ->
+            withList feedOf (fun list -> { list with IsAtTop = false }) model, NoOp
 
-        | ShowNewNotes ->
+        | ShowNewNotes feedOf ->
             // Shown at once; the scroll to the top that comes with them keeps them in view
-            showHeldNotes { model with IsAtTop = true; ScrollToTopRequests = model.ScrollToTopRequests + 1 }, NoOp
+            withList feedOf (fun list -> showHeldNotes { list with IsAtTop = true; ScrollToTopRequests = list.ScrollToTopRequests + 1 }) model, NoOp
 
         // Replies, reposts and quotes are signed with the account's secret key: their buttons
         // are disabled without it
-        | ReplyRequested event ->
-            if model.CanPublish then model, StartReply event else model, NoOp
+        | ReplyRequested (account, event) ->
+            if canPublishAs account model then model, StartReply (account, event) else model, NoOp
 
         // Asked for once, as quoted notes, which keeps them out of the feed. Drawn as short cards,
         // so the notes they quote are not asked for.
@@ -1870,70 +1972,68 @@ module Feed =
             let model, requests = askProfiles authors model
             model, batch requests
 
-        | QuoteRequested event ->
-            if model.CanPublish then model, StartQuote event else model, NoOp
+        | QuoteRequested (account, event) ->
+            if canPublishAs account model then model, StartQuote (account, event) else model, NoOp
 
-        | RepostRequested event ->
-            if model.CanPublish then model, RequestRepost event else model, NoOp
+        | RepostRequested (account, event) ->
+            if canPublishAs account model then model, RequestRepost (account, event) else model, NoOp
 
-        | ReactRequested (note, content, picture) ->
-            match model.Account with
-            | Some account when model.CanPublish ->
+        | ReactRequested (account, note, content, picture) ->
+            if canPublishAs account model then
                 let yours = NoteInteractions.ofEvent note model.Interactions |> NoteInteractions.reactionsBy account
                 match yours with
                 | newest :: _ when NoteInteractions.emoji newest = NoteInteractions.emojiOf content && newest.EmojiPicture = picture ->
-                    model, Unreact yours
-                | _ -> model, React (note, content, picture, yours)
-            | _ -> model, NoOp
+                    model, Unreact (account, yours)
+                | _ -> model, React (account, note, content, picture, yours)
+            else model, NoOp
 
-        | UnreactRequested note ->
-            match model.Account with
-            | Some account when model.CanPublish ->
+        | UnreactRequested (account, note) ->
+            if canPublishAs account model then
                 match NoteInteractions.ofEvent note model.Interactions |> NoteInteractions.reactionsBy account with
                 | [] -> model, NoOp
-                | yours -> model, Unreact yours
+                | yours -> model, Unreact (account, yours)
+            else model, NoOp
+
+        | BookmarkRequested (account, note, bookmarked) ->
+            match accountView account model with
+            | Some view when view.BookmarksBlocked.IsNone -> model, BookmarkChanged (account, bookmarkItem note, bookmarked)
             | _ -> model, NoOp
 
-        | BookmarkRequested (note, bookmarked) ->
-            if model.BookmarksBlocked.IsNone then model, BookmarkChanged (bookmarkItem note, bookmarked) else model, NoOp
+        | MuteRequested (account, item) ->
+            match accountView account model with
+            | Some view when view.MuteBlocked.IsNone -> model, MuteWanted (account, item)
+            | _ -> model, NoOp
 
-        | MuteRequested item ->
-            if model.MuteBlocked.IsNone then model, MuteWanted item else model, NoOp
+        | ActAs (note, account) ->
+            model, ActingChanged (note, account)
 
-    /// The feed with what the account's mute list hides and the notes it bookmarked (NIP-51), and
-    /// why each list cannot change now, if it cannot: App sets them from its lists. The same model
-    /// when nothing changed.
-    let withLists (mutes: Mutes) (bookmarked: Set<BookmarkList.Item>) (muteBlocked: string option) (bookmarksBlocked: string option) (model: Model) =
-        if mutes = model.Mutes && bookmarked = model.Bookmarked && muteBlocked = model.MuteBlocked && bookmarksBlocked = model.BookmarksBlocked then
-            model
-        else
-            { model with Mutes = mutes; Bookmarked = bookmarked; MuteBlocked = muteBlocked; BookmarksBlocked = bookmarksBlocked }
+    /// The feed with the accounts its cards can act as, in the sidebar's order: App sets them
+    /// after every update. The same model when nothing changed.
+    let withAccounts (accounts: AccountView list) (model: Model) =
+        let same (a: AccountView) (b: AccountView) =
+            obj.ReferenceEquals(a, b)
+            || (AuthorId.toBytes a.Key = AuthorId.toBytes b.Key
+                && a.Name = b.Name && a.Picture = b.Picture && a.CanPublish = b.CanPublish
+                && obj.ReferenceEquals(a.Mutes, b.Mutes) && obj.ReferenceEquals(a.Bookmarked, b.Bookmarked)
+                && a.MuteBlocked = b.MuteBlocked && a.BookmarksBlocked = b.BookmarksBlocked
+                && obj.ReferenceEquals(a.Followed, b.Followed) && obj.ReferenceEquals(a.Color, b.Color))
+        if accounts.Length = model.Accounts.Length && List.forall2 same accounts model.Accounts then model
+        else { model with Accounts = accounts }
 
-    /// Whether the mute list hides an event: a repost too when it hides the note reposted. The
-    /// account's own events are never hidden.
-    let isMuted (model: Model) (event: FeedEvent) =
-        let own = model.Account |> Option.exists (AuthorId.equals event.Author)
-        model.Mutes <> Mutes.none
-        && not own
-        && (Mutes.hides model.Mutes event
-            || repostedNote model.EventCache event
-               |> Option.exists (fun note -> not (model.Account |> Option.exists (AuthorId.equals note.Author)) && Mutes.hides model.Mutes note))
+    /// Whether an account's mute list hides an event: a repost too when it hides the note
+    /// reposted. The account's own events are never hidden.
+    let isMutedFor (view: AccountView option) (model: Model) (event: FeedEvent) =
+        match view with
+        | Some view when view.Mutes <> Mutes.none ->
+            let own (author: AuthorId) = AuthorId.equals view.Key author
+            not (own event.Author)
+            && (Mutes.hides view.Mutes event
+                || repostedNote model.EventCache event
+                   |> Option.exists (fun note -> not (own note.Author) && Mutes.hides view.Mutes note))
+        | _ -> false
 
-    /// The feed for the account shown, and whether it can publish (it has its secret key here):
-    /// the cards mark its reactions, and their react button needs the key. The same model when
-    /// nothing changed.
-    let withAccount (account: AuthorId option) (canPublish: bool) (model: Model) =
-        let sameAccount = Option.map AuthorId.toBytes account = Option.map AuthorId.toBytes model.Account
-        if sameAccount && canPublish = model.CanPublish then model
-        else { model with Account = account; CanPublish = canPublish }
-
-    /// The feed with its column open or closed. Closed, it drops its notes (the cache keeps
-    /// them), and lists none until it opens again: App then fills it again. The same model when
-    /// nothing changed.
-    let withShown (shown: bool) (model: Model) =
-        if shown = model.Shown then model
-        elif shown then { model with Shown = true }
-        else { model with Shown = false; Events = []; HeldEvents = []; IsAtTop = true }
+    /// Whether the mute list of the account the cards act as hides an event (`isMutedFor`)
+    let isMuted (model: Model) (event: FeedEvent) = isMutedFor (acting model) model event
 
     /// Whether it can be replied to and reacted to: a text note, a comment or an article. A reply
     /// to a note is a note (NIP-10), to the others a comment (NIP-22).
@@ -1957,36 +2057,85 @@ module Feed =
         let note = model.EventCache |> Map.tryFind (EventId.toBytes note.Id) |> Option.defaultValue note
         "nostr:" + Shareable.encodeNevent (note.Id, List.truncate 2 note.Relays, Some note.Author, Some note.Kind)
 
+    /// One of the accounts a card can act as, as its menu lists it ("On behalf of")
+    type AccountChoice = {
+        Key: AuthorId
+        Name: string
+        Picture: string option
+        CanPublish: bool
+        Color: IBrush
+    }
+
+    let private sameChoice (a: AccountChoice) (b: AccountChoice) =
+        AuthorId.toBytes a.Key = AuthorId.toBytes b.Key && a.Name = b.Name && a.Picture = b.Picture && a.CanPublish = b.CanPublish
+        && obj.ReferenceEquals(a.Color, b.Color)
+
+    let private sameKey (a: AuthorId option) (b: AuthorId option) =
+        Option.map AuthorId.toBytes a = Option.map AuthorId.toBytes b
+
+    /// A menu item checked or not, as a radio button: the account a card acts as
+    let private menuChecked (isChecked: bool) : Types.IAttr<MenuItem> list = [
+        Builder.AttrBuilder<MenuItem>.CreateProperty<MenuItemToggleType>(MenuItem.ToggleTypeProperty, MenuItemToggleType.Radio, ValueNone)
+        Builder.AttrBuilder<MenuItem>.CreateProperty<bool>(MenuItem.IsCheckedProperty, isChecked, ValueNone)
+    ]
+
+    /// "On behalf of": the accounts the card can act as, the column's first. One chosen makes the
+    /// card act as it in its column, until the column's is chosen again. Hidden with one account,
+    /// and always there: FuncUI matches the menu's items by position.
+    let private onBehalfOfItem (accounts: AccountChoice list) (column: AuthorId option) (acting: AuthorId option) (event: FeedEvent) dispatch =
+        let isColumns (account: AccountChoice) = sameKey (Some account.Key) column
+        let ordered = (accounts |> List.filter isColumns) @ (accounts |> List.filter (isColumns >> not))
+        MenuItem.create [
+            MenuItem.header "On behalf of"
+            MenuItem.isVisible (accounts.Length > 1)
+            MenuItem.viewItems [
+                for account in ordered do
+                    let name = if isColumns account then $"{account.Name} (this column's)" else account.Name
+                    let actsAs = if isColumns account then None else Some account.Key
+                    // It changes with the note, and with what the account is
+                    let changesWith = $"{EventId.toHex event.Id}:{AuthorId.toHex account.Key}:{isColumns account}"
+                    yield MenuItem.create [
+                        MenuItem.header (if account.CanPublish then name else $"{name} · read only")
+                        yield! menuChecked (sameKey (Some account.Key) acting)
+                        MenuItem.onClick ((fun _ -> dispatch (ActAs (event, actsAs))), SubPatchOptions.OnChangeOf changesWith)
+                    ]
+            ]
+        ]
+
     // Context menu for each event. "Open here" and "Open right" open its thread (`Opening`), as
     // a left and a middle click on its card do; "View Author" and "Info" open in place, as a
-    // click. "Open with" opens it in Settings > Content's applications, by the code they know it
-    // by (`NostrService.codeOf`). `bookmarked`: the account bookmarked it; `muteBlocked` and
+    // click. "On behalf of" sets the account the card acts as. "Open with" opens it in Settings >
+    // Content's applications, by the code they know it by (`NostrService.codeOf`). `acting`: the
+    // account its actions are done as; `bookmarked`: it bookmarked it; `muteBlocked` and
     // `bookmarksBlocked`: why its lists cannot change now, if they cannot; `own`: it is the
     // account's; `canPublish`: the account has its secret key here, which a reply, a repost and
     // a quote need. The items are always there, enabled or not: FuncUI matches them by position.
     // Disabled, an item says why, as the note's buttons do.
-    let private eventContextMenu (apps: ExternalApp list) (bookmarked: bool) (muteBlocked: string option) (bookmarksBlocked: string option) (own: bool) (canPublish: bool) (event: FeedEvent) dispatch =
-        let actionItem (header: string) (tip: string) (blocked: string option) (visible: bool) (msg: Msg) (changesWith: obj) =
+    let private eventContextMenu (apps: ExternalApp list) (accounts: AccountChoice list) (column: AuthorId option) (acting: AuthorId option) (bookmarked: bool) (muteBlocked: string option) (bookmarksBlocked: string option) (own: bool) (canPublish: bool) (event: FeedEvent) dispatch =
+        // An action needs an account: without one, the items are disabled
+        let actionItem (header: string) (tip: string) (blocked: string option) (visible: bool) (msg: AuthorId -> Msg) (changesWith: obj) =
             MenuItem.create [
                 MenuItem.header header
                 MenuItem.isVisible visible
-                yield! Common.blockedBy blocked tip
-                MenuItem.onClick ((fun _ -> dispatch msg), SubPatchOptions.OnChangeOf changesWith)
+                yield! Common.blockedBy (if acting.IsNone then Some "Add an account to do this." else blocked) tip
+                MenuItem.onClick ((fun _ -> acting |> Option.iter (msg >> dispatch)), SubPatchOptions.OnChangeOf changesWith)
             ]
         let startsThread = event.Kind = Kind.Text || event.Kind = Kind.Comment
-        let id = box (EventId.toHex event.Id)
+        // The handlers act on the note, as the account
+        let id = box $"{EventId.toHex event.Id}:{acting |> Option.map AuthorId.toHex}"
         let replying = (replyName event).ToLowerInvariant()
         ContextMenu.create [
             ContextMenu.viewItems [
                 yield! Common.openingItems (EventId.toHex event.Id) (fun opening -> dispatch (placed opening (ViewThread event)))
+                onBehalfOfItem accounts column acting event dispatch
                 Separator.create []
                 if acceptsActions event then
                     actionItem (replyName event) $"Write a {replying} to it." (Common.needsSecretKey canPublish replying) true
-                        (ReplyRequested event) id
+                        (fun account -> ReplyRequested (account, event)) id
                     actionItem "Repost" "Share it with the accounts that follow you." (Common.needsSecretKey canPublish "repost") (acceptsReposts event)
-                        (RepostRequested event) id
+                        (fun account -> RepostRequested (account, event)) id
                     actionItem "Quote" "Write a note that quotes it." (Common.needsSecretKey canPublish "quote") (acceptsReposts event)
-                        (QuoteRequested event) id
+                        (fun account -> QuoteRequested (account, event)) id
                 MenuItem.create [
                     MenuItem.header "View Author"
                     MenuItem.onClick (fun _ -> dispatch (ViewAuthor event.Author))
@@ -1999,11 +2148,11 @@ module Feed =
                 actionItem
                     (if bookmarked then "Remove bookmark" else "Bookmark")
                     (if bookmarked then "Take it out of your bookmarks." else "Save it in your bookmarks, privately: only you can read what they hold.") bookmarksBlocked
-                    (acceptsBookmark event) (BookmarkRequested (event, not bookmarked)) (box bookmarked)
+                    (acceptsBookmark event) (fun account -> BookmarkRequested (account, event, not bookmarked)) (box $"{id}:{bookmarked}")
                 actionItem "Mute author" "Add them to your mute list, privately: their notes no longer show." muteBlocked (not own)
-                    (MuteRequested (MuteList.author event.Author)) (box own)
+                    (fun account -> MuteRequested (account, MuteList.author event.Author)) (box $"{id}:{own}")
                 actionItem "Mute thread" "Add the thread to your mute list, privately: its notes no longer show." muteBlocked startsThread
-                    (MuteRequested (MuteList.thread (event.Root |> Option.defaultValue event.Id))) (box own)
+                    (fun account -> MuteRequested (account, MuteList.thread (event.Root |> Option.defaultValue event.Id))) (box $"{id}:{own}")
                 openWithItem apps (NostrService.codeOf event)
             ]
         ]
@@ -2021,14 +2170,22 @@ module Feed =
         Pictures: PictureSettings
         // What its menu opens it with ("Open with")
         Applications: ExternalApp list
-        // The newest reaction of the account shown to each note the row draws (its
-        // note, or the note it reposts, and those it quotes), by the note's id in hex: its react
-        // button shows it (`yourReactionTo`)
+        // The account the card acts as: its column's, or the one its menu set ("On behalf of").
+        // Every action of the card is done as it, and what the card marks is its.
+        Acting: AuthorId option
+        // The account of the card's column, and whether the card acts as another
+        ColumnAccount: AuthorId option
+        OnBehalfOf: bool
+        // The accounts the card can act as, which its menu lists
+        Accounts: AccountChoice list
+        // The newest reaction of the account to each note the row draws (its note, or the note
+        // it reposts, and those it quotes), by the note's id in hex: its react button shows it
+        // (`yourReactionTo`)
         YourReactions: Map<string, Reaction>
         // What was done with each of them, by the same key, which their buttons count (`countsFor`)
         Counts: Map<string, NoteCounts>
-        // Whether the account shown has its secret key here, which a reply, a repost, a quote and
-        // a reaction need: without it, their buttons and menu items are disabled with the reason
+        // Whether the account has its secret key here, which a reply, a repost, a quote and a
+        // reaction need: without it, their buttons and menu items are disabled with the reason
         CanPublish: bool
         // The notes and articles the row draws (it and those it quotes) that the account
         // bookmarked, which their menus and bookmark buttons say
@@ -2036,11 +2193,9 @@ module Feed =
         // Why the account's mute list and bookmarks cannot change now, if they cannot: the menu says it
         MuteBlocked: string option
         BookmarksBlocked: string option
-        // The authors of the notes the row draws (it and those it quotes) that the account shown
+        // The authors of the notes the row draws (it and those it quotes) that the account
         // follows, by the hex of their keys: their pictures have a mark
         Followed: Set<string>
-        // The account shown, by the hex of its key: its own notes cannot be muted
-        Account: string option
     }
 
     /// What a card counts of a note, beside its buttons, as its thread does
@@ -2072,12 +2227,24 @@ module Feed =
         | Display -> { profile with PictureData = None }
         | DoNotDisplay -> { profile with Picture = None; PictureData = None }
 
-    /// Whether the account shown follows an author, whose pictures then have the badge
+    /// Whether an account follows an author, whose pictures then have the badge
     /// (`Common.followBadge`). Never the account itself, even when it follows itself.
-    let follows (model: Model) (author: AuthorId) =
-        let key = AuthorId.toBytes author
-        model.Followed.Contains key
-        && model.Account |> Option.forall (fun account -> AuthorId.toBytes account <> key)
+    let private followedBy (view: AccountView option) (author: AuthorId) =
+        match view with
+        | Some view ->
+            let key = AuthorId.toBytes author
+            view.Followed.Contains key && AuthorId.toBytes view.Key <> key
+        | None -> false
+
+    /// Whether the account the cards act as follows an author (`followedBy`)
+    let follows (model: Model) (author: AuthorId) = followedBy (acting model) author
+
+    /// Whether the author is the account the row acts as
+    let isActing (row: FeedRow) (author: AuthorId) = row.Acting |> Option.exists (AuthorId.equals author)
+
+    /// The accounts a card can act as, as its menu lists them
+    let private choices (model: Model) =
+        model.Accounts |> List.map (fun view -> ({ Key = view.Key; Name = view.Name; Picture = view.Picture; CanPublish = view.CanPublish; Color = view.Color } : AccountChoice))
 
     /// An author's profile: the store's, or else the feed's. Its picture is the one shown
     /// (`withPictureShown`): every profile picture is drawn from a profile this gives.
@@ -2159,6 +2326,8 @@ module Feed =
         let drawn =
             (reposted |> Option.defaultValue event) :: quotedNotes
             |> List.distinctBy (fun note -> EventId.toHex note.Id)
+        // Whom the card acts as: set for the note it shows (a repost's note), else its column's
+        let acting = actingFor (reposted |> Option.defaultValue event) model
 
         { Key = System.Convert.ToHexString(EventId.toBytes event.Id)
           Event = event
@@ -2180,38 +2349,40 @@ module Feed =
           Pictures = model.Pictures
           Applications = model.Applications
           YourReactions =
-            match model.Account with
-            | Some account ->
+            match acting with
+            | Some view ->
                 drawn
                 |> List.choose (fun note ->
                     NoteInteractions.ofEvent note model.Interactions
-                    |> NoteInteractions.reactionBy account
+                    |> NoteInteractions.reactionBy view.Key
                     |> Option.map (fun reaction -> EventId.toHex note.Id, reaction))
                 |> Map.ofList
             | None -> Map.empty
           Counts = drawn |> List.map (fun note -> EventId.toHex note.Id, countsOf model note) |> Map.ofList
-          CanPublish = model.CanPublish && model.Account.IsSome
+          Acting = acting |> Option.map _.Key
+          ColumnAccount = model.Acting.Account
+          OnBehalfOf = not (sameKey (acting |> Option.map _.Key) model.Acting.Account)
+          Accounts = choices model
+          CanPublish = acting |> Option.exists _.CanPublish
           Bookmarked =
-            if model.Bookmarked.IsEmpty then Set.empty
-            else
+            match acting with
+            | Some view when not view.Bookmarked.IsEmpty ->
                 event :: quotedNotes
                 |> List.map bookmarkItem
-                |> List.filter model.Bookmarked.Contains
+                |> List.filter view.Bookmarked.Contains
                 |> Set.ofList
-          MuteBlocked = model.MuteBlocked
-          BookmarksBlocked = model.BookmarksBlocked
+            | _ -> Set.empty
+          MuteBlocked = acting |> Option.bind _.MuteBlocked
+          BookmarksBlocked = acting |> Option.bind _.BookmarksBlocked
           Followed =
-            if model.Followed.IsEmpty then Set.empty
-            else
+            match acting with
+            | Some view when not view.Followed.IsEmpty ->
                 event :: quotedNotes
-                |> List.filter (fun note ->
-                    let author = AuthorId.toBytes note.Author
-                    // Not the account's own notes, even when it follows itself
-                    model.Followed.Contains author
-                    && model.Account |> Option.forall (fun account -> AuthorId.toBytes account <> author))
+                // Not the account's own notes, even when it follows itself
+                |> List.filter (fun note -> followedBy acting note.Author)
                 |> List.map (fun note -> AuthorId.toHex note.Author)
                 |> Set.ofList
-          Account = model.Account |> Option.map AuthorId.toHex }
+            | _ -> Set.empty }
 
     // Rows are rebuilt on every render, so their parts are compared by reference first.
     // Profile pictures are compared by reference only: comparing their bytes is too slow.
@@ -2245,12 +2416,16 @@ module Feed =
         && a.Applications = b.Applications
         && a.YourReactions = b.YourReactions
         && a.Counts = b.Counts
+        && sameKey a.Acting b.Acting
+        && sameKey a.ColumnAccount b.ColumnAccount
+        && a.OnBehalfOf = b.OnBehalfOf
+        && a.Accounts.Length = b.Accounts.Length
+        && List.forall2 sameChoice a.Accounts b.Accounts
         && a.CanPublish = b.CanPublish
         && a.Bookmarked = b.Bookmarked
         && a.MuteBlocked = b.MuteBlocked
         && a.BookmarksBlocked = b.BookmarksBlocked
         && a.Followed = b.Followed
-        && a.Account = b.Account
 
     // Icons of a note, drawn with round strokes in a box of 16 by 16
     // A speech bubble
@@ -2306,16 +2481,17 @@ module Feed =
     /// The account's emoji again takes its reaction back. Disabled without the secret key. A
     /// custom emoji (NIP-30) of the account's, made in another client, is drawn as note pictures
     /// are (`pictures`).
-    let reactButton (note: FeedEvent) (yours: Reaction option) (canReact: bool) (pictures: PictureChoice) dispatch : Types.IView =
+    let reactButton (acting: AuthorId option) (note: FeedEvent) (yours: Reaction option) (canReact: bool) (pictures: PictureChoice) dispatch : Types.IView =
         let yourEmoji = yours |> Option.map NoteInteractions.emoji
         let yourPicture = yours |> Option.bind _.EmojiPicture
         // A component keeps what it was created with: another reaction makes another one
-        Component.create ($"react:{EventId.toHex note.Id}:{yourEmoji}:{yourPicture}:{pictures}:{canReact}", fun context ->
+        // Another account makes another one too: it reacts as the account it was made with
+        Component.create ($"react:{EventId.toHex note.Id}:{acting |> Option.map AuthorId.toHex}:{yourEmoji}:{yourPicture}:{pictures}:{canReact}", fun context ->
             let isOpen = context.useState false
             let typed = context.useState ""
             let react (content: string) =
                 isOpen.Set false
-                dispatch (ReactRequested (note, content, None))
+                acting |> Option.iter (fun account -> dispatch (ReactRequested (account, note, content, None)))
             let picked = typedReaction typed.Current
             let blocked = Common.needsSecretKey canReact "react"
             Panel.create [
@@ -2405,7 +2581,7 @@ module Feed =
                                                     Button.content $"Remove your reaction ({emoji})"
                                                     Button.onClick (fun _ ->
                                                         isOpen.Set false
-                                                        dispatch (UnreactRequested note))
+                                                        acting |> Option.iter (fun account -> dispatch (UnreactRequested (account, note))))
                                                 ]
                                             | None -> ()
                                         ]
@@ -2434,7 +2610,9 @@ module Feed =
                 if bookmarked then "Remove bookmark: take it out of your bookmarks."
                 else "Bookmark: save it in your bookmarks, privately. Only you can read which notes they hold.")
             // A handler is kept from the first render unless told: the button changes its meaning
-            Button.onClick ((fun _ -> dispatch (BookmarkRequested (note, not bookmarked))), SubPatchOptions.OnChangeOf bookmarked)
+            Button.onClick (
+                (fun _ -> row.Acting |> Option.iter (fun account -> dispatch (BookmarkRequested (account, note, not bookmarked)))),
+                SubPatchOptions.OnChangeOf $"{bookmarked}:{row.Acting |> Option.map AuthorId.toHex}")
         ]
 
     // A count beside a button of a note, hidden while it is zero
@@ -2453,7 +2631,7 @@ module Feed =
     // A comment or an article takes a reply (a comment) and a reaction: its other buttons are
     // hidden, which keeps every button in its place
     let private noteActions (row: FeedRow) (event: FeedEvent) dispatch =
-        let action (geometry: Lazy<Geometry>) (filled: bool) (visible: bool) (count: int) (tip: string) (action: string) (msg: Msg) =
+        let action (geometry: Lazy<Geometry>) (filled: bool) (visible: bool) (count: int) (tip: string) (action: string) (msg: AuthorId -> Msg) =
             let blocked = Common.needsSecretKey row.CanPublish action
             Button.create [
                 Button.content (
@@ -2469,7 +2647,8 @@ module Feed =
                 Button.isVisible visible
                 yield! Common.iconButton blocked
                 yield! Common.blockedBy blocked tip
-                Button.onClick (fun _ -> dispatch msg)
+                // The handler is kept from the first render unless told: the card may act as another account
+                Button.onClick ((fun _ -> row.Acting |> Option.iter (msg >> dispatch)), SubPatchOptions.OnChangeOf (row.Acting |> Option.map AuthorId.toHex |> Option.defaultValue ""))
             ]
         let reposts = acceptsReposts event
         let counts = countsFor row event
@@ -2491,9 +2670,9 @@ module Feed =
                     StackPanel.orientation Orientation.Horizontal
                     StackPanel.spacing 8.0
                     StackPanel.children [
-                        action replyIcon false true counts.Replies (replyName event) ((replyName event).ToLowerInvariant()) (ReplyRequested event)
+                        action replyIcon false true counts.Replies (replyName event) ((replyName event).ToLowerInvariant()) (fun account -> ReplyRequested (account, event))
                         if reposts then
-                            action repostIcon false true counts.Reposts "Repost" "repost" (RepostRequested event)
+                            action repostIcon false true counts.Reposts "Repost" "repost" (fun account -> RepostRequested (account, event))
                         else
                             // An article is reposted by other clients (a generic repost): its count
                             // shows, as in its thread, without the button
@@ -2507,8 +2686,8 @@ module Feed =
                                     countText (string counts.Reposts) true
                                 ]
                             ]
-                        action quoteIcon true reposts 0 "Quote" "quote" (QuoteRequested event)
-                        reactButton event (yourReactionTo row event) row.CanPublish row.Pictures.NotePictures dispatch
+                        action quoteIcon true reposts 0 "Quote" "quote" (fun account -> QuoteRequested (account, event))
+                        reactButton row.Acting event (yourReactionTo row event) row.CanPublish row.Pictures.NotePictures dispatch
                         countText (string counts.Reactions) (counts.Reactions > 0)
                         countText $"⚡ {counts.Sats:N0}" (counts.Sats > 0L)
                     ]
@@ -2692,9 +2871,22 @@ module Feed =
 
         Border.create ((if isQuote then Attrs.quotedEvent else Attrs.feedEvent) @ opensThreadOnClick note dispatch @ [
             Border.margin (Thickness(0.0, 5.0))
+            // A card set to act as another account than its column's is framed in that account's
+            // color ("On behalf of"); its quotes act as it too. Always as thick, so the card does
+            // not move when it is set.
+            if not isQuote then
+                Border.borderThickness 2.0
+                Border.borderBrush (
+                    match row.Acting with
+                    | Some account when row.OnBehalfOf ->
+                        row.Accounts
+                        |> List.tryFind (fun choice -> AuthorId.toBytes choice.Key = AuthorId.toBytes account)
+                        |> Option.map _.Color
+                        |> Option.defaultWith (fun () -> Colors.accountColor (AuthorId.toBytes account))
+                    | _ -> Brushes.Transparent)
             Border.contextMenu (
-                eventContextMenu row.Applications (row.Bookmarked.Contains (bookmarkItem note)) row.MuteBlocked row.BookmarksBlocked
-                    (row.Account = Some (AuthorId.toHex note.Author)) row.CanPublish note dispatch)
+                eventContextMenu row.Applications row.Accounts row.ColumnAccount row.Acting (row.Bookmarked.Contains (bookmarkItem note)) row.MuteBlocked row.BookmarksBlocked
+                    (isActing row note.Author) row.CanPublish note dispatch)
             Border.child (
                 DockPanel.create [
                     DockPanel.children [
@@ -2887,18 +3079,18 @@ module Feed =
             ValueNone,
             fun () -> 0)
 
-    /// The notes the feed holds back while scrolled down that Show puts above the note at its
-    /// top (`showHeldNotes`): those not older than it. Held notes are not all new: a relay that
+    /// The notes a feed holds back while scrolled down that Show puts above the note at its top
+    /// (`showHeldNotes`): those not older than it. Held notes are not all new: a relay that
     /// answers late sends its newest notes since the feed asked, mostly older than the top, and
     /// Counts brings the reposts of the notes coming on screen. Show puts those below the top,
     /// among the notes shown, where they are no new notes to scroll up to.
-    let private newNotes (model: Model) =
-        let held = model.HeldEvents |> List.filter (isMuted model >> not)
-        match model.Events |> List.tryFind (isMuted model >> not) with
+    let private newNotes (model: Model) (list: FeedList) =
+        let held = list.HeldEvents |> List.filter (isMuted model >> not)
+        match list.Events |> List.tryFind (isMuted model >> not) with
         | Some top -> held |> List.filter (fun note -> note.CreatedAt >= top.CreatedAt)
         | None -> held
 
-    let private newNotesBanner (count: int) dispatch =
+    let private newNotesBanner (feedOf: AuthorId) (count: int) dispatch =
         Button.create (Attrs.primaryButton @ [
             Button.horizontalAlignment HorizontalAlignment.Center
             Button.verticalAlignment VerticalAlignment.Top
@@ -2906,12 +3098,15 @@ module Feed =
             Button.padding (Thickness(14.0, 6.0))
             Button.cornerRadius (CornerRadius 16.0)
             Button.content (if count = 1 then "↑ 1 new note" else $"↑ {count} new notes")
-            Button.onClick (fun _ -> dispatch ShowNewNotes)
+            Button.onClick ((fun _ -> dispatch (ShowNewNotes feedOf)), SubPatchOptions.OnChangeOf (AuthorId.toHex feedOf))
         ])
 
-    let view (store: DomainStore) (model: Model) dispatch =
+    /// The feed of `feedOf`: the notes of the authors it follows, newest first, its cards acting
+    /// as the account the model acts as (`actingAs`), whose mute list hides some
+    let view (store: DomainStore) (model: Model) (feedOf: AuthorId) dispatch =
+        let list = feedList feedOf model |> Option.defaultWith (fun () -> FeedList.empty feedOf)
         let rows =
-            model.Events |> List.filter (isMuted model >> not) |> List.map (feedRow store model)
+            list.Events |> List.filter (isMuted model >> not) |> List.map (feedRow store model)
 
         let feedContent =
             ScrollViewer.create [
@@ -2922,10 +3117,10 @@ module Feed =
                         match args.Source with
                         | :? ScrollViewer as scroller ->
                             let atTop = scroller.Offset.Y < topMargin
-                            if atTop <> model.IsAtTop then dispatch (AtTopChanged atTop)
+                            if atTop <> list.IsAtTop then dispatch (AtTopChanged (feedOf, atTop))
                         | _ -> ()),
-                    SubPatchOptions.OnChangeOf model.IsAtTop)
-                scrollToTopOn model.ScrollToTopRequests
+                    SubPatchOptions.OnChangeOf (list.IsAtTop, AuthorId.toHex feedOf))
+                scrollToTopOn list.ScrollToTopRequests
                 ScrollViewer.content (VirtualList.create _.Key sameRow (feedRowView dispatch) rows)
             ]
 
@@ -2934,8 +3129,8 @@ module Feed =
             Panel.children [
                 feedContent
 
-                match newNotes model with
+                match newNotes model list with
                 | [] -> ()
-                | fresh -> newNotesBanner fresh.Length dispatch
+                | fresh -> newNotesBanner feedOf fresh.Length dispatch
             ]
         ]

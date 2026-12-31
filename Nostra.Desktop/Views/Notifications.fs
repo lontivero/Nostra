@@ -163,7 +163,7 @@ module Notifications =
         let profileOf = Feed.profileOf store feed
         // The cached copy has the author's name and every relay it came from
         let cached (note: FeedEvent) = feed.EventCache |> Map.tryFind (EventId.toBytes note.Id) |> Option.defaultValue note
-        shown feed.Mutes model
+        shown (Feed.mutes feed) model
         |> List.map (fun notification ->
             let about = notification.About |> Option.bind (fun eventId -> feed.EventCache |> Map.tryFind (EventId.toBytes eventId))
             { Key = EventId.toHex notification.Id

@@ -11,7 +11,9 @@ open Styles
 
 module Settings =
 
-    /// The tabs, in the order they are shown
+    /// The tabs, in the order they are shown: an account's Settings has Account, Relays (its
+    /// lists of relays), Follows, Muted, Media and Publishing; the app's settings Relays (the
+    /// shared relays), Spam, Content and Appearance (`Scope`)
     type SettingsTab =
         | AccountTab
         | RelaysTab
@@ -19,8 +21,19 @@ module Settings =
         | MutesTab
         | SpamTab
         | MediaTab
+        | PublishingTab
         | ContentTab
         | AppearanceTab
+
+    /// Whose settings a column shows: an account's, or the app's, the same for every account
+    type Scope =
+        | AccountSettings
+        | AppSettings
+
+    module Scope =
+        let tabs = function
+            | AccountSettings -> [ AccountTab, "Account"; RelaysTab, "Relays"; FollowsTab, "Follows"; MutesTab, "Muted"; MediaTab, "Media"; PublishingTab, "Publishing" ]
+            | AppSettings -> [ RelaysTab, "Relays"; SpamTab, "Spam"; ContentTab, "Content"; AppearanceTab, "Appearance" ]
 
     type Model = {
         CurrentTab: SettingsTab
@@ -578,7 +591,8 @@ module Settings =
             TextBlock.create (Attrs.tinyText @ Attrs.wrappedText @ [ TextBlock.text status ])
         ]
 
-    let private contentTabView (model: Model) (account: Account option) dispatch : IView =
+    /// What an account's events get: their proof of work and whether they name the app
+    let private publishingTabView (model: Model) (account: Account option) dispatch : IView =
         ScrollViewer.create [
             ScrollViewer.content (
                 StackPanel.create [
@@ -588,6 +602,19 @@ module Settings =
                         TextBlock.create (Attrs.subheading @ [ TextBlock.text "Publishing" ])
                         proofOfWorkCard model account dispatch
                         clientTagCard model account dispatch
+                    ]
+                ]
+            )
+        ]
+
+    /// What the app does with events, for every account: what opens them, and which pictures show
+    let private contentTabView (model: Model) dispatch : IView =
+        ScrollViewer.create [
+            ScrollViewer.content (
+                StackPanel.create [
+                    StackPanel.orientation Orientation.Vertical
+                    StackPanel.spacing 12.0
+                    StackPanel.children [
                         TextBlock.create (Attrs.subheading @ [ TextBlock.text "Opening events" ])
                         Applications.view model.Applications (ApplicationsMsg >> dispatch)
                         TextBlock.create (Attrs.subheading @ [ TextBlock.text "Pictures" ])
@@ -622,36 +649,50 @@ module Settings =
             ]
         ]
 
-    /// `account` is the account the app shows, `accountsFile` where accounts are saved, `store`
-    /// and `feed` what the app knows of relays and authors, `followed` the accounts the account
-    /// follows, by public key bytes, and `relayStatusOf` how Ndk gets on with a relay
-    let view (model: Model) (account: Account option) (accountsFile: string) (store: Store.DomainStore) (feed: Feed.Model) (followed: Set<byte[]>) (relayStatusOf: string -> RelayStatus) (frame: Common.ColumnFrame) dispatch =
+    /// The settings `scope` says: an account's (`account`), or the app's. `accountsFile` is
+    /// where accounts are saved, `store` and `feed` what the app knows of relays and authors,
+    /// `followed` the accounts the account follows, by public key bytes, and `relayStatusOf`
+    /// how Ndk gets on with a relay. The tab shown is one of the scope's: the first while the
+    /// model's is another's.
+    let view (scope: Scope) (model: Model) (account: Account option) (accountsFile: string) (store: Store.DomainStore) (feed: Feed.Model) (followed: Set<byte[]>) (relayStatusOf: string -> RelayStatus) (frame: Common.ColumnFrame) dispatch =
         let relayDocumentOf relay = Store.DomainStore.relayDocument relay store
         let profileOf = Feed.profileOf store feed
+        let tabs = Scope.tabs scope
+        let shownTab = if tabs |> List.exists (fst >> (=) model.CurrentTab) then model.CurrentTab else fst tabs.Head
+        let title =
+            match scope, account with
+            | AppSettings, _ -> "App settings"
+            | AccountSettings, Some account -> $"Settings of {account.Name}"
+            | AccountSettings, None -> "Settings"
         DockPanel.create [
             DockPanel.children [
-                columnHeader "Settings" [] frame
+                columnHeader title [] frame
 
                 Common.tabBar [ WrapPanel.dock Dock.Top; WrapPanel.margin (Spacing.bottom 10.0) ] [
-                    tabOf model.CurrentTab AccountTab "Account" dispatch
-                    tabOf model.CurrentTab RelaysTab "Relays" dispatch
-                    tabOf model.CurrentTab FollowsTab "Follows" dispatch
-                    tabOf model.CurrentTab MutesTab "Muted" dispatch
-                    tabOf model.CurrentTab SpamTab "Spam" dispatch
-                    tabOf model.CurrentTab MediaTab "Media" dispatch
-                    tabOf model.CurrentTab ContentTab "Content" dispatch
-                    tabOf model.CurrentTab AppearanceTab "Appearance" dispatch
+                    for tab, label in tabs -> tabOf shownTab tab label dispatch
                 ]
 
                 // Tab content
                 Border.create [
                     Border.child (
-                        match model.CurrentTab with
+                        match shownTab with
                         | AccountTab ->
                             accountTabView model store feed followed account accountsFile dispatch
 
+                        // The app's: its shared relays
+                        | RelaysTab when scope = AppSettings ->
+                            ScrollViewer.create [
+                                ScrollViewer.verticalScrollBarVisibility Primitives.ScrollBarVisibility.Auto
+                                ScrollViewer.content (
+                                    StackPanel.create [
+                                        // Room for the scroll bar
+                                        StackPanel.margin (Thickness(0.0, 0.0, 16.0, 12.0))
+                                        StackPanel.children [ Relays.view model.Relays relayDocumentOf (RelaysMsg >> dispatch) ]
+                                    ])
+                            ] :> IView
+
                         | RelaysTab ->
-                            // The account's own relays first, then the shared ones, in one scroll
+                            // The account's lists of relays, in one scroll
                             ScrollViewer.create [
                                 ScrollViewer.verticalScrollBarVisibility Primitives.ScrollBarVisibility.Auto
                                 ScrollViewer.content (
@@ -668,7 +709,6 @@ module Settings =
                                                 RelayTagList.view RelayTagList.searchRelays model.SearchRelays account.SecretKey.IsSome relayDocumentOf relayStatusOf (SearchRelaysMsg >> dispatch)
                                             | None ->
                                                 noAccount "Your relays" "Add an account to see its relays here: its relay list (NIP-65)."
-                                            Relays.view model.Relays relayDocumentOf (RelaysMsg >> dispatch)
                                         ]
                                     ])
                             ] :> IView
@@ -690,8 +730,11 @@ module Settings =
                             let canPublish = account |> Option.exists _.SecretKey.IsSome
                             MediaServers.view model.MediaServers canPublish (MediaServersMsg >> dispatch)
 
+                        | PublishingTab ->
+                            publishingTabView model account dispatch
+
                         | ContentTab ->
-                            contentTabView model account dispatch
+                            contentTabView model dispatch
 
                         | AppearanceTab ->
                             StackPanel.create [

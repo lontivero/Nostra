@@ -19,6 +19,8 @@ module App =
 
     /// An event the user published: the relays it went to (by relay key) and their answers
     type Delivery = {
+        // The account that published it, whose page shows what came of it
+        Author: AuthorId
         What: string
         Relays: Set<string>
         Accepted: Set<string>
@@ -29,6 +31,8 @@ module App =
     /// A gift wrap of a private message (NIP-17) sent from here, for one member of its room: the
     /// relays it went to (by relay key), those of the member's list of relays for private messages
     type MessageWrap = {
+        // The account that sent it
+        Account: AuthorId
         Message: string
         Member: string
         Relays: Set<string>
@@ -39,6 +43,8 @@ module App =
     /// A private message waiting for the relays its members receive messages on (kind 10050),
     /// asked for as it was sent: it goes to those members once the relays answered
     type PendingMessage = {
+        // The account that sends it
+        Account: AuthorId
         Rumor: Rumor
         Secret: SecretKey
         Members: AuthorId list
@@ -55,8 +61,10 @@ module App =
 
     /// What a list of notes asked the relays for, and for which list
     type NotesLoad = {
-        /// The column of Home's that lists them; None: the Articles page
+        /// The column of Home's that lists them; None: the Articles page of `Account`
         Column: int option
+        /// The account it is asked for
+        Account: AuthorId option
         Source: NoteSource
         Subscription: SubscriptionId
         Until: DateTime option
@@ -103,6 +111,41 @@ module App =
                 else Some ((caughtUp |> List.map (fun note -> complete[note]) |> List.min) - margin)
             fresh, caughtUp, since
 
+    /// What a feed a column shows asks of the relays: the notes and reposts of whom its author
+    /// follows (`subscribeEventsOnly`), metadata first (`subscribeMetadataOnly`, whose EOSE makes
+    /// the notes' subscription), for the follow list it was made from
+    type FeedLoad = {
+        FeedOf: AuthorId
+        Follows: AuthorId list
+        Notes: SubscriptionId option
+        Metadata: SubscriptionId option
+    }
+
+    /// What each account has of its own, live while the app runs, whether a column shows it or
+    /// not: its pages of the sidebar and what they ask of the relays
+    type Session = {
+        Account: AuthorId
+        Notifications: Notifications.Model
+        Messages: Messages.Model
+        Bookmarks: Bookmarks.Model
+        // The Articles page: the articles of the authors the account follows (`FollowedArticles`)
+        Articles: NoteList.Model
+        // The articles the Articles page asked for
+        ArticlesLoad: NotesLoad option
+        Search: Search.Model
+        // What Search looks for on the relays
+        Lookup: Lookup option
+        // The search of words (NIP-50) whose results Search shows, while the relays answer
+        WordsSearch: SubscriptionId option
+        // Its Settings: its own tabs (`Settings.AccountSettings`); the app's are `Model.AppSettings`
+        Settings: Settings.Model
+        // The subscription of the account's gift wraps, and the relays it names: those it
+        // receives private messages on (kind 10050), where others send them
+        MessagesSubscription: (SubscriptionId * string list) option
+        // The authors whose follow list was asked for, by hex: the ones it follows, for its web of trust
+        FollowListsAsked: Set<string>
+    }
+
     // Composed model from all feature modules.
     // FuncUI skips a render when the model equals the previous one; by reference, that check is
     // instant, where comparing by value would compare every cached profile picture byte by byte.
@@ -112,23 +155,15 @@ module App =
         Ndk: NdkClient.NdkClient                // Relays, subscriptions, publishing and stored events
         Navigation: Navigation.Model
         Home: Home.Model
-        Notifications: Notifications.Model
-        Messages: Messages.Model
-        Bookmarks: Bookmarks.Model
-        // The Articles page: the articles of the authors the account follows (`FollowedArticles`)
-        Articles: NoteList.Model
-        Search: Search.Model
-        Settings: Settings.Model
+        // Each account's session, by the hex of its key
+        Sessions: Map<string, Session>
+        // The app's settings, the same for every account (`Settings.AppSettings`): the shared
+        // relays, the pictures, the spam rules and the applications events open with
+        AppSettings: Settings.Model
         Stats: ConnectionStats
         StatusMessage: string
-        // Metadata subscriptions whose EOSE starts the events subscription: the account and its contacts
-        PendingMetadataSubscriptions: Map<string, AuthorId * AuthorId list>
-        // The subscription of the feed's notes and reposts (subscribeEventsOnly), for the latest
-        // follow list the account was shown with: a new list replaces it
-        FeedSubscription: SubscriptionId option
-        // The authors whose follow list was asked for since the account was shown, by hex: the
-        // ones it follows, for its web of trust
-        FollowListsAsked: Set<string>
+        // What each feed the columns show asks of the relays, by the hex of whose feed it is
+        Feeds: Map<string, FeedLoad>
         // Published events still waiting for answers, by event id (hex)
         Deliveries: Map<string, Delivery>
         // Notes to fetch together in one subscription, once the requests made close in time are in
@@ -163,9 +198,6 @@ module App =
         // messages.json, next to the accounts file
         MessagesRead: MessagesStore.Saved
         MessagesFile: string
-        // The subscription of the account's gift wraps, and the relays it names: those it
-        // receives private messages on (kind 10050), where others send them
-        MessagesSubscription: (SubscriptionId * string list) option
         // The searches for the relays members of rooms receive messages on, and whom each is for
         MessageRelaysSearches: Map<SubscriptionId, AuthorId list>
         // The messages sent while their members' relays were being searched, by search
@@ -184,15 +216,9 @@ module App =
         // The subscription of each author whose page Home's columns show, by column, for their
         // profile, follows and relay list
         AuthorSubscriptions: Map<int, AuthorId * SubscriptionId>
-        // What Search looks for on the relays
-        Lookup: Lookup option
-        // The search of words (NIP-50) whose results Search shows, while the relays answer
-        WordsSearch: SubscriptionId option
         // The notes each list of notes of Home's columns asked for, by column: an author's, a
         // hashtag's or a relay's
         NotesLoads: Map<int, NotesLoad>
-        // The articles the Articles page asked for
-        ArticlesLoad: NotesLoad option
         // Relays a code pasted in Search named, by the hex of the note's id or the author's
         // public key: the thread or author page that shows it asks them too, as Ndk connects
         // them for it
@@ -203,10 +229,11 @@ module App =
 
     // Wrap child messages
     type Msg =
+        // The messages of an account's pages name the account: each has its own session
         | NavigationMsg of Navigation.Msg
         | HomeMsg of Home.Msg
-        | NotificationsMsg of Notifications.Msg
-        | MessagesMsg of Messages.Msg
+        | NotificationsMsg of AuthorId * Notifications.Msg
+        | MessagesMsg of AuthorId * Messages.Msg
         // A gift wrap for an account, from a relay: it may hold a private message (NIP-17)
         | GiftWrapReceived of AuthorId * Event
         // The messages gift wraps for an account held, and how many held none or could not be
@@ -218,18 +245,21 @@ module App =
         | MessageRelaysListed of AuthorId * relays: string list
         // The relays answered a search for the relays members of rooms receive messages on, or took too long
         | MessageRelaysSearched of SubscriptionId
-        // Home asked for a private message to an author: Messages, which Home opened, shows their room
-        | WriteTo of AuthorId
-        // A message'"'"'s content sent this: what it opens shows in Home, as from a note card
-        | FromMessages of Feed.Msg
-        | BookmarksMsg of Bookmarks.Msg
+        // Home asked for a private message of an account's to an author: its Messages, which
+        // Home opened, shows their room
+        | WriteTo of account: AuthorId * AuthorId
+        // A message's content sent this: what it opens shows in Home, as from a note card
+        | FromMessages of AuthorId * Feed.Msg
+        | BookmarksMsg of AuthorId * Bookmarks.Msg
         // A note card of the Bookmarks page sent this: what it opens shows in Home
-        | FromBookmarks of Feed.Msg
-        | ArticlesMsg of NoteList.Msg
+        | FromBookmarks of AuthorId * Feed.Msg
+        | ArticlesMsg of AuthorId * NoteList.Msg
         // A card of the Articles page sent this: what it opens shows in Home
-        | FromArticles of Feed.Msg
-        | SearchMsg of Search.Msg
-        | SettingsMsg of Settings.Msg
+        | FromArticles of AuthorId * Feed.Msg
+        | SearchMsg of AuthorId * Search.Msg
+        | SettingsMsg of AuthorId * Settings.Msg
+        // The app's settings
+        | AppSettingsMsg of Settings.Msg
         | StoreMsg of StoreMsg                  // Domain store updates
         | SetStatusMessage of string
         // A relay told the app something, or something went wrong with it: for its page
@@ -248,9 +278,9 @@ module App =
         | QueueNotifiedNotes of EventId list
         | FetchQueuedNotifiedNotes
         // A note card of the notifications page sent this: what it opens shows in Home
-        | FromNotifications of Feed.Msg
+        | FromNotifications of AuthorId * Feed.Msg
         // What a note Search found opens, in Home: a thread, an author's page, a picture...
-        | FromSearch of Feed.Msg
+        | FromSearch of AuthorId * Feed.Msg
         | NostrProfileReceived of AuthorId * Nostra.Profile
         | StoredProfileLoaded of AuthorId * Nostra.Profile   // From Ndk's event store
         // A profile's picture, downloaded from the URL
@@ -268,7 +298,7 @@ module App =
         | UpdateStats of (ConnectionStats -> ConnectionStats)
         // Metadata-first subscription flow
         | MetadataEoseReceived of subscriptionId: string
-        // Ndk is attached: relays connect, and the saved account shown last is shown
+        // Ndk is attached: relays connect, and every account's session opens
         | StartSession
         // Removes the cached pictures kept long enough, then again an hour later
         | RemoveExpiredPictures
@@ -311,8 +341,8 @@ module App =
         | WordsSearchEnded of SubscriptionId
         // A column of Home's that lists notes wants the newest, or those posted until a time
         | NotesWanted of column: int * NoteSource * until: DateTime option
-        // The Articles page wants the newest articles, or those published until a time
-        | ArticlesWanted of until: DateTime option
+        // An account's Articles page wants the newest articles, or those published until a time
+        | ArticlesWanted of AuthorId * until: DateTime option
         // The column of a list of notes was closed
         | NotesClosed of column: int
         // A note a list of notes asked for
@@ -320,7 +350,7 @@ module App =
         // Every relay answered the list of notes, or some took too long
         | NotesLoadEnded of SubscriptionId
         | ConnectToAllRelays
-        | SetAccountSecretKey of SecretKey option
+        | SetAccountSecretKey of AuthorId * SecretKey option
         // Publishing
         | EventSent of EventId * Delivery
         | PublishResult of relayUrl: string * EventId * accepted: bool * reason: string
@@ -389,26 +419,27 @@ module App =
                 eprintfn "The messages file could not be read (%s): the messages until now count as read." error
                 Map.empty
         let navigation = Navigation.init () |> Navigation.withSavedAccounts saved
+        let home =
+            Home.init ()
+            |> Home.update (Home.FeedMsg (Feed.PicturesChanged settings.Pictures)) |> fst
+            |> Home.update (Home.FeedMsg (Feed.ApplicationsChanged config.Applications)) |> fst
+        // The feed of the first account, or the welcome screen without one; the compose box
+        // writes as the account it wrote as last
+        let home =
+            match saved.Accounts with
+            | first :: _ -> { Home.withNewAccount first.PublicKey home with ComposeAs = saved.Current }
+            | [] -> home
         { Store = DomainStore.empty
           Ndk = ndk
           Navigation = navigation
-          // The feed of the account shown last, or the welcome screen without one
-          Home =
-            Home.init ()
-            |> Home.withAccount navigation.CurrentAccount
-            |> Home.update (Home.FeedMsg (Feed.PicturesChanged settings.Pictures)) |> fst
-            |> Home.update (Home.FeedMsg (Feed.ApplicationsChanged config.Applications)) |> fst
-          Notifications = Notifications.init None
-          Messages = Messages.init None None
-          Bookmarks = Bookmarks.init ()
-          Articles = NoteList.init FollowedArticles
-          Search = Search.init ()
-          Settings = Settings.init settings.Pictures config.SharedRelays config.Applications (SpamRulesEditor.init spamRulesFile shippedSpamRules spamRules)
+          Home = home
+          Sessions = Map.empty
+          AppSettings =
+            { Settings.init settings.Pictures config.SharedRelays config.Applications (SpamRulesEditor.init spamRulesFile shippedSpamRules spamRules)
+                with CurrentTab = Settings.RelaysTab }
           Stats = { EventsReceived = 0; EventsStored = 0; RelaysConnected = 0; ActiveSubscriptions = 0 }
           StatusMessage = status
-          PendingMetadataSubscriptions = Map.empty
-          FeedSubscription = None
-          FollowListsAsked = Set.empty
+          Feeds = Map.empty
           Deliveries = Map.empty
           NotesToFetch = []
           NotifiedNotesToFetch = []
@@ -424,7 +455,6 @@ module App =
           NotificationsFile = notificationsFile
           MessagesRead = messagesRead
           MessagesFile = messagesFile
-          MessagesSubscription = None
           MessageRelaysSearches = Map.empty
           PendingMessages = Map.empty
           MessageWraps = Map.empty
@@ -433,37 +463,86 @@ module App =
           Traffic = TrafficPanel.init ()
           EventInfoSubscription = None
           AuthorSubscriptions = Map.empty
-          Lookup = None
-          WordsSearch = None
           NotesLoads = Map.empty
-          ArticlesLoad = None
           RelayHints = Map.empty
           RelayStatuses = Map.empty },
         Cmd.none
 
     let init () = initWith (NdkClient.create ()) AccountStore.defaultPath
 
-    /// Get the latest event timestamp from the feed, or default to 2 days ago
-    let private getLatestEventTimestamp (model: Model) =
-        // Notes held back while the feed is scrolled down count too
-        match [ model.Home.Feed.HeldEvents; model.Home.Feed.Events ] |> List.choose List.tryHead with
+    // ---- Accounts and their sessions ----
+
+    /// The account with that key, if it is one of the accounts
+    let private accountOf (key: AuthorId) (model: Model) = Navigation.account key model.Navigation
+
+    let private isAccount (key: AuthorId) (model: Model) = (accountOf key model).IsSome
+
+    /// An account's session, once it is open (`openSession`)
+    let sessionOf (account: AuthorId) (model: Model) = model.Sessions |> Map.tryFind (AuthorId.toHex account)
+
+    let private withSession (session: Session) (model: Model) =
+        { model with Sessions = model.Sessions |> Map.add (AuthorId.toHex session.Account) session }
+
+    /// The model with an account's session changed, if it has one
+    let private mapSession (account: AuthorId) (change: Session -> Session) (model: Model) =
+        match sessionOf account model with
+        | Some session -> withSession (change session) model
+        | None -> model
+
+    /// The session whose search, lookup or list of articles is this subscription, if any
+    let private sessionWith (owns: Session -> bool) (model: Model) =
+        model.Sessions |> Map.values |> Seq.tryFind owns
+
+    /// The secret key of an account, when the app has it
+    let private secretOf (account: AuthorId) (model: Model) =
+        accountOf account model |> Option.bind _.SecretKey
+
+    // ---- Feeds ----
+
+    /// The newest note a feed lists (held back while it is scrolled down too), or 2 days ago:
+    /// its subscription asks for what came since
+    let private latestOf (feedOf: AuthorId) (model: Model) =
+        let newest =
+            Feed.feedList feedOf model.Home.Feed
+            |> Option.map (fun list -> [ list.HeldEvents; list.Events ] |> List.choose List.tryHead)
+            |> Option.defaultValue []
+        match newest with
         | [] -> DateTime.UtcNow.AddDays(-2.0)
         | newest -> newest |> List.map _.CreatedAt |> List.max
 
-    /// Subscribes the feed to the notes and reposts of the accounts the account follows, in place
-    /// of the subscription made for the follow list before: relays would send every note twice
-    let private subscribeFeed (account: AuthorId) (contacts: AuthorId list) (model: Model) =
-        model.FeedSubscription |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
-        { model with FeedSubscription = subscribeEventsOnly model.Ndk (Some account) contacts (getLatestEventTimestamp model) }
+    /// Whom a feed's subscriptions are for: the account whose feed it is, which Ndk sends them
+    /// to the relays of, or the application for another author's
+    let private feedOwner (feedOf: AuthorId) (model: Model) =
+        if isAccount feedOf model then Some feedOf else None
 
-    /// Fills the feed of the account, whose column is open, with what Ndk stored of the authors it
-    /// follows, and subscribes it to their notes, metadata first: once Ndk holds their profiles
-    /// and relay lists (`MetadataEoseReceived`), or at once when it holds them all
-    let private startFeed (account: AuthorId) (contacts: AuthorId list) (model: Model) =
+    /// Subscribes a feed to the notes and reposts of its author and whom they follow, in place
+    /// of the subscription made before: relays would send every note twice
+    let private subscribeFeedNotes (load: FeedLoad) (model: Model) =
+        load.Notes |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
+        { load with Notes = subscribeEventsOnly model.Ndk (feedOwner load.FeedOf model) (load.FeedOf :: load.Follows) (latestOf load.FeedOf model) }
+
+    /// Whom an author follows: an account's list as the app has it, else the one Ndk holds
+    let private followsOf (author: AuthorId) (model: Model) =
+        match accountOf author model with
+        | Some account when not account.Following.IsEmpty -> account.Following
+        | _ -> NdkClient.tryUser author model.Ndk |> Option.map _.Contacts |> Option.defaultValue []
+
+    /// Fills a feed a column shows with what Ndk stored of its author and whom they follow, and
+    /// subscribes it to their notes, metadata first: once Ndk holds their profiles and relay
+    /// lists (`MetadataEoseReceived`), or at once when it holds them all. A load made before for
+    /// the feed, for an earlier follow list, is closed.
+    let private startFeed (feedOf: AuthorId) (contacts: AuthorId list) (model: Model) =
+        let key = AuthorId.toHex feedOf
+        model.Feeds |> Map.tryFind key |> Option.iter (fun load ->
+            load.Notes |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
+            load.Metadata |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk))
+        // Its list lists their notes from now on
+        let feed, _ = Feed.update (Feed.FeedAuthors (feedOf, contacts)) model.Home.Feed
+        let model = { model with Home = { model.Home with Feed = feed } }
         let users = NdkClient.users model.Ndk
         // The authors whose profile or relay list Ndk does not hold yet
         let authorsNeedingMetadata =
-            contacts
+            feedOf :: contacts
             |> List.filter (fun contact ->
                 match users |> Map.tryFind (AuthorId.toBytes contact) with
                 | Some user -> user.Profile.IsNone || user.Relays.IsEmpty
@@ -471,47 +550,38 @@ module App =
             |> List.distinctBy AuthorId.toBytes
         // The stored notes of the contacts, newest first. The feed does not show replies, so they
         // do not count against the limit. Without contacts, the filter would ask for everyone's.
+        let authors = feedOf :: contacts
         let storedNotes =
-            if contacts.IsEmpty then []
-            else
-                NdkClient.query [ Filter.all |> Filter.kinds [ Kind.Text; Kind.Repost ] |> Filter.authors contacts ] model.Ndk
-                |> List.filter (isReply >> not)
-                |> List.truncate 200  // Limit to avoid overwhelming the UI
+            NdkClient.query [ Filter.all |> Filter.kinds [ Kind.Text; Kind.Repost ] |> Filter.authors authors ] model.Ndk
+            |> List.filter (isReply >> not)
+            |> List.truncate 200  // Limit to avoid overwhelming the UI
         let storedNoteCmds =
             storedNotes |> List.map (fun event -> Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.EventReceived (toFeedEvent [] event)))))
-        // A list still waiting for its metadata is replaced by this one: its EOSE must not
-        // subscribe the feed to the authors it named
-        let pendingSubscriptions =
-            let others = model.PendingMetadataSubscriptions |> Map.filter (fun _ (owner, _) -> not (AuthorId.equals owner account))
-            match subscribeMetadataOnly model.Ndk (Some account) authorsNeedingMetadata with
-            | Some subscriptionId -> others |> Map.add subscriptionId (account, contacts)
-            | None -> others
-        let model = { model with PendingMetadataSubscriptions = pendingSubscriptions }
-        let model, status =
-            if authorsNeedingMetadata.IsEmpty then
-                subscribeFeed account contacts model,
+        let load = { FeedOf = feedOf; Follows = contacts; Notes = None; Metadata = subscribeMetadataOnly model.Ndk (feedOwner feedOf model) authorsNeedingMetadata }
+        let load, status =
+            if load.Metadata.IsNone then
+                subscribeFeedNotes load model,
                 $"Loaded {contacts.Length} contacts, {storedNotes.Length} stored notes. Subscribing to new events..."
             else
-                model,
+                load,
                 $"Loaded {contacts.Length} contacts, {storedNotes.Length} stored notes. Fetching metadata for {authorsNeedingMetadata.Length} authors..."
-        model, Cmd.batch (storedNoteCmds @ [ Cmd.ofMsg (SetStatusMessage status) ])
+        { model with Feeds = model.Feeds |> Map.add key load }, Cmd.batch (storedNoteCmds @ [ Cmd.ofMsg (SetStatusMessage status) ])
 
-    /// The feed, as its column opens: of the account shown, from the follows it has now. A follow
-    /// list that arrives later fills it again (`NostrContactsReceived`).
-    let private openFeed (model: Model) =
-        match Home.feedAccount model.Home, Navigation.currentAccount model.Navigation with
-        | Some feed, Some account when AuthorId.equals feed account.PublicKey -> startFeed feed account.Following model
-        | _ -> model, Cmd.none
+    /// A feed, as a column opens on it: from whom its author follows now. A follow list that
+    /// arrives later fills it again (`NostrContactsReceived`).
+    let private openFeed (feedOf: AuthorId) (model: Model) =
+        startFeed feedOf (followsOf feedOf model) model
 
-    /// Stops the feed, as its column closes: its subscription closes, and a metadata subscription
-    /// still pending no longer subscribes it. The feed dropped its notes (`Feed.withShown`).
-    let private stopFeed (model: Model) =
-        model.FeedSubscription |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
-        { model with FeedSubscription = None; PendingMetadataSubscriptions = Map.empty }
-
-    /// The public key of the account the app shows: the subscriptions the app makes are for it
-    let private currentAccount (model: Model) =
-        model.Navigation.CurrentAccount
+    /// Stops a feed, as the last column that showed it closes: its subscriptions close. The feed
+    /// dropped its notes (`Feed.withFeeds`).
+    let private stopFeed (feedOf: AuthorId) (model: Model) =
+        let key = AuthorId.toHex feedOf
+        match model.Feeds |> Map.tryFind key with
+        | Some load ->
+            load.Notes |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
+            load.Metadata |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
+            { model with Feeds = model.Feeds |> Map.remove key }
+        | None -> model
 
     /// The profile Ndk holds for an author. Ndk does not pass on the events it stored when
     /// relays send them again, so known profiles are read from Ndk instead of waited for.
@@ -519,12 +589,14 @@ module App =
         NdkClient.tryUser author model.Ndk |> Option.bind _.Profile
 
     /// What an author's page shows that Ndk holds: the banner of their latest profile, their
-    /// relay list and their follow list, read against the current account and whom it follows
-    let private authorDetails (author: AuthorId) (model: Model) : Author.Details =
+    /// relay list and their follow list, read against the account the page acts as (`me`) and
+    /// whom it follows
+    let private authorDetails (author: AuthorId) (me: AuthorId option) (model: Model) : Author.Details =
         let user = NdkClient.tryUser author model.Ndk
         let follows = user |> Option.map _.Contacts |> Option.defaultValue [] |> List.distinctBy authorIdToBytes
-        let me = currentAccount model
         let isYou = me |> Option.exists (AuthorId.equals author)
+        let followed =
+            me |> Option.bind (fun me -> Feed.accountView me model.Home.Feed) |> Option.map _.Followed |> Option.defaultValue Set.empty
         { Banner =
             user
             |> Option.bind _.Profile
@@ -536,7 +608,7 @@ module App =
             match me with
             | Some me when not isYou && not follows.IsEmpty -> Some (follows |> List.exists (AuthorId.equals me))
             | _ -> None
-          CommonFollows = follows |> List.filter (fun follow -> model.Home.FollowedAuthors.Contains (authorIdToBytes follow))
+          CommonFollows = follows |> List.filter (fun follow -> followed.Contains (authorIdToBytes follow))
           IsYou = isYou
           Events =
             // The newest version of each kind of theirs that is replaceable
@@ -547,15 +619,17 @@ module App =
             |> List.sortBy _.Kind
             |> List.map (fun event -> { Id = event.Id; Kind = event.Kind; CreatedAt = event.CreatedAt } : Author.PublishedEvent) }
 
-    /// The details of the account's own page, in Settings > Account, when they changed and the
-    /// tab is shown: reading them goes through every event Ndk holds
+    /// The details of each account's own page, in its Settings > Account, when they changed and
+    /// the tab is shown: reading them goes through every event Ndk holds
     let private accountPageDetails (model: Model) =
-        match model.Settings.Profile with
-        | Some page when Home.showsPage SettingsPage model.Home && model.Settings.CurrentTab = Settings.AccountTab ->
-            let details = authorDetails page.Author model
-            if page.Details |> Option.exists (Author.Details.same details) then Cmd.none
-            else Cmd.ofMsg (SettingsMsg (Settings.ProfileMsg (Author.DetailsFound (page.Author, details))))
-        | _ -> Cmd.none
+        [ for session in model.Sessions.Values do
+              match session.Settings.Profile with
+              | Some page when Home.showsPage session.Account SettingsPage model.Home && session.Settings.CurrentTab = Settings.AccountTab ->
+                  let details = authorDetails page.Author (Some session.Account) model
+                  if not (page.Details |> Option.exists (Author.Details.same details)) then
+                      Cmd.ofMsg (SettingsMsg (session.Account, Settings.ProfileMsg (Author.DetailsFound (page.Author, details))))
+              | _ -> () ]
+        |> Cmd.batch
 
     let private toUserProfile (profile: Domain.Profile) (pictureData: byte[] option) : UserProfile = {
         AuthorId = profile.AuthorId
@@ -572,7 +646,7 @@ module App =
     /// never passes on again what it stored, when relays send it again. Off the UI thread.
     let private storedNotifications (account: AuthorId) (ndk: NdkClient.NdkClient) = async {
         do! Async.SwitchToThreadPool ()
-        // The filter trusts the accounts and whom they follow: showAccount has just added this one
+        // The filter trusts the accounts and whom they follow: openSession has just added this one
         let! _ = NdkClient.awaitAccount account ndk
         // What tags it, of the kinds that notify, as the notifications subscription asks
         let found =
@@ -587,31 +661,27 @@ module App =
 
     // ---- Private messages (NIP-17) ----
 
-    let private toMessages (msg: Messages.Msg) = MessagesMsg msg
-
-    /// The relays an author receives private messages on: for the account shown, its list as
+    /// The relays an author receives private messages on: for an account, its list as its
     /// Settings > Relays has it (changed here at once); for others, the newest Ndk holds. None:
     /// no list is known.
     let private messageRelaysFor (author: AuthorId) (model: Model) =
-        if currentAccount model |> Option.exists (AuthorId.equals author) then
-            RelayTagList.known model.Settings.MessageRelays
-        else
-            messageRelaysOf author model.Ndk
+        match sessionOf author model with
+        | Some session -> RelayTagList.known session.Settings.MessageRelays
+        | None -> messageRelaysOf author model.Ndk
 
     /// Makes the account's subscription of gift wraps name `relays`, its relays for private
     /// messages, when they changed: made again with the same id, which Ndk takes as a replacement
     let private followMessageRelays (account: AuthorId) (relays: string list) (model: Model) =
         let keys (urls: string list) = urls |> List.map RelayInformation.normalizeUrl |> Set.ofList
-        match model.MessagesSubscription with
-        | Some (subscription, named) when currentAccount model |> Option.exists (AuthorId.equals account) && keys named <> keys relays ->
+        match sessionOf account model |> Option.bind _.MessagesSubscription with
+        | Some (subscription, named) when keys named <> keys relays ->
             subscribeMessages model.Ndk account relays subscription
-            { model with MessagesSubscription = Some (subscription, relays) }
+            mapSession account (fun session -> { session with MessagesSubscription = Some (subscription, relays) }) model
         | _ -> model
 
-    /// Saves what the account read of its private messages. A visited account is not saved, and
-    /// neither is what it read.
+    /// Saves what the account read of its private messages
     let private saveMessagesRead (account: AuthorId) (read: MessagesRead) (model: Model) =
-        if model.Navigation.Accounts |> List.exists (fun saved -> AuthorId.equals saved.PublicKey account) then
+        if isAccount account model then
             let saved = model.MessagesRead |> Map.add (AuthorId.toHex account) read
             let cmd =
                 match MessagesStore.save model.MessagesFile saved with
@@ -636,22 +706,38 @@ module App =
             | None -> [], giftWraps.Length
     }
 
-    /// The account shown, with its secret key here, when it is `account`
-    let private secretOf (account: AuthorId) (model: Model) =
-        Navigation.currentAccount model.Navigation
-        |> Option.filter (fun shown -> AuthorId.equals shown.PublicKey account)
-        |> Option.bind _.SecretKey
+    /// A new session of an account: what it saw of its notifications and `read` of its messages
+    let private newSession (account: AuthorId) (read: MessagesRead) (model: Model) : Session =
+        { Account = account
+          // Those that came after it last looked are new
+          Notifications = Notifications.init (model.NotificationsSeen |> Map.tryFind (AuthorId.toHex account))
+          Messages = Messages.init (Some account) (Some read)
+          Bookmarks = Bookmarks.init ()
+          Articles = NoteList.init FollowedArticles
+          ArticlesLoad = None
+          Search = Search.init ()
+          Lookup = None
+          WordsSearch = None
+          Settings =
+            { Settings.forAnotherAccount model.AppSettings with
+                CurrentTab = Settings.AccountTab
+                ProofOfWork = ProofOfWork.ofAccount account model.ProofOfWork
+                NamesClient = ClientTagChoice.ofAccount account model.WithoutClientTag
+                // Settings > Account: the account's page, which the relay snapshots keep up to date
+                Profile = Some (Author.init account) }
+          MessagesSubscription = None
+          FollowListsAsked = Set.empty }
 
-    /// Shows an account (Navigation already has it as the current account): Ndk keeps its relays
-    /// connected and fetches its profile, contacts and relay list, which start its feed.
-    let private showAccount (account: AuthorId) (model: Model) =
+    /// Opens an account's session, once (an account that has one keeps it): Ndk keeps its
+    /// relays connected and fetches its profile, contacts and relay list, and what tags it, its
+    /// reactions and its private messages; what Ndk stored of it is sent now.
+    let private openSession (account: AuthorId) (model: Model) =
+        if (sessionOf account model).IsSome then model, Cmd.none else
         // Ndk connects the relays of the account's relay list, as it knows it now and as it changes
         NdkClient.addAccount account model.Ndk
         // And logs in as the account on the relays that want a login, when the app has its key
         // (before the subscriptions, which relays may refuse without it)
-        Navigation.currentAccount model.Navigation
-        |> Option.filter (fun shown -> AuthorId.equals shown.PublicKey account)
-        |> Option.iter (fun shown -> NdkClient.setSigner account shown.SecretKey model.Ndk)
+        NdkClient.setSigner account (secretOf account model) model.Ndk
         // Ndk keeps this subscription and sends it to every relay as it connects
         fetchAccountMetadata model.Ndk account
         // And these, of what tags the account, until the account is removed
@@ -695,78 +781,19 @@ module App =
             | Some read -> read, false
             | None -> { Since = DateTime.UtcNow; Rooms = Map.empty }, true
         let model =
-            { model with
-                Store = { model.Store with CurrentUser = Some account }
-                // Home's column, if open, shows its feed
-                Home = Home.withAccount (Some account) model.Home
-                // Those that came after it last looked are new
-                Notifications = Notifications.init (model.NotificationsSeen |> Map.tryFind (AuthorId.toHex account))
-                Messages = Messages.init (Some account) (Some read)
-                MessagesSubscription = Some (messagesSubscription, messageRelays)
-                Settings =
-                    { model.Settings with
-                        ProofOfWork = ProofOfWork.ofAccount account model.ProofOfWork
-                        NamesClient = ClientTagChoice.ofAccount account model.WithoutClientTag
-                        // Settings > Account: the account's page, which the relay snapshots keep up to date
-                        Profile = Some (Author.init account) } }
+            withSession { newSession account read model with MessagesSubscription = Some (messagesSubscription, messageRelays) } model
         let model, savedRead = if isNewRead then saveMessagesRead account read model else model, Cmd.none
         model,
         Cmd.batch [
             savedRead
             UICmd.ofAsyncPerform (storedMessages account (secretOf account model)) model.Ndk (fun (messages, unopened) ->
                 ChatMessagesOpened (account, messages, unopened, true))
-            Cmd.ofMsg (SettingsMsg (Settings.ProfileMsg (Author.DetailsFound (account, authorDetails account model))))
+            Cmd.ofMsg (SettingsMsg (account, Settings.ProfileMsg (Author.DetailsFound (account, authorDetails account (Some account) model))))
             yield! (storedAccountMsgs @ storedLists @ storedReactions) |> List.map Cmd.ofMsg
             // The relays answer at all-EOSE (AccountMetadataEnded), or not at all
             UICmd.ofAsyncPerform (fun () -> Async.Sleep 10000) () (fun () -> AccountListsSearchEnded account)
             UICmd.ofAsyncPerform (storedNotifications account) model.Ndk (fun found -> StoredNotificationsFound (account, found))
         ]
-
-    /// Stops showing an account: Ndk closes its subscriptions (and the relays only it needed), and
-    /// what the app shows for it is dropped. What is the same for every account (profiles, notes,
-    /// link previews, relays, deliveries) is kept.
-    let private leaveAccount (account: AuthorId) (model: Model) =
-        NdkClient.removeAccount account model.Ndk
-        // The connections it logged in on stay logged in until they end
-        NdkClient.setSigner account None model.Ndk
-        model.ThreadSubscriptions |> Map.iter (fun _ subscription -> NdkClient.unsubscribe subscription model.Ndk)
-        model.Counts.Subscription |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
-        model.EventInfoSubscription |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
-        model.AuthorSubscriptions |> Map.iter (fun _ (_, subscription) -> NdkClient.unsubscribe subscription model.Ndk)
-        model.Lookup |> Option.iter (fun lookup -> NdkClient.unsubscribe lookup.Subscription model.Ndk)
-        model.NotesLoads |> Map.iter (fun _ load -> NdkClient.unsubscribe load.Subscription model.Ndk)
-        model.ArticlesLoad |> Option.iter (fun load -> NdkClient.unsubscribe load.Subscription model.Ndk)
-        { model with
-            Home = Home.forAnotherAccount model.Home
-            // The articles of whom the new account follows are asked for when the page shows
-            Articles = NoteList.init FollowedArticles
-            ArticlesLoad = None
-            Notifications = Notifications.init None
-            // Ndk closed the subscription of its gift wraps with the account. Sent messages still
-            // waiting for relays are dropped with the page that shows them.
-            Messages = Messages.init None None
-            MessagesSubscription = None
-            PendingMessages = Map.empty
-            MessageWraps = Map.empty
-            Bookmarks = Bookmarks.forAnotherAccount model.Bookmarks
-            // A lookup belonged to the account: Ndk closed it with the account
-            Search = { model.Search with Status = (match model.Search.Status with Search.Looking _ -> Search.Idle | status -> status) }
-            Settings = Settings.forAnotherAccount model.Settings
-            PendingMetadataSubscriptions = Map.empty
-            // Ndk closed it with the account
-            FeedSubscription = None
-            FollowListsAsked = Set.empty
-            ThreadSubscriptions = Map.empty
-            // Its relays are not the next account's: what came is asked for again, from the
-            // notes on screen once they change
-            Counts = Counts.empty
-            EventInfoSubscription = None
-            AuthorSubscriptions = Map.empty
-            Lookup = None
-            NotesLoads = Map.empty
-            // Notes quoted in the feed being left would show up in the new feed as its own notes
-            NotesToFetch = []
-            NotifiedNotesToFetch = [] }
 
     /// The feed's message for what a thread shows: a note (kept, not shown in the feed), or a
     /// repost, reaction or zap of a note
@@ -779,14 +806,13 @@ module App =
         | _ -> None
 
     /// What the notifications page asks of `account`'s notifications
-    let private handleNotificationsExternal (account: AuthorId option) (extMsg: Notifications.ExternalMsg) (model: Model) =
+    let private handleNotificationsExternal (account: AuthorId) (extMsg: Notifications.ExternalMsg) (model: Model) =
         match extMsg with
         | Notifications.NoOp -> model, Cmd.none
         | Notifications.NotesWanted eventIds -> model, Cmd.ofMsg (QueueNotifiedNotes eventIds)
         | Notifications.SeenChanged seen ->
             match account with
-            // A visited account is not saved, and neither is what it saw
-            | Some account when model.Navigation.Accounts |> List.exists (fun saved -> AuthorId.equals saved.PublicKey account) ->
+            | account when isAccount account model ->
                 let saved = model.NotificationsSeen |> Map.add (AuthorId.toHex account) seen
                 let cmd =
                     match NotificationsStore.save model.NotificationsFile saved with
@@ -800,21 +826,24 @@ module App =
         // Its thread, over what Home shows: the feed's cache has the notes notifications are about
         | Notifications.ShowNote (eventId, opening) ->
             match model.Home.Feed.EventCache |> Map.tryFind (EventId.toBytes eventId) with
-            | Some note -> model, Cmd.ofMsg (FromNotifications (Feed.placed opening (Feed.ViewThread note)))
+            | Some note -> model, Cmd.ofMsg (FromNotifications (account, Feed.placed opening (Feed.ViewThread note)))
             | None ->
                 match NdkClient.tryEvent eventId model.Ndk with
-                | Some event -> model, Cmd.ofMsg (FromNotifications (Feed.placed opening (Feed.ViewThread (toFeedEvent (NdkClient.seenOn eventId model.Ndk) event))))
+                | Some event -> model, Cmd.ofMsg (FromNotifications (account, Feed.placed opening (Feed.ViewThread (toFeedEvent (NdkClient.seenOn eventId model.Ndk) event))))
                 | None -> model, Cmd.none
-        | Notifications.ShowAuthor (author, opening) -> model, Cmd.ofMsg (FromNotifications (Feed.placed opening (Feed.ViewAuthor author)))
+        | Notifications.ShowAuthor (author, opening) -> model, Cmd.ofMsg (FromNotifications (account, Feed.placed opening (Feed.ViewAuthor author)))
 
-    let private updateNotifications (account: AuthorId option) (msg: Notifications.Msg) (model: Model) =
-        let updated, extMsg = Notifications.update msg model.Notifications
-        handleNotificationsExternal account extMsg { model with Notifications = updated }
+    let private updateNotifications (account: AuthorId) (msg: Notifications.Msg) (model: Model) =
+        match sessionOf account model with
+        | Some session ->
+            let updated, extMsg = Notifications.update msg session.Notifications
+            handleNotificationsExternal account extMsg (withSession { session with Notifications = updated } model)
+        | None -> model, Cmd.none
 
-    /// Notifications of the account shown. The notes among them go to the feed's cache, which
-    /// draws their cards and asks for what they show, and the profiles of who did them are asked for.
-    let private receiveNotifications (notifications: Notification list) (model: Model) =
-        let model, cmd = updateNotifications (currentAccount model) (Notifications.Received notifications) model
+    /// Notifications of an account. The notes among them go to the feed's cache, which draws
+    /// their cards and asks for what they show, and the profiles of who did them are asked for.
+    let private receiveNotifications (account: AuthorId) (notifications: Notification list) (model: Model) =
+        let model, cmd = updateNotifications account (Notifications.Received notifications) model
         let notes = notifications |> List.choose Notification.note
         let authors = notifications |> List.choose _.From
         model,
@@ -833,50 +862,32 @@ module App =
         | Navigation.LookUpAccount address ->
             model,
             UICmd.ofAsyncPerform lookupNip05 address (fun found -> NavigationMsg (Navigation.AccountAddressResolved (address, found)))
-        // A page chosen in the sidebar: its column of Home's opens after the others, or scrolls
-        // into view when it is open. What opening and closing it does is `followPages`'.
-        | Navigation.PageChosen page ->
-            let isOpen = Home.showsPage page model.Home
+        // An account's page chosen in the sidebar: its column of Home's opens after the others,
+        // or scrolls into view when it is open. What opening and closing it does is `followPages`'.
+        | Navigation.PageChosen (account, page) ->
+            let isOpen = Home.showsPage account page model.Home
             let pageCmd =
                 match page with
                 // Opened from the sidebar, Messages shows the list of chats; open, the chat shown
-                | MessagesPage when not isOpen -> Cmd.ofMsg (MessagesMsg Messages.CloseRoom)
+                | MessagesPage when not isOpen -> Cmd.ofMsg (MessagesMsg (account, Messages.CloseRoom))
                 // Articles asks for the newest articles each time it is chosen, keeping the
                 // older ones it loaded
-                | ArticlesPage when isOpen -> Cmd.ofMsg (ArticlesWanted None)
+                | ArticlesPage when isOpen -> Cmd.ofMsg (ArticlesWanted (account, None))
                 | _ -> Cmd.none
-            model, Cmd.batch [ pageCmd; Cmd.ofMsg (HomeMsg (Home.OpenPage (page, Home.AtEnd))) ]
-        | Navigation.AccountSwitched (previous, current) ->
-            // With the notifications' column open, the account left saw what came while it was, and
-            // the account shown now sees its own
-            let onNotifications = Home.showsPage NotificationsPage model.Home
-            let model, seenCmd =
-                match previous with
-                | Some previous when onNotifications -> updateNotifications (Some previous) (Notifications.Left DateTime.UtcNow) model
-                | _ -> model, Cmd.none
-            let left =
-                match previous with
-                | Some previous -> leaveAccount previous model
-                | None -> model
-            match current with
-            | Some current ->
-                let shown, cmd = showAccount current left
-                let shown, openedCmd =
-                    if onNotifications then updateNotifications (Some current) (Notifications.Opened DateTime.UtcNow) shown
-                    else shown, Cmd.none
-                let name =
-                    Navigation.currentAccount shown.Navigation
-                    |> Option.map _.Name
-                    |> Option.defaultValue (formatAuthorId current)
-                let status =
-                    if shown.Navigation.Visit.IsSome then $"Viewing the feed of {name}" else $"Switched to account: {name}"
-                // With Messages' column open, the new account's room shown is read
-                let messagesCmd =
-                    if Home.showsPage MessagesPage shown.Home then Cmd.ofMsg (MessagesMsg Messages.PageShown) else Cmd.none
-                shown, Cmd.batch [ seenCmd; cmd; openedCmd; messagesCmd; Cmd.ofMsg (SetStatusMessage status) ]
-            // A visit started without an account ended: there is no feed to show
-            | None ->
-                { left with Store = { left.Store with CurrentUser = None }; Home = Home.withAccount None left.Home }, seenCmd
+            model, Cmd.batch [ pageCmd; Cmd.ofMsg (HomeMsg (Home.OpenPage (account, page, Home.AtEnd))) ]
+        | Navigation.AppSettingsChosen -> model, Cmd.ofMsg (HomeMsg (Home.OpenAppSettings Home.AtEnd))
+        // An account added: its session opens, and the welcome screen, if shown, turns into its
+        // feed; else its feed opens
+        | Navigation.AccountAdded account ->
+            let model, cmd = openSession account model
+            let model = { model with Home = Home.withNewAccount account model.Home }
+            let name = accountOf account model |> Option.map _.Name |> Option.defaultValue (formatAuthorId account)
+            model,
+            Cmd.batch [
+                cmd
+                Cmd.ofMsg (HomeMsg (Home.OpenPage (account, HomePage, Home.AtEnd)))
+                Cmd.ofMsg (SetStatusMessage $"Added the account {name}")
+            ]
 
     let private deliveryStatus (delivery: Delivery) =
         let answered = delivery.Accepted.Count + delivery.Refused.Count
@@ -893,7 +904,7 @@ module App =
     /// (NIP-65), and to `extraRelays`. When it cannot be sent, `onFailure` runs.
     let private publishEvent (model: Model) (what: string) (event: Event) (extraRelays: string list) (onFailure: Cmd<Msg>) =
         let mainRelays =
-            model.Settings.Relays.Relays
+            model.AppSettings.Relays.Relays
             |> List.filter (fun relay -> relay.Status = RelayConnected)
             |> List.map _.Url
         let relays = mainRelays @ NdkClient.outboxRelays event model.Ndk @ extraRelays
@@ -901,13 +912,12 @@ module App =
         | [] ->
             Cmd.batch [ onFailure; Cmd.ofMsg (SetStatusMessage $"Cannot publish the {what.ToLower()}: no relay to send it to") ]
         | sentTo ->
-            let delivery = { What = what; Relays = Set.ofList sentTo; Accepted = Set.empty; Refused = Set.empty; LastRefusal = None }
+            let delivery = { Author = event.PubKey; What = what; Relays = Set.ofList sentTo; Accepted = Set.empty; Refused = Set.empty; LastRefusal = None }
             Cmd.batch [
                 Cmd.ofMsg (EventSent (event.Id, delivery))
-                // Notes are shown at once (replies and comments only go to the feed's cache);
-                // reposts are not. A note whose proof of work took a while may be of an account no
-                // longer shown.
-                if (event.Kind = Kind.Text || event.Kind = Kind.Comment) && currentAccount model |> Option.exists (AuthorId.equals event.PubKey) then
+                // Notes are shown at once (replies and comments only go to the feed's cache), in
+                // the feeds that list their author; reposts are not
+                if event.Kind = Kind.Text || event.Kind = Kind.Comment then
                     Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.EventReceived (toFeedEvent [] event))))
                 // A reaction and a deletion count at once too: Ndk does not pass on what is
                 // published from here
@@ -917,34 +927,32 @@ module App =
                 | _ -> ()
             ]
 
-    /// The bits of proof of work (NIP-13) the account shown gives its events (Settings > Content)
-    let private accountProofOfWork (model: Model) =
-        currentAccount model
-        |> Option.map (fun account -> ProofOfWork.ofAccount account model.ProofOfWork)
-        |> Option.defaultValue 0
+    /// The bits of proof of work (NIP-13) an account gives its events (its Settings > Publishing)
+    let private accountProofOfWork (account: AuthorId) (model: Model) =
+        ProofOfWork.ofAccount account model.ProofOfWork
 
     /// Whether an account's events say they were published with the app (NIP-89's "client" tag,
-    /// Settings > Content)
+    /// its Settings > Publishing)
     let private namesClient (account: AuthorId) (model: Model) =
         ClientTagChoice.ofAccount account model.WithoutClientTag
 
-    /// Signs a publication with the current account's key, with `proofOfWork` bits of proof of
-    /// work (NIP-13) and the app's "client" tag unless the account left it out, and sends it as
+    /// Signs a publication with an account's key, with `proofOfWork` bits of proof of work
+    /// (NIP-13) and the app's "client" tag unless the account left it out, and sends it as
     /// `publishEvent` does. Proof of work is computed off the UI thread first (`MinePublication`).
-    let private publish (model: Model) (what: string) (publication: Publication) (proofOfWork: int) (extraRelays: string list) (onFailure: Cmd<Msg>) =
-        match Navigation.currentAccount model.Navigation with
-        | Some { SecretKey = Some secret } when proofOfWork > 0 ->
+    let private publish (model: Model) (account: AuthorId) (what: string) (publication: Publication) (proofOfWork: int) (extraRelays: string list) (onFailure: Cmd<Msg>) =
+        match secretOf account model with
+        | Some secret when proofOfWork > 0 ->
             Cmd.ofMsg (MinePublication (what, secret, publication, proofOfWork, extraRelays, onFailure))
-        | Some ({ SecretKey = Some secret } as account) ->
-            let signed = signPublication secret 0 (namesClient account.PublicKey model) Threading.CancellationToken.None publication
+        | Some secret ->
+            let signed = signPublication secret 0 (namesClient account model) Threading.CancellationToken.None publication
             publishEvent model what signed extraRelays onFailure
-        | _ ->
-            Cmd.batch [ onFailure; Cmd.ofMsg (SetStatusMessage "Cannot publish: add the account's secret key in Settings > Account") ]
+        | None ->
+            Cmd.batch [ onFailure; Cmd.ofMsg (SetStatusMessage "Cannot publish: add the account's secret key in its Settings > Account") ]
 
-    /// Asks for the account's reactions to be deleted (NIP-09), where they went: the relays that
+    /// Asks for an account's reactions to be deleted (NIP-09), where they went: the relays that
     /// sent them, and those Ndk sends a reaction to (its author's, and the read relays of the
     /// author of the note)
-    let private deleteReactions (model: Model) (reactions: Reaction list) =
+    let private deleteReactions (model: Model) (account: AuthorId) (reactions: Reaction list) =
         let relays =
             reactions
             |> List.collect (fun reaction ->
@@ -954,56 +962,57 @@ module App =
                    |> Option.defaultValue []))
             |> List.distinct
         let deletion = Deletion [ for reaction in reactions -> reaction.Id, Kind.Reaction ]
-        publish model "Deletion" deletion (accountProofOfWork model) relays Cmd.none
+        publish model account "Deletion" deletion (accountProofOfWork account model) relays Cmd.none
 
     /// What a delivery of the account's list of media servers is called. Settings > Media shows
     /// what the relays did with it.
     let private mediaServersWhat = "The list of media servers"
 
-    let private toMediaServers (msg: MediaServers.Msg) =
-        SettingsMsg (Settings.MediaServersMsg msg)
+    // An account's Settings' messages, by list
+    let private toMediaServers (account: AuthorId) (msg: MediaServers.Msg) =
+        SettingsMsg (account, Settings.MediaServersMsg msg)
 
     /// What a delivery of the account's follow list is called, published or broadcast. Settings >
     /// Follows shows what the relays did with it.
     let private followListWhat = "The follow list"
 
-    let private toFollows (msg: Follows.Msg) =
-        SettingsMsg (Settings.FollowsMsg msg)
+    let private toFollows (account: AuthorId) (msg: Follows.Msg) =
+        SettingsMsg (account, Settings.FollowsMsg msg)
 
     /// What a delivery of the account's relay list is called, published or broadcast. Settings >
     /// Relays shows what the relays did with it.
     let private relayListWhat = "The relay list"
 
-    let private toAccountRelays (msg: AccountRelays.Msg) =
-        SettingsMsg (Settings.AccountRelaysMsg msg)
+    let private toAccountRelays (account: AuthorId) (msg: AccountRelays.Msg) =
+        SettingsMsg (account, Settings.AccountRelaysMsg msg)
 
     /// What a delivery of the account's profile is called, published or broadcast. Settings >
     /// Account shows what the relays did with it.
     let private profileWhat = "The profile"
 
-    let private toProfileEditor (msg: ProfileEditor.Msg) =
-        SettingsMsg (Settings.ProfileEditorMsg msg)
+    let private toProfileEditor (account: AuthorId) (msg: ProfileEditor.Msg) =
+        SettingsMsg (account, Settings.ProfileEditorMsg msg)
 
     /// What a delivery of the account's list of relays for private messages is called. Settings >
     /// Relays shows what the relays did with it.
     let private messageRelaysWhat = "The list of message relays"
 
-    let private toMessageRelays (msg: RelayTagList.Msg) =
-        SettingsMsg (Settings.MessageRelaysMsg msg)
+    let private toMessageRelays (account: AuthorId) (msg: RelayTagList.Msg) =
+        SettingsMsg (account, Settings.MessageRelaysMsg msg)
 
     /// What a delivery of the account's list of search relays is called. Settings > Relays shows
     /// what the relays did with it.
     let private searchRelaysWhat = "The list of search relays"
 
-    let private toSearchRelays (msg: RelayTagList.Msg) =
-        SettingsMsg (Settings.SearchRelaysMsg msg)
+    let private toSearchRelays (account: AuthorId) (msg: RelayTagList.Msg) =
+        SettingsMsg (account, Settings.SearchRelaysMsg msg)
 
     /// What a delivery of the account's mute list is called. Settings > Muted shows what the
     /// relays did with it.
     let private muteListWhat = "The mute list"
 
-    let private toMutes (msg: MuteEditor.Msg) =
-        SettingsMsg (Settings.MutesMsg msg)
+    let private toMutes (account: AuthorId) (msg: MuteEditor.Msg) =
+        SettingsMsg (account, Settings.MutesMsg msg)
 
     /// What a delivery of the account's bookmarks is called. The Bookmarks page shows what the
     /// relays did with them.
@@ -1021,11 +1030,11 @@ module App =
                 | Ok tags -> PrivateList.Read tags
                 | Error reason -> PrivateList.Unreadable reason
 
-    /// Uploads a file to the account's media servers (Settings > Media), in the order of its list,
-    /// off the UI thread, and answers with what the server says of it or why none took it
-    let private uploadToMediaServers (model: Model) (media: ClipboardMedia.Media) (answer: Result<Blossom.BlobDescriptor, string> -> Msg) =
-        let mediaServers = model.Settings.MediaServers
-        match Navigation.currentAccount model.Navigation |> Option.bind _.SecretKey, MediaServers.servers mediaServers with
+    /// Uploads a file to an account's media servers (its Settings > Media), in the order of its
+    /// list, off the UI thread, and answers with what the server says of it or why none took it
+    let private uploadToMediaServers (model: Model) (account: AuthorId) (media: ClipboardMedia.Media) (answer: Result<Blossom.BlobDescriptor, string> -> Msg) =
+        let mediaServers = sessionOf account model |> Option.map _.Settings.MediaServers |> Option.defaultValue (MediaServers.init ())
+        match secretOf account model, MediaServers.servers mediaServers with
         | None, _ ->
             Cmd.ofMsg (answer (Error "the account has no secret key here, and uploads are signed with it"))
         | Some _, [] when MediaServers.isSearching mediaServers ->
@@ -1041,38 +1050,46 @@ module App =
     /// The relays answered for the account's lists, or took too long: they can be changed now
     let private accountListsSearched (account: AuthorId) =
         Cmd.batch [
-            Cmd.ofMsg (toMediaServers MediaServers.SearchEnded)
-            Cmd.ofMsg (toFollows Follows.SearchEnded)
-            Cmd.ofMsg (toAccountRelays AccountRelays.SearchEnded)
-            Cmd.ofMsg (toMessageRelays RelayTagList.SearchEnded)
-            Cmd.ofMsg (toSearchRelays RelayTagList.SearchEnded)
-            Cmd.ofMsg (toMutes MuteEditor.SearchEnded)
-            Cmd.ofMsg (BookmarksMsg Bookmarks.SearchEnded)
-            Cmd.ofMsg (toProfileEditor ProfileEditor.SearchEnded)
-            Cmd.ofMsg (SettingsMsg (Settings.ProfileMsg (Author.SearchEnded account))) ]
+            Cmd.ofMsg (toMediaServers account MediaServers.SearchEnded)
+            Cmd.ofMsg (toFollows account Follows.SearchEnded)
+            Cmd.ofMsg (toAccountRelays account AccountRelays.SearchEnded)
+            Cmd.ofMsg (toMessageRelays account RelayTagList.SearchEnded)
+            Cmd.ofMsg (toSearchRelays account RelayTagList.SearchEnded)
+            Cmd.ofMsg (toMutes account MuteEditor.SearchEnded)
+            Cmd.ofMsg (BookmarksMsg (account, Bookmarks.SearchEnded))
+            Cmd.ofMsg (toProfileEditor account ProfileEditor.SearchEnded)
+            Cmd.ofMsg (SettingsMsg (account, Settings.ProfileMsg (Author.SearchEnded account))) ]
 
-    /// What a delivery shows besides the status: StatusMessage is not drawn yet
+    /// What a delivery shows besides the status, on the page of the account that published it:
+    /// StatusMessage is not drawn yet
     let private deliveryShown (delivery: Delivery) =
+        let account = delivery.Author
+        let status = deliveryStatus delivery
         if delivery.What = mediaServersWhat then
-            Cmd.ofMsg (toMediaServers (MediaServers.DeliveryChanged (deliveryStatus delivery)))
+            Cmd.ofMsg (toMediaServers account (MediaServers.DeliveryChanged status))
         elif delivery.What = followListWhat then
-            Cmd.ofMsg (toFollows (Follows.DeliveryChanged (deliveryStatus delivery)))
+            Cmd.ofMsg (toFollows account (Follows.DeliveryChanged status))
         elif delivery.What = relayListWhat then
-            Cmd.ofMsg (toAccountRelays (AccountRelays.DeliveryChanged (deliveryStatus delivery)))
+            Cmd.ofMsg (toAccountRelays account (AccountRelays.DeliveryChanged status))
         elif delivery.What = profileWhat then
-            Cmd.ofMsg (toProfileEditor (ProfileEditor.DeliveryChanged (deliveryStatus delivery)))
+            Cmd.ofMsg (toProfileEditor account (ProfileEditor.DeliveryChanged status))
         elif delivery.What = messageRelaysWhat then
-            Cmd.ofMsg (toMessageRelays (RelayTagList.DeliveryChanged (deliveryStatus delivery)))
+            Cmd.ofMsg (toMessageRelays account (RelayTagList.DeliveryChanged status))
         elif delivery.What = searchRelaysWhat then
-            Cmd.ofMsg (toSearchRelays (RelayTagList.DeliveryChanged (deliveryStatus delivery)))
+            Cmd.ofMsg (toSearchRelays account (RelayTagList.DeliveryChanged status))
         elif delivery.What = muteListWhat then
-            Cmd.ofMsg (toMutes (MuteEditor.DeliveryChanged (deliveryStatus delivery)))
+            Cmd.ofMsg (toMutes account (MuteEditor.DeliveryChanged status))
         elif delivery.What = bookmarksWhat then
-            Cmd.ofMsg (BookmarksMsg (Bookmarks.DeliveryChanged (deliveryStatus delivery)))
+            Cmd.ofMsg (BookmarksMsg (account, Bookmarks.DeliveryChanged status))
         else
             Cmd.none
 
     /// The relays an author writes to, as far as Ndk knows their relay list: where their notes are
+    /// Whom the subscriptions that fill the feed's caches are for (quoted notes, profiles, link
+    /// cards...): the first account, whose relays they go to besides the app's
+    let private cacheOwner (model: Model) =
+        model.Navigation.Accounts |> List.tryHead |> Option.map _.PublicKey
+
     let private writeRelaysOf (author: AuthorId option) (model: Model) =
         author
         |> Option.bind (fun author -> NdkClient.tryUser author model.Ndk)
@@ -1115,7 +1132,7 @@ module App =
 
     /// Asks for the relays these authors receive private messages on, those Ndk has no list of
     /// and that no search asks for already, of the relays they write to too. The others are known.
-    let private searchMessageRelays (authors: AuthorId list) (model: Model) =
+    let private searchMessageRelays (account: AuthorId) (authors: AuthorId list) (model: Model) =
         let searched = model.MessageRelaysSearches |> Map.values |> Seq.concat |> Seq.map AuthorId.toHex |> Set.ofSeq
         let wanted =
             authors
@@ -1125,7 +1142,7 @@ module App =
             model, None, Cmd.none
         else
             let relays = wanted |> List.collect (fun author -> writeRelaysOf (Some author) model |> List.truncate 3)
-            let subscription = fetchMessageRelays model.Ndk (currentAccount model) wanted relays
+            let subscription = fetchMessageRelays model.Ndk (Some account) wanted relays
             { model with MessageRelaysSearches = Map.add subscription wanted model.MessageRelaysSearches },
             Some subscription,
             // At all-EOSE, or after this
@@ -1142,7 +1159,7 @@ module App =
         let messageId = EventId.toHex pending.Rumor.Id
         let isYou (author: AuthorId) = AuthorId.equals author pending.Rumor.PubKey
         let notDelivered (author: AuthorId) (reason: string) =
-            Cmd.ofMsg (toMessages (Messages.DeliveryChanged (messageId, AuthorId.toHex author, Messages.NotDelivered reason)))
+            Cmd.ofMsg (MessagesMsg (pending.Account, Messages.DeliveryChanged (messageId, AuthorId.toHex author, Messages.NotDelivered reason)))
         let ready, waiting =
             if searched then pending.Members, []
             else pending.Members |> List.partition (fun author -> (messageRelaysFor author model).IsSome)
@@ -1153,7 +1170,7 @@ module App =
                 match messageRelaysFor author model |> Option.defaultValue [] with
                 | [] ->
                     let reason =
-                        if isYou author then "you have no relays for private messages (kind 10050): set them in Settings > Relays"
+                        if isYou author then "you have no relays for private messages (kind 10050): set them in your Settings > Relays"
                         else "they have no relays for private messages (kind 10050), and cannot receive any yet"
                     model, notDelivered author reason :: cmds
                 | relays ->
@@ -1161,12 +1178,12 @@ module App =
                     match NdkClient.publishTo relays giftWrap model.Ndk with
                     | [] -> model, notDelivered author "none of their relays for private messages is a relay's address" :: cmds
                     | sentTo ->
-                        let wrap = { Message = messageId; Member = AuthorId.toHex author; Relays = Set.ofList sentTo; Refused = Set.empty; LastRefusal = None }
+                        let wrap = { Account = pending.Account; Message = messageId; Member = AuthorId.toHex author; Relays = Set.ofList sentTo; Refused = Set.empty; LastRefusal = None }
                         { model with MessageWraps = Map.add (EventId.toHex giftWrap.Id) wrap model.MessageWraps }, cmds) (model, [])
         match waiting with
         | [] -> model, Cmd.batch cmds
         | waiting ->
-            let model, subscription, searchCmd = searchMessageRelays waiting model
+            let model, subscription, searchCmd = searchMessageRelays pending.Account waiting model
             let waitingFor =
                 // Asked by a search under way already: the message waits for that one
                 subscription
@@ -1178,40 +1195,40 @@ module App =
                 Cmd.batch (searchCmd :: cmds)
             | None -> model, Cmd.batch (cmds @ (waiting |> List.map (fun author -> notDelivered author "their relays for private messages could not be asked for")))
 
-    /// Writes a private message from the account shown to the members of a room
-    let private sendMessage (members: AuthorId list) (content: string) (model: Model) =
-        match Navigation.currentAccount model.Navigation with
-        | Some { PublicKey = account; SecretKey = Some secret } ->
+    /// Writes a private message from an account to the members of a room
+    let private sendMessage (account: AuthorId) (members: AuthorId list) (content: string) (model: Model) =
+        match secretOf account model, sessionOf account model with
+        | Some secret, Some session ->
             let receivers = ChatMessage.othersFor account members
             let rumor = PrivateMessage.create account receivers DateTime.UtcNow None None content
             match ChatMessage.ofRumor rumor with
             | Some message ->
                 // Shown at once, waiting for the relays
-                let shown, sent = Messages.update (Messages.Sent message) model.Messages
-                let model = { model with Messages = shown }
-                let model, deliverCmd = deliverMessage { Rumor = rumor; Secret = secret; Members = message.Members } false model
+                let shown, sent = Messages.update (Messages.Sent message) session.Messages
+                let model = withSession { session with Messages = shown } model
+                let model, deliverCmd = deliverMessage { Account = account; Rumor = rumor; Secret = secret; Members = message.Members } false model
                 // What its content shows, drawn as a note's
                 let wanted = Feed.wantedBy [ content ] |> List.map (Home.FeedMsg >> HomeMsg >> Cmd.ofMsg)
                 model, sent, Cmd.batch (deliverCmd :: wanted)
             | None -> model, [], Cmd.none
         | _ ->
-            model, [], Cmd.ofMsg (SetStatusMessage "Cannot send the message: add the account's secret key in Settings > Account")
+            model, [], Cmd.ofMsg (SetStatusMessage "Cannot send the message: add the account's secret key in its Settings > Account")
 
-    /// What a feed message from a page of the sidebar's menu opens: in the page's column, or
+    /// What a feed message from an account's page of the sidebar opens: in the page's column, or
     /// right of it with `Feed.OpenRight` (after every column when it is not open; see
     /// `Home.PageFeedMsg`)
-    let private openFrom (page: AppPage) (feedMsg: Feed.Msg) =
-        Cmd.ofMsg (HomeMsg (Home.PageFeedMsg (page, feedMsg)))
+    let private openFrom (account: AuthorId) (page: AppPage) (feedMsg: Feed.Msg) =
+        Cmd.ofMsg (HomeMsg (Home.PageFeedMsg (account, page, feedMsg)))
 
-    /// A page of the sidebar's menu, in its column of Home's: it opens where `opening` says from
-    /// the column of `from`, the page it was asked from (after every column when that is not
-    /// open), or scrolls into view when it is open
-    let private showPage (from: AppPage) (opening: Opening) (page: AppPage) (model: Model) =
+    /// An account's page of the sidebar, in its column of Home's: it opens where `opening` says
+    /// from the column of `from`, the account's page it was asked from (after every column when
+    /// that is not open), or scrolls into view when it is open
+    let private showPage (account: AuthorId) (from: AppPage) (opening: Opening) (page: AppPage) (model: Model) =
         let placement =
-            match Home.columnOfPage from model.Home with
+            match Home.columnOfPage account from model.Home with
             | Some column -> Home.placementOf column opening
             | None -> Home.AtEnd
-        Cmd.ofMsg (HomeMsg (Home.OpenPage (page, placement)))
+        Cmd.ofMsg (HomeMsg (Home.OpenPage (account, page, placement)))
 
     /// Articles wanted for the feed's cache, by their addresses (NIP-23), each with the relays named
     /// with it (an naddr's), as `cacheNotes` wants notes: the newest version of each that Ndk holds
@@ -1244,7 +1261,7 @@ module App =
                     missing
                     |> List.collect (fun (author, _, named) -> named @ writeRelaysOf (Some author) model)
                     |> List.distinct
-                fetch model.Ndk (currentAccount model) relays (missing |> List.map (fun (author, identifier, _) -> author, identifier))
+                fetch model.Ndk (cacheOwner model) relays (missing |> List.map (fun (author, identifier, _) -> author, identifier))
             if held.IsEmpty then Cmd.none
             else
                 let articles = held |> List.map (fun event -> toFeedEvent (NdkClient.seenOn event.Id model.Ndk) event)
@@ -1254,31 +1271,27 @@ module App =
         match extMsg with
         | Home.NoOp -> Cmd.none
         | Home.Batch extMsgs -> extMsgs |> List.map (handleHomeExternal model) |> Cmd.batch
-        // Settings > Follows holds the account's list: it changes it and App publishes it. A new
-        // follow names a relay they write to, where to find them (NIP-02).
-        | Home.ChangeFollow (author, true) ->
-            Cmd.ofMsg (toFollows (Follows.Follow (author, writeRelaysOf (Some author) model |> List.tryHead)))
-        | Home.ChangeFollow (author, false) ->
-            Cmd.ofMsg (toFollows (Follows.Unfollow author))
-        // Settings > Muted holds the account's mute list, and the Bookmarks page its bookmarks:
-        // they change them and App publishes them
-        | Home.ChangeMute (item, true) -> Cmd.ofMsg (toMutes (MuteEditor.Mute item))
-        | Home.ChangeMute (item, false) -> Cmd.ofMsg (toMutes (MuteEditor.Unmute item))
-        | Home.ChangeBookmark (note, bookmarked) -> Cmd.ofMsg (BookmarksMsg (Bookmarks.Change (note, bookmarked)))
-        // Settings > Relays holds the account's relay list, as it holds its follow list
-        | Home.ChangeAccountRelay (url, true) ->
-            Cmd.ofMsg (toAccountRelays (AccountRelays.Add url))
-        | Home.ChangeAccountRelay (url, false) ->
-            Cmd.ofMsg (toAccountRelays (AccountRelays.Remove url))
+        // The account's Settings > Follows holds its list: it changes it and App publishes it. A
+        // new follow names a relay they write to, where to find them (NIP-02).
+        | Home.ChangeFollow (account, author, true) ->
+            Cmd.ofMsg (toFollows account (Follows.Follow (author, writeRelaysOf (Some author) model |> List.tryHead)))
+        | Home.ChangeFollow (account, author, false) ->
+            Cmd.ofMsg (toFollows account (Follows.Unfollow author))
+        // Its Settings > Muted holds its mute list, and its Bookmarks page its bookmarks: they
+        // change them and App publishes them
+        | Home.ChangeMute (account, item, true) -> Cmd.ofMsg (toMutes account (MuteEditor.Mute item))
+        | Home.ChangeMute (account, item, false) -> Cmd.ofMsg (toMutes account (MuteEditor.Unmute item))
+        | Home.ChangeBookmark (account, note, bookmarked) -> Cmd.ofMsg (BookmarksMsg (account, Bookmarks.Change (note, bookmarked)))
+        // Its Settings > Relays holds its relay list, as it holds its follow list
+        | Home.ChangeAccountRelay (account, url, true) ->
+            Cmd.ofMsg (toAccountRelays account (AccountRelays.Add url))
+        | Home.ChangeAccountRelay (account, url, false) ->
+            Cmd.ofMsg (toAccountRelays account (AccountRelays.Remove url))
         | Home.AuthorRelayHints (author, relays) -> Cmd.ofMsg (AuthorRelayHintsFound (author, relays))
         | Home.WatchAuthor (column, author) -> Cmd.ofMsg (AuthorShown (column, author))
         | Home.WatchRelay relay -> Cmd.ofMsg (RelayShown relay)
         | Home.UnwatchAuthor column -> Cmd.ofMsg (AuthorClosed column)
-        // Their feed is shown: Home's column opens where it was asked for when it is closed, once
-        // the visit started
-        | Home.ViewFeedOf (author, placement) ->
-            Cmd.batch [ Cmd.ofMsg (NavigationMsg (Navigation.VisitAccount author)); Cmd.ofMsg (HomeMsg (Home.OpenPage (HomePage, placement))) ]
-        | Home.MessageTo author -> Cmd.ofMsg (WriteTo author)
+        | Home.MessageTo (account, author) -> Cmd.ofMsg (WriteTo (account, author))
         | Home.RequestProfile author ->
             match storedProfile author model with
             | Some profile ->
@@ -1302,44 +1315,44 @@ module App =
                 for event in storedNotes do
                     Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.EventReceived (toFeedEvent [] event))))
             ]
-        | Home.PublishNote (content, media, proofOfWork) ->
-            let restoreDraft = Cmd.ofMsg (HomeMsg (Home.RestoreDraft (content, None, media, proofOfWork)))
-            let bits = proofOfWork |> Option.defaultValue (accountProofOfWork model)
-            publish model "Note" (NewNote (content, media)) bits [] restoreDraft
-        | Home.PublishReply (parent, content, media, proofOfWork) ->
-            let restoreDraft = Cmd.ofMsg (HomeMsg (Home.RestoreDraft (content, Some parent, media, proofOfWork)))
-            let bits = proofOfWork |> Option.defaultValue (accountProofOfWork model)
+        | Home.PublishNote (account, content, media, proofOfWork) ->
+            let restoreDraft = Cmd.ofMsg (HomeMsg (Home.RestoreDraft (account, content, None, media, proofOfWork)))
+            let bits = proofOfWork |> Option.defaultValue (accountProofOfWork account model)
+            publish model account "Note" (NewNote (content, media)) bits [] restoreDraft
+        | Home.PublishReply (account, parent, content, media, proofOfWork) ->
+            let restoreDraft = Cmd.ofMsg (HomeMsg (Home.RestoreDraft (account, content, Some parent, media, proofOfWork)))
+            let bits = proofOfWork |> Option.defaultValue (accountProofOfWork account model)
             match NdkClient.tryEvent parent.Id model.Ndk with
             | Some parentEvent ->
                 // The reply also goes where the parent was seen, so it is found next to it. To
                 // anything but a text note it is a comment (NIP-22).
                 let relayHint = parent.Relays |> List.tryHead |> Option.defaultValue ""
                 let what = if parentEvent.Kind = Kind.Text then "Reply" else "Comment"
-                publish model what (Reply (parentEvent, relayHint, content, media)) bits parent.Relays restoreDraft
+                publish model account what (Reply (parentEvent, relayHint, content, media)) bits parent.Relays restoreDraft
             | None ->
                 let what = (Feed.replyName parent).ToLowerInvariant()
                 Cmd.batch [ restoreDraft; Cmd.ofMsg (SetStatusMessage $"Cannot {what}: the note is not available anymore") ]
-        | Home.UploadMedia (id, media) ->
-            uploadToMediaServers model media (fun result -> HomeMsg (Home.MediaUploaded (id, result)))
-        | Home.React (note, content, emojiPicture, replacing) ->
+        | Home.UploadMedia (account, id, media) ->
+            uploadToMediaServers model account media (fun result -> HomeMsg (Home.MediaUploaded (id, result)))
+        | Home.React (account, note, content, emojiPicture, replacing) ->
             match NdkClient.tryEvent note.Id model.Ndk with
             | Some noteEvent ->
-                let bits = accountProofOfWork model
+                let bits = accountProofOfWork account model
                 let relayHint = note.Relays |> List.tryHead |> Option.defaultValue ""
                 Cmd.batch [
-                    if not replacing.IsEmpty then deleteReactions model replacing
+                    if not replacing.IsEmpty then deleteReactions model account replacing
                     // Also where the note was seen, as a reply; Ndk adds its author's read relays
-                    publish model "Reaction" (NostrService.Reaction (noteEvent, relayHint, content, emojiPicture)) bits note.Relays Cmd.none
+                    publish model account "Reaction" (NostrService.Reaction (noteEvent, relayHint, content, emojiPicture)) bits note.Relays Cmd.none
                 ]
             | None ->
                 Cmd.ofMsg (SetStatusMessage "Cannot react: the note is not available anymore")
-        | Home.Unreact reactions ->
-            deleteReactions model reactions
-        | Home.Repost note ->
+        | Home.Unreact (account, reactions) ->
+            deleteReactions model account reactions
+        | Home.Repost (account, note) ->
             match NdkClient.tryEvent note.Id model.Ndk with
             | Some noteEvent ->
                 let relayHint = note.Relays |> List.tryHead |> Option.defaultValue ""
-                publish model "Repost" (NostrService.Repost (noteEvent, relayHint)) (accountProofOfWork model) [] Cmd.none
+                publish model account "Repost" (NostrService.Repost (noteEvent, relayHint)) (accountProofOfWork account model) [] Cmd.none
             | None ->
                 Cmd.ofMsg (SetStatusMessage "Cannot repost: the note is not available anymore")
         | Home.StopMining id ->
@@ -1348,7 +1361,7 @@ module App =
             |> List.tryFind (fun work -> work.Id = id)
             |> Option.iter (fun work -> work.Cancellation.Cancel())
             Cmd.none
-        | Home.PrepareReply parent ->
+        | Home.PrepareReply (account, parent) ->
             // The reply reaches the people it tags through their read relays: the relay lists
             // Ndk does not hold yet are fetched while it is written
             match NdkClient.tryEvent parent.Id model.Ndk with
@@ -1357,7 +1370,7 @@ module App =
                 |> List.distinctBy AuthorId.toBytes
                 |> List.filter (fun author ->
                     NdkClient.tryUser author model.Ndk |> Option.forall (fun user -> user.Relays.IsEmpty))
-                |> fetchRelayLists model.Ndk (currentAccount model)
+                |> fetchRelayLists model.Ndk (Some account)
             | None -> ()
             Cmd.none
         | Home.WatchThread (column, note) -> Cmd.ofMsg (ThreadShown (column, note))
@@ -1381,7 +1394,7 @@ module App =
         | Home.LoadNotes (column, source, until) -> Cmd.ofMsg (NotesWanted (column, source, until))
         | Home.UnwatchNotes column -> Cmd.ofMsg (NotesClosed column)
         | Home.LoadPicture url ->
-            UICmd.ofAsyncPerform (loadViewerPicture model.Settings.Pictures) url (fun picture ->
+            UICmd.ofAsyncPerform (loadViewerPicture model.AppSettings.Pictures) url (fun picture ->
                 HomeMsg (Home.ImageMsg (ImageViewer.PictureLoaded (url, picture))))
         | Home.RequestUrlPreview url ->
             match dispatchRef with
@@ -1413,7 +1426,7 @@ module App =
             Cmd.none
 
     let private isConnectedToAnyRelay (model: Model) =
-        model.Settings.Relays.Relays
+        model.AppSettings.Relays.Relays
         |> List.exists (fun r -> r.Status = RelayConnected)
 
     /// Remembers the relays a pasted code named for a note or an author, for the page that shows it
@@ -1440,25 +1453,26 @@ module App =
     /// An event Ndk holds, shown in a column of Home's where `opening` says from `from`'s (see `openFrom`): `show` gives the feed
     /// message that opens it, as Event Info or as a list. Nothing happens for an event Ndk does
     /// not hold.
-    let private showInHome (from: AppPage) (opening: Opening) (model: Model) (show: FeedEvent -> Feed.Msg) (eventId: EventId) =
+    let private showInHome (account: AuthorId) (from: AppPage) (opening: Opening) (model: Model) (show: FeedEvent -> Feed.Msg) (eventId: EventId) =
         match NdkClient.tryEvent eventId model.Ndk with
-        | Some event -> openFrom from (Feed.placed opening (show (toFeedEvent (NdkClient.seenOn eventId model.Ndk) event)))
+        | Some event -> openFrom account from (Feed.placed opening (show (toFeedEvent (NdkClient.seenOn eventId model.Ndk) event)))
         | None -> Cmd.none
 
     /// An event Ndk holds, shown in Event Info, a column of Home's
-    let private inspectInHome (from: AppPage) (opening: Opening) (model: Model) (eventId: EventId) = showInHome from opening model Feed.ViewEventInfo eventId
+    let private inspectInHome (account: AuthorId) (from: AppPage) (opening: Opening) (model: Model) (eventId: EventId) =
+        showInHome account from opening model Feed.ViewEventInfo eventId
 
-    /// What Search found, opened in Home: a note as its thread, over what Home showed
-    let private openFoundNote (model: Model) (what: string) (note: FeedEvent) =
+    /// What an account's Search found, opened in Home: a note as its thread, over what Home showed
+    let private openFoundNote (account: AuthorId) (model: Model) (what: string) (note: FeedEvent) =
         Cmd.batch [
             Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ThreadNotesReceived [ note ])))
             // Right of Search, which stays to search again
-            openFrom SearchPage (Feed.OpenRight (Feed.ViewThread note))
-            Cmd.ofMsg (SearchMsg (Search.Shown what))
+            openFrom account SearchPage (Feed.OpenRight (Feed.ViewThread note))
+            Cmd.ofMsg (SearchMsg (account, Search.Shown what))
         ]
 
-    /// A profile Search found, opened in Home as its author's page
-    let private openFoundProfile (author: AuthorId) (relays: string list) (model: Model) =
+    /// A profile an account's Search found, opened in Home as its author's page
+    let private openFoundProfile (account: AuthorId) (author: AuthorId) (relays: string list) (model: Model) =
         let name =
             DomainStore.getCachedProfile author model.Store
             |> Option.bind (fun cached -> Domain.Profile.displayName cached.Profile)
@@ -1467,17 +1481,17 @@ module App =
         withHints (AuthorId.toHex author) relays model,
         Cmd.batch [
             // Right of Search, which stays to search again
-            openFrom SearchPage (Feed.OpenRight (Feed.ViewAuthor author))
-            Cmd.ofMsg (SearchMsg (Search.Shown name))
+            openFrom account SearchPage (Feed.OpenRight (Feed.ViewAuthor author))
+            Cmd.ofMsg (SearchMsg (account, Search.Shown name))
         ]
 
-    /// Asks the relays for what Search names, once: the ones the app reads, the ones the code
-    /// named and the author's write relays. A lookup still running is replaced.
-    let private lookUp (target: Search.Target) filter (relays: string list) (author: AuthorId option) (model: Model) =
-        model.Lookup |> Option.iter (fun lookup -> NdkClient.unsubscribe lookup.Subscription model.Ndk)
+    /// Asks the relays for what an account's Search names, once: the ones the app reads, the
+    /// ones the code named and the author's write relays. A lookup still running is replaced.
+    let private lookUp (session: Session) (target: Search.Target) filter (relays: string list) (author: AuthorId option) (model: Model) =
+        session.Lookup |> Option.iter (fun lookup -> NdkClient.unsubscribe lookup.Subscription model.Ndk)
         let relays = relays @ writeRelaysOf author model |> List.distinct
-        let subscription = subscribeLookup model.Ndk (currentAccount model) relays filter
-        { model with Lookup = Some { Subscription = subscription; Target = target; Relays = relays } },
+        let subscription = subscribeLookup model.Ndk (Some session.Account) relays filter
+        withSession { session with Lookup = Some { Subscription = subscription; Target = target; Relays = relays } } model,
         // Relays that never answer would leave Search looking
         UICmd.ofAsyncPerform (fun () -> Async.Sleep 15000) () (fun () -> LookupEnded subscription)
 
@@ -1491,9 +1505,10 @@ module App =
     /// The newest notes of a list that Ndk holds, posted until a time if there is one. Ndk does
     /// not pass on again what it already received, for the feed or a thread, so the list reads
     /// it from here. Of the kinds the list shows (`noteListKinds`): an author's reposts too.
-    let private storedNotesOf (source: NoteSource) (until: DateTime option) (model: Model) =
+    let private storedNotesOf (account: AuthorId option) (source: NoteSource) (until: DateTime option) (model: Model) =
+        // For an account's Articles page, whom it follows
         let followed =
-            Navigation.currentAccount model.Navigation |> Option.map _.Following |> Option.defaultValue []
+            account |> Option.bind (fun account -> accountOf account model) |> Option.map _.Following |> Option.defaultValue []
         // What relays cannot tell, of what the filter finds
         let belongs (event: Event) =
             match source with
@@ -1528,73 +1543,74 @@ module App =
         |> List.truncate NoteList.pageSize
         |> List.map (fun event -> toFeedEvent (NdkClient.seenOn event.Id model.Ndk) event)
 
-    /// A list's message, for what shows it: a column of Home's, or the Articles page (None)
-    let private toNoteList (column: int option) (msg: NoteList.Msg) =
-        match column with
-        | Some column -> HomeMsg (Home.NotesMsg (column, msg))
-        | None -> ArticlesMsg msg
+    /// A list's message, for what shows it: a column of Home's, or an account's Articles page
+    let private toNoteList (load: NotesLoad) (msg: NoteList.Msg) =
+        match load.Column, load.Account with
+        | Some column, _ -> Cmd.ofMsg (HomeMsg (Home.NotesMsg (column, msg)))
+        | None, Some account -> Cmd.ofMsg (ArticlesMsg (account, msg))
+        | None, None -> Cmd.none
 
-    /// Notes for a list of notes, in a column of Home's or the Articles page (None). The feed
+    /// Notes for a list of notes, in a column of Home's or an account's Articles page. The feed
     /// caches them, as it does a thread's, so its cards can show them.
-    let private notesFound (column: int option) (source: NoteSource) (notes: FeedEvent list) =
+    let private notesFound (load: NotesLoad) (notes: FeedEvent list) =
         if notes.IsEmpty then Cmd.none
         else
             // The feed caches what their reposts hold (`Feed.withHeldNote`)
             Cmd.batch [
                 Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ThreadNotesReceived notes)))
-                Cmd.ofMsg (toNoteList column (NoteList.NotesFound (source, notes)))
+                toNoteList load (NoteList.NotesFound (load.Source, notes))
             ]
 
-    /// What a list of notes asked the relays for with this subscription: a column's, or the
-    /// Articles page's
+    /// What a list of notes asked the relays for with this subscription: a column's, or an
+    /// account's Articles page's
     let private notesLoadOf (subscription: SubscriptionId) (model: Model) =
-        Option.toList model.ArticlesLoad @ List.ofSeq model.NotesLoads.Values
+        (model.Sessions.Values |> Seq.choose _.ArticlesLoad |> List.ofSeq) @ List.ofSeq model.NotesLoads.Values
         |> List.tryFind (fun load -> load.Subscription = subscription)
 
-    let private handleSearchExternal (extMsg: Search.ExternalMsg) (model: Model) =
-        match extMsg with
-        | Search.NoOp -> model, Cmd.none
-        | Search.Find (Search.Profile (author, relays)) ->
-            openFoundProfile author relays model
-        | Search.Find (Search.Nip05 identifier) ->
+    let private handleSearchExternal (account: AuthorId) (extMsg: Search.ExternalMsg) (model: Model) =
+        match extMsg, sessionOf account model with
+        | Search.NoOp, _ | _, None -> model, Cmd.none
+        | Search.Find (Search.Profile (author, relays)), _ ->
+            openFoundProfile account author relays model
+        | Search.Find (Search.Nip05 identifier), _ ->
             model,
             UICmd.ofAsyncPerform lookupNip05 identifier (function
-                | Ok author -> SearchMsg (Search.Nip05Resolved (identifier, author))
-                | Error error -> SearchMsg (Search.SearchFailed error))
-        | Search.Find (Search.Address (Kind.Metadata, author, _, relays)) ->
+                | Ok author -> SearchMsg (account, Search.Nip05Resolved (identifier, author))
+                | Error error -> SearchMsg (account, Search.SearchFailed error))
+        | Search.Find (Search.Address (Kind.Metadata, author, _, relays)), _ ->
             // A profile's address: its page shows it
-            openFoundProfile author relays model
-        | Search.Find (Search.Note (eventId, relays, author) as target) ->
+            openFoundProfile account author relays model
+        | Search.Find (Search.Note (eventId, relays, author) as target), Some session ->
             // Ndk does not pass on the events it stored when relays send them again
             match NdkClient.tryEvent eventId model.Ndk with
-            | Some event -> withHints (EventId.toHex eventId) relays model, openFoundNote model "the note" (toFeedEvent (NdkClient.seenOn event.Id model.Ndk) event)
-            | None -> lookUp target (noteFilter eventId) relays author model
-        | Search.Find (Search.Address (kind, author, identifier, relays) as target) ->
+            | Some event -> withHints (EventId.toHex eventId) relays model, openFoundNote account model "the note" (toFeedEvent (NdkClient.seenOn event.Id model.Ndk) event)
+            | None -> lookUp session target (noteFilter eventId) relays author model
+        | Search.Find (Search.Address (kind, author, identifier, relays) as target), Some session ->
             // The newest version Ndk holds
             match NdkClient.tryLatest kind author identifier model.Ndk with
-            | Some event -> withHints (EventId.toHex event.Id) relays model, openFoundNote model "the event" (toFeedEvent (NdkClient.seenOn event.Id model.Ndk) event)
-            | None -> lookUp target (addressFilter kind author identifier) relays (Some author) model
-        | Search.Find (Search.Words text) ->
+            | Some event -> withHints (EventId.toHex event.Id) relays model, openFoundNote account model "the event" (toFeedEvent (NdkClient.seenOn event.Id model.Ndk) event)
+            | None -> lookUp session target (addressFilter kind author identifier) relays (Some author) model
+        | Search.Find (Search.Words text), Some session ->
             // On the account's search relays (its kind 10007, or the one Ndk stored while the
             // relays answer), else on the configuration's. A search still running is replaced.
-            model.WordsSearch |> Option.iter (fun search -> NdkClient.unsubscribe search model.Ndk)
+            session.WordsSearch |> Option.iter (fun search -> NdkClient.unsubscribe search model.Ndk)
             let relays =
-                match RelayTagList.relays model.Settings.SearchRelays with
+                match RelayTagList.relays session.Settings.SearchRelays with
                 | [] -> model.Config.SearchRelays
                 | listed -> listed
-            let subscription = subscribeSearch model.Ndk (currentAccount model) relays text
+            let subscription = subscribeSearch model.Ndk (Some account) relays text
             // Before any result arrives
-            let search, _ = Search.update (Search.WordsSearched (text, relays)) model.Search
-            { model with WordsSearch = Some subscription; Search = search },
+            let search, _ = Search.update (Search.WordsSearched (text, relays)) session.Search
+            withSession { session with WordsSearch = Some subscription; Search = search } model,
             // Relays that never answer would leave Search searching
             UICmd.ofAsyncPerform (fun () -> Async.Sleep 15000) () (fun () -> WordsSearchEnded subscription)
-        | Search.OpenAuthor (author, opening) ->
-            model, openFrom SearchPage (Feed.placed opening (Feed.ViewAuthor author))
-        | Search.OpenRelaySettings opening ->
+        | Search.OpenAuthor (author, opening), _ ->
+            model, openFrom account SearchPage (Feed.placed opening (Feed.ViewAuthor author))
+        | Search.OpenRelaySettings opening, _ ->
             model,
             Cmd.batch [
-                Cmd.ofMsg (SettingsMsg (Settings.SwitchTab Settings.RelaysTab))
-                showPage SearchPage opening SettingsPage model ]
+                Cmd.ofMsg (SettingsMsg (account, Settings.SwitchTab Settings.RelaysTab))
+                showPage account SearchPage opening SettingsPage model ]
 
     /// Writes the settings file, and says when it could not
     let private saveSettings (file: string) (saved: SettingsStore.Saved) =
@@ -1609,34 +1625,35 @@ module App =
     /// mute list or its bookmarks, with its private items encrypted for it alone. To the shared
     /// relays and the account's write relays (publishEvent's outbox), where its other clients look
     /// for it. `shown` tells its page what became of it.
-    let private publishPrivateList (model: Model) (kind: Kind) (what: string) (shown: string -> Msg) (change: PrivateList.Change) =
-        match Navigation.currentAccount model.Navigation with
+    let private publishPrivateList (model: Model) (account: AuthorId) (kind: Kind) (what: string) (shown: string -> Msg) (change: PrivateList.Change) =
+        match accountOf account model with
         | Some { SecretKey = Some secret } ->
-            let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
+            let enabledRelays = model.AppSettings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
             let notSent = Cmd.ofMsg (shown "Not published: there is no relay to send it to.")
-            let bits = accountProofOfWork model
+            let bits = accountProofOfWork account model
             let content = PrivateItems.encrypt secret change.Private
             Cmd.batch [
                 if bits > 0 then
                     Cmd.ofMsg (shown $"Computing its proof of work ({bits} bits) before publishing it…")
-                publish model what (ReplaceableList (kind, change.Public, content, change.PublishedAt)) bits enabledRelays notSent
+                publish model account what (ReplaceableList (kind, change.Public, content, change.PublishedAt)) bits enabledRelays notSent
             ]
         | _ ->
             Cmd.ofMsg (shown "Not published: the account has no secret key here.")
 
     /// The newest event of a kind of the account's that Ndk holds (one of its lists), shown in
     /// Event Info: published from here or by a relay
-    let private inspectAccountList (from: AppPage) (opening: Opening) (model: Model) (kind: Kind) =
-        match currentAccount model with
+    let private inspectAccountList (account: AuthorId) (from: AppPage) (opening: Opening) (model: Model) (kind: Kind) =
+        match Some account with
         | Some account ->
             NdkClient.tryLatest kind account "" model.Ndk
-            |> Option.map (fun event -> inspectInHome from opening model event.Id)
+            |> Option.map (fun event -> inspectInHome account from opening model event.Id)
             |> Option.defaultValue Cmd.none
         | None -> Cmd.none
 
-    let private handleSettingsExternal (model: Model) (extMsg: Settings.ExternalMsg) =
+    /// What the app's settings ask: the shared relays connected or not, the pictures shown, a
+    /// relay's page. Their other changes are kept by the AppSettingsMsg branch of update.
+    let private handleAppSettingsExternal (model: Model) (extMsg: Settings.ExternalMsg) =
         match extMsg with
-        | Settings.NoOp -> Cmd.none
         | Settings.ConnectToRelay url ->
             // Ndk sends its open subscriptions (account metadata, feeds) to the relay once it connects.
             match NdkClient.connect url model.Ndk with
@@ -1644,86 +1661,104 @@ module App =
                 Cmd.ofMsg (SetStatusMessage $"Connecting to {url}...")
             | Error error ->
                 Cmd.batch [
-                    Cmd.ofMsg (SettingsMsg (Settings.RelaysMsg (Relays.RelayStatusChanged (url, RelayError error))))
+                    Cmd.ofMsg (AppSettingsMsg (Settings.RelaysMsg (Relays.RelayStatusChanged (url, RelayError error))))
                     Cmd.ofMsg (SetStatusMessage error)
                 ]
         | Settings.DisconnectFromRelay url ->
             NdkClient.disconnect url model.Ndk
             Cmd.ofMsg (SetStatusMessage $"Disconnecting from {url}...")
         | Settings.OpenRelay (url, opening) ->
-            // Its page is a column of Home's: in place of Settings, or right of it
-            openFrom SettingsPage (Feed.placed opening (Feed.ViewRelay url))
-        | Settings.SecretKeyEntered secret ->
-            let keyOwner = SecretKey.getPubKey secret
-            match Navigation.currentAccount model.Navigation with
-            // Its key would be lost when the visit ends: the account is added for that
-            | Some _ when model.Navigation.Visit.IsSome ->
-                let refusal = "This account is only visited, not added. To publish with it, add it with its nsec in the account switcher."
-                Cmd.ofMsg (SettingsMsg (Settings.SecretKeyRefused refusal))
-            | Some account when AuthorId.equals keyOwner account.PublicKey ->
-                Cmd.batch [
-                    Cmd.ofMsg (SetAccountSecretKey (Some secret))
-                    Cmd.ofMsg (SettingsMsg Settings.SecretKeyAccepted)
-                    Cmd.ofMsg (SetStatusMessage "Secret key loaded: you can publish")
-                ]
-            | Some account ->
-                let refusal = $"This key belongs to {formatAuthorId keyOwner}, not to the current account ({formatAuthorId account.PublicKey})."
-                Cmd.ofMsg (SettingsMsg (Settings.SecretKeyRefused refusal))
-            | None ->
-                Cmd.ofMsg (SettingsMsg (Settings.SecretKeyRefused "There is no account to use the key with yet."))
-        | Settings.SecretKeyForgotten ->
-            Cmd.batch [
-                Cmd.ofMsg (SetAccountSecretKey None)
-                Cmd.ofMsg (SetStatusMessage "Secret key forgotten")
-            ]
+            // Its page is a column of Home's: in place of the app's settings, or right of it
+            let placement =
+                match Home.columnOfAppSettings model.Home with
+                | Some column -> Home.InColumn column
+                | None -> Home.AtEnd
+            Cmd.ofMsg (HomeMsg (Home.feedMsgAt placement (Feed.placed opening (Feed.ViewRelay url))))
         | Settings.PicturesChanged pictures ->
             NdkClient.setProfilePictureDownloads (pictures.ProfilePictures = DisplayAndCache) model.Ndk
             let saved = saveSettings model.SettingsFile { Pictures = pictures; ProofOfWork = model.ProofOfWork; WithoutClientTag = model.WithoutClientTag }
             // The feed's copy draws the notes
             Cmd.batch [ saved; Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.PicturesChanged pictures))) ]
+        // The app's settings change nothing of an account's
+        | _ -> Cmd.none
+
+    /// What an account's Settings ask: its lists changed, published or broadcast, its secret key,
+    /// the pages it opens
+    let private handleSettingsExternal (account: AuthorId) (model: Model) (extMsg: Settings.ExternalMsg) =
+        let settings = sessionOf account model |> Option.map _.Settings |> Option.defaultValue model.AppSettings
+        // The account's lists
+        let toMediaServers, toFollows, toAccountRelays, toProfileEditor, toMessageRelays, toSearchRelays, toMutes =
+            toMediaServers account, toFollows account, toAccountRelays account, toProfileEditor account,
+            toMessageRelays account, toSearchRelays account, toMutes account
+        match extMsg with
+        | Settings.NoOp -> Cmd.none
+        | Settings.ConnectToRelay _ | Settings.DisconnectFromRelay _ | Settings.PicturesChanged _ ->
+            handleAppSettingsExternal model extMsg
+        | Settings.OpenRelay (url, opening) ->
+            // Its page is a column of Home's: in place of Settings, or right of it
+            openFrom account SettingsPage (Feed.placed opening (Feed.ViewRelay url))
+        | Settings.SecretKeyEntered secret ->
+            let keyOwner = SecretKey.getPubKey secret
+            match accountOf account model with
+            | Some shown when AuthorId.equals keyOwner shown.PublicKey ->
+                Cmd.batch [
+                    Cmd.ofMsg (SetAccountSecretKey (account, Some secret))
+                    Cmd.ofMsg (SettingsMsg (account, Settings.SecretKeyAccepted))
+                    Cmd.ofMsg (SetStatusMessage "Secret key loaded: you can publish")
+                ]
+            | Some shown ->
+                let refusal = $"This key belongs to {formatAuthorId keyOwner}, not to this account ({formatAuthorId shown.PublicKey})."
+                Cmd.ofMsg (SettingsMsg (account, Settings.SecretKeyRefused refusal))
+            | None ->
+                Cmd.ofMsg (SettingsMsg (account, Settings.SecretKeyRefused "There is no account to use the key with yet."))
+        | Settings.SecretKeyForgotten ->
+            Cmd.batch [
+                Cmd.ofMsg (SetAccountSecretKey (account, None))
+                Cmd.ofMsg (SetStatusMessage "Secret key forgotten")
+            ]
         // The SettingsMsg branch of update keeps it, as it changes the model
         | Settings.ProofOfWorkChanged _ | Settings.NamesClientChanged _ | Settings.ApplicationsChanged _ | Settings.SaveSpamRules _ | Settings.ReloadSpamRules -> Cmd.none
         | Settings.MediaServersChanged (tags, content, publishedAt) ->
-            match Navigation.currentAccount model.Navigation with
+            match accountOf account model with
             | Some { SecretKey = Some _ } ->
                 // Ndk keeps what it publishes, and sends it to the relays that are not connected
                 // yet once they are: the list is not lost when it is changed offline
-                let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
+                let enabledRelays = model.AppSettings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
                 let notSent = Cmd.ofMsg (toMediaServers (MediaServers.DeliveryChanged "Not published: there is no relay to send it to."))
-                let bits = accountProofOfWork model
+                let bits = accountProofOfWork account model
                 Cmd.batch [
                     if bits > 0 then
                         Cmd.ofMsg (toMediaServers (MediaServers.DeliveryChanged $"Computing its proof of work ({bits} bits) before publishing it…"))
-                    publish model mediaServersWhat (ReplaceableList (Kind.BlossomServerList, tags, content, publishedAt)) bits enabledRelays notSent
+                    publish model account mediaServersWhat (ReplaceableList (Kind.BlossomServerList, tags, content, publishedAt)) bits enabledRelays notSent
                 ]
             | _ ->
                 Cmd.ofMsg (toMediaServers (MediaServers.DeliveryChanged "Not published: the account has no secret key here."))
         | Settings.FollowListChanged (tags, content, publishedAt) ->
-            match Navigation.currentAccount model.Navigation with
+            match accountOf account model with
             | Some { PublicKey = account; SecretKey = Some _ } ->
                 // To the enabled relays too, connected or not, as the list of media servers
-                let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
+                let enabledRelays = model.AppSettings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
                 let notSent = Cmd.ofMsg (toFollows (Follows.DeliveryChanged "Not published: there is no relay to send it to."))
-                let bits = accountProofOfWork model
+                let bits = accountProofOfWork account model
                 Cmd.batch [
                     // The feed and the author pages go by the new list at once: Ndk does not pass
                     // on what is published from here
                     Cmd.ofMsg (NostrContactsReceived (account, FollowList.follows tags |> List.map _.Author))
                     if bits > 0 then
                         Cmd.ofMsg (toFollows (Follows.DeliveryChanged $"Computing its proof of work ({bits} bits) before publishing it…"))
-                    publish model followListWhat (ReplaceableList (Kind.Contacts, tags, content, publishedAt)) bits enabledRelays notSent
+                    publish model account followListWhat (ReplaceableList (Kind.Contacts, tags, content, publishedAt)) bits enabledRelays notSent
                 ]
             | _ ->
                 Cmd.ofMsg (toFollows (Follows.DeliveryChanged "Not published: the account has no secret key here."))
         | Settings.BroadcastFollowList ->
-            match currentAccount model with
+            match Some account with
             | Some account ->
                 // The list as published, signed already: no key is needed to send it again
                 let latest =
                     NdkClient.tryLatest Kind.Contacts account "" model.Ndk
-                match latest, model.Settings.Follows.List.PublishedAt with
+                match latest, settings.Follows.List.PublishedAt with
                 | Some event, Some shown when event.CreatedAt >= shown ->
-                    let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
+                    let enabledRelays = model.AppSettings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
                     let accountRelays =
                         NdkClient.tryUser account model.Ndk
                         |> Option.map (fun user -> user.Relays |> List.map (fun (uri, _) -> uri.OriginalString))
@@ -1734,12 +1769,12 @@ module App =
                     Cmd.ofMsg (toFollows (Follows.DeliveryChanged "Not sent: the list shown is still being published. Broadcast it once it is."))
             | None -> Cmd.none
         | Settings.ProfileChanged (content, tags, publishedAt) ->
-            match Navigation.currentAccount model.Navigation with
+            match accountOf account model with
             | Some { PublicKey = account; SecretKey = Some _ } ->
                 // To the enabled relays too, connected or not, as the lists
-                let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
+                let enabledRelays = model.AppSettings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
                 let notSent = Cmd.ofMsg (toProfileEditor (ProfileEditor.DeliveryChanged "Not published: there is no relay to send it to."))
-                let bits = accountProofOfWork model
+                let bits = accountProofOfWork account model
                 Cmd.batch [
                     // The app draws the new profile at once: Ndk does not pass on what is published
                     // from here. As a stored one: Ndk downloads the pictures of the profiles relays
@@ -1749,19 +1784,19 @@ module App =
                     | Error _ -> ()
                     if bits > 0 then
                         Cmd.ofMsg (toProfileEditor (ProfileEditor.DeliveryChanged $"Computing its proof of work ({bits} bits) before publishing it…"))
-                    publish model profileWhat (ReplaceableList (Kind.Metadata, tags, content, publishedAt)) bits enabledRelays notSent
+                    publish model account profileWhat (ReplaceableList (Kind.Metadata, tags, content, publishedAt)) bits enabledRelays notSent
                 ]
             | _ ->
                 Cmd.ofMsg (toProfileEditor (ProfileEditor.DeliveryChanged "Not published: the account has no secret key here."))
         | Settings.BroadcastProfile ->
-            match currentAccount model with
+            match Some account with
             | Some account ->
                 // The profile as published, signed already: no key is needed to send it again
                 let latest =
                     NdkClient.tryLatest Kind.Metadata account "" model.Ndk
-                match latest, model.Settings.ProfileEditor.Profile.PublishedAt with
+                match latest, settings.ProfileEditor.Profile.PublishedAt with
                 | Some event, Some shown when event.CreatedAt >= shown ->
-                    let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
+                    let enabledRelays = model.AppSettings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
                     let accountRelays =
                         NdkClient.tryUser account model.Ndk
                         |> Option.map (fun user -> user.Relays |> List.map (fun (uri, _) -> uri.OriginalString))
@@ -1772,82 +1807,82 @@ module App =
                     Cmd.ofMsg (toProfileEditor (ProfileEditor.DeliveryChanged "Not sent: the profile shown is still being published. Broadcast it once it is."))
             | None -> Cmd.none
         | Settings.UploadProfilePicture (field, id, media) ->
-            uploadToMediaServers model media (fun result ->
+            uploadToMediaServers model account media (fun result ->
                 toProfileEditor (ProfileEditor.PictureUploaded (field, id, result |> Result.map _.Url)))
         | Settings.OpenAuthor (author, opening) ->
-            openFrom SettingsPage (Feed.placed opening (Feed.ViewAuthor author))
+            openFrom account SettingsPage (Feed.placed opening (Feed.ViewAuthor author))
         | Settings.Open feedMsg ->
-            openFrom SettingsPage feedMsg
+            openFrom account SettingsPage feedMsg
         | Settings.ShowList (eventId, opening) ->
-            showInHome SettingsPage opening model Feed.ViewList eventId
+            showInHome account SettingsPage opening model Feed.ViewList eventId
         | Settings.Inspect (eventId, opening) ->
-            inspectInHome SettingsPage opening model eventId
+            inspectInHome account SettingsPage opening model eventId
         | Settings.InspectList (kind, opening) ->
-            inspectAccountList SettingsPage opening model kind
+            inspectAccountList account SettingsPage opening model kind
         | Settings.RelayListChanged (tags, content, publishedAt) ->
-            match Navigation.currentAccount model.Navigation with
+            match accountOf account model with
             | Some { PublicKey = account; SecretKey = Some _ } ->
                 // To the shared relays, and to the relays of the list before and after the change:
                 // a relay taken out learns of it too. Ndk connects the new ones and closes the others
                 // once the list is published, as for a list a relay sends.
-                let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
+                let enabledRelays = model.AppSettings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
                 let listed (tags: Tag list) = RelayList.relays tags |> List.map _.Url
-                let relays = enabledRelays @ listed model.Settings.AccountRelays.List.Tags @ listed tags
+                let relays = enabledRelays @ listed settings.AccountRelays.List.Tags @ listed tags
                 let notSent = Cmd.ofMsg (toAccountRelays (AccountRelays.DeliveryChanged "Not published: there is no relay to send it to."))
-                let bits = accountProofOfWork model
+                let bits = accountProofOfWork account model
                 Cmd.batch [
                     // The pages that show the account's relays go by the new list at once
                     Cmd.ofMsg (NostrRelayListReceived (account, listed tags))
                     if bits > 0 then
                         Cmd.ofMsg (toAccountRelays (AccountRelays.DeliveryChanged $"Computing its proof of work ({bits} bits) before publishing it…"))
-                    publish model relayListWhat (ReplaceableList (Kind.RelayList, tags, content, publishedAt)) bits relays notSent
+                    publish model account relayListWhat (ReplaceableList (Kind.RelayList, tags, content, publishedAt)) bits relays notSent
                 ]
             | _ ->
                 Cmd.ofMsg (toAccountRelays (AccountRelays.DeliveryChanged "Not published: the account has no secret key here."))
         | Settings.MessageRelaysChanged (tags, content, publishedAt) ->
-            match Navigation.currentAccount model.Navigation with
+            match accountOf account model with
             | Some { PublicKey = account; SecretKey = Some _ } ->
                 // To the shared relays and the account's write relays (publishEvent's outbox),
                 // where others look for it, and to the relays of the list before and after
-                let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
-                let relays = enabledRelays @ RelayTagList.relays model.Settings.MessageRelays @ PrivateMessage.Relays.relays tags
+                let enabledRelays = model.AppSettings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
+                let relays = enabledRelays @ RelayTagList.relays settings.MessageRelays @ PrivateMessage.Relays.relays tags
                 let notSent = Cmd.ofMsg (toMessageRelays (RelayTagList.DeliveryChanged "Not published: there is no relay to send it to."))
-                let bits = accountProofOfWork model
+                let bits = accountProofOfWork account model
                 Cmd.batch [
                     // The account's gift wraps are asked of the new relays at once
                     Cmd.ofMsg (MessageRelaysListed (account, PrivateMessage.Relays.relays tags))
                     if bits > 0 then
                         Cmd.ofMsg (toMessageRelays (RelayTagList.DeliveryChanged $"Computing its proof of work ({bits} bits) before publishing it…"))
-                    publish model messageRelaysWhat (ReplaceableList (Kind.DirectMessageRelays, tags, content, publishedAt)) bits relays notSent
+                    publish model account messageRelaysWhat (ReplaceableList (Kind.DirectMessageRelays, tags, content, publishedAt)) bits relays notSent
                 ]
             | _ ->
                 Cmd.ofMsg (toMessageRelays (RelayTagList.DeliveryChanged "Not published: the account has no secret key here."))
         | Settings.MuteListChanged change ->
-            publishPrivateList model Kind.MuteList muteListWhat (MuteEditor.DeliveryChanged >> toMutes) change
+            publishPrivateList model account Kind.MuteList muteListWhat (MuteEditor.DeliveryChanged >> toMutes) change
         | Settings.SearchRelaysChanged (tags, content, publishedAt) ->
-            match Navigation.currentAccount model.Navigation with
+            match accountOf account model with
             | Some { SecretKey = Some _ } ->
                 // To the shared relays and the account's write relays (publishEvent's outbox),
                 // where its other clients look for it
-                let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
+                let enabledRelays = model.AppSettings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
                 let notSent = Cmd.ofMsg (toSearchRelays (RelayTagList.DeliveryChanged "Not published: there is no relay to send it to."))
-                let bits = accountProofOfWork model
+                let bits = accountProofOfWork account model
                 Cmd.batch [
                     if bits > 0 then
                         Cmd.ofMsg (toSearchRelays (RelayTagList.DeliveryChanged $"Computing its proof of work ({bits} bits) before publishing it…"))
-                    publish model searchRelaysWhat (ReplaceableList (Kind.SearchRelays, tags, content, publishedAt)) bits enabledRelays notSent
+                    publish model account searchRelaysWhat (ReplaceableList (Kind.SearchRelays, tags, content, publishedAt)) bits enabledRelays notSent
                 ]
             | _ ->
                 Cmd.ofMsg (toSearchRelays (RelayTagList.DeliveryChanged "Not published: the account has no secret key here."))
         | Settings.BroadcastRelayList ->
-            match currentAccount model with
+            match Some account with
             | Some account ->
                 // The list as published, signed already: no key is needed to send it again
                 let latest =
                     NdkClient.tryLatest Kind.RelayList account "" model.Ndk
-                match latest, model.Settings.AccountRelays.List.PublishedAt with
+                match latest, settings.AccountRelays.List.PublishedAt with
                 | Some event, Some shown when event.CreatedAt >= shown ->
-                    let enabledRelays = model.Settings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
+                    let enabledRelays = model.AppSettings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
                     let listed = RelayList.relays event.Tags |> List.map _.Url
                     let notSent = Cmd.ofMsg (toAccountRelays (AccountRelays.DeliveryChanged "Not sent: there is no relay to send it to."))
                     publishEvent model relayListWhat event (enabledRelays @ listed) notSent
@@ -1870,7 +1905,7 @@ module App =
 
         // Profile pictures are read from disk only when they are cached there (Settings > Content):
         // otherwise they load from their URLs as they are drawn
-        let caches = model.Settings.Pictures.ProfilePictures = DisplayAndCache
+        let caches = model.AppSettings.Pictures.ProfilePictures = DisplayAndCache
 
         let domainProfile = Domain.Profile.fromNostrProfile author profile
         // A new picture drops the bytes of the old one (CachedProfile.updateProfile)
@@ -1932,20 +1967,18 @@ module App =
 
         { model with Store = newStore; Home = newHome; Navigation = newNavigation }, Cmd.none
 
-    /// What the Messages page asks of the account shown
-    let rec private handleMessagesExternal (model: Model) (extMsg: Messages.ExternalMsg) : Model * Cmd<Msg> =
+    /// What an account's Messages page asks
+    let rec private handleMessagesExternal (account: AuthorId) (model: Model) (extMsg: Messages.ExternalMsg) : Model * Cmd<Msg> =
+        let toMessages msg = MessagesMsg (account, msg)
         match extMsg with
         | Messages.SendMessage (members, content) ->
-            let model, sent, cmd = sendMessage members content model
-            let model, sentCmd = handleMessagesExternals sent model
+            let model, sent, cmd = sendMessage account members content model
+            let model, sentCmd = handleMessagesExternals account sent model
             model, Cmd.batch [ cmd; sentCmd ]
-        | Messages.ReadChanged read ->
-            match model.Messages.Account with
-            | Some account -> saveMessagesRead account read model
-            | None -> model, Cmd.none
+        | Messages.ReadChanged read -> saveMessagesRead account read model
         | Messages.RelaysWanted authors ->
             let known = knownMessageRelays authors model
-            let model, _, searchCmd = searchMessageRelays authors model
+            let model, _, searchCmd = searchMessageRelays account authors model
             model,
             Cmd.batch [
                 if not known.IsEmpty then Cmd.ofMsg (toMessages (Messages.RelaysFound known))
@@ -1959,23 +1992,26 @@ module App =
                 for address in addresses ->
                     UICmd.ofAsyncPerform lookupNip05 address (fun found -> toMessages (Messages.AddressResolved (address, found)))
             ]
-        | Messages.OpenAuthor (author, opening) -> model, openFrom MessagesPage (Feed.placed opening (Feed.ViewAuthor author))
+        | Messages.OpenAuthor (author, opening) -> model, openFrom account MessagesPage (Feed.placed opening (Feed.ViewAuthor author))
         | Messages.OpenRelaySettings opening ->
             model,
             Cmd.batch [
-                Cmd.ofMsg (SettingsMsg (Settings.SwitchTab Settings.RelaysTab))
-                showPage MessagesPage opening SettingsPage model ]
+                Cmd.ofMsg (SettingsMsg (account, Settings.SwitchTab Settings.RelaysTab))
+                showPage account MessagesPage opening SettingsPage model ]
 
-    and private handleMessagesExternals (extMsgs: Messages.ExternalMsg list) (model: Model) =
+    and private handleMessagesExternals (account: AuthorId) (extMsgs: Messages.ExternalMsg list) (model: Model) =
         extMsgs
         |> List.fold (fun (model, cmds) extMsg ->
-            let model, cmd = handleMessagesExternal model extMsg
+            let model, cmd = handleMessagesExternal account model extMsg
             model, cmd :: cmds) (model, [])
         |> fun (model, cmds) -> model, Cmd.batch (List.rev cmds)
 
-    let private updateMessages (msg: Messages.Msg) (model: Model) =
-        let updated, extMsgs = Messages.update msg model.Messages
-        handleMessagesExternals extMsgs { model with Messages = updated }
+    let private updateMessages (account: AuthorId) (msg: Messages.Msg) (model: Model) =
+        match sessionOf account model with
+        | Some session ->
+            let updated, extMsgs = Messages.update msg session.Messages
+            handleMessagesExternals account extMsgs (withSession { session with Messages = updated } model)
+        | None -> model, Cmd.none
 
     /// Notes wanted for the feed's cache, which draws them, and not for the feed: those Ndk holds
     /// go there at once, and `fetch` asks the relays for the others. Those the cache has are not
@@ -1991,23 +2027,32 @@ module App =
             let heldKeys = held |> List.map (fun event -> EventId.toBytes event.Id) |> Set.ofList
             wanted
             |> List.filter (fun eventId -> not (heldKeys.Contains (EventId.toBytes eventId)))
-            |> fetch model.Ndk (currentAccount model)
+            |> fetch model.Ndk (cacheOwner model)
             if held.IsEmpty then Cmd.none
             else
                 let notes = held |> List.map (fun event -> toFeedEvent (NdkClient.seenOn event.Id model.Ndk) event)
                 Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ThreadNotesReceived notes)))
 
-    /// What the Bookmarks page asks for
-    let private handleBookmarksExternal (model: Model) (extMsg: Bookmarks.ExternalMsg) =
+    /// What an account's Bookmarks page asks for
+    let private handleBookmarksExternal (account: AuthorId) (model: Model) (extMsg: Bookmarks.ExternalMsg) =
         match extMsg with
         | Bookmarks.NoOp -> Cmd.none
         | Bookmarks.ListChanged change ->
-            publishPrivateList model Kind.Bookmarks bookmarksWhat (Bookmarks.DeliveryChanged >> BookmarksMsg) change
+            publishPrivateList model account Kind.Bookmarks bookmarksWhat (fun status -> BookmarksMsg (account, Bookmarks.DeliveryChanged status)) change
         | Bookmarks.NotesWanted items ->
             let notes = items |> List.choose (function BookmarkList.Item.Note id -> EventId.parse id |> Result.toOption | BookmarkList.Item.Article _ -> None)
             let articles = items |> List.choose (function BookmarkList.Item.Article address -> Some address | BookmarkList.Item.Note _ -> None)
             Cmd.batch [ cacheNotes fetchBookmarkedNotes notes model; cacheArticles fetchBookmarkedArticles (articles |> List.map (fun address -> address, [])) model ]
-        | Bookmarks.InspectList opening -> inspectAccountList BookmarksPage opening model Kind.Bookmarks
+        | Bookmarks.InspectList opening -> inspectAccountList account BookmarksPage opening model Kind.Bookmarks
+
+    /// The account a column of Home's acts as
+    let private columnAccount (column: int) (model: Model) =
+        model.Home.Columns |> List.tryFind (fun shown -> shown.Id = column) |> Option.bind Home.accountOf
+
+    /// A message for every account's Messages page: what one learns of someone's relays, any
+    /// of them may be writing to
+    let private toAllMessages (msg: Messages.Msg) (model: Model) =
+        model.Sessions.Values |> Seq.map (fun session -> Cmd.ofMsg (MessagesMsg (session.Account, msg))) |> List.ofSeq |> Cmd.batch
 
     let private updateModel (msg: Msg) (model: Model) : Model * Cmd<Msg> =
         match msg with
@@ -2020,11 +2065,11 @@ module App =
             let cmd = handleHomeExternal model extMsg
             { model with Home = newHome }, cmd
 
-        | MessagesMsg subMsg -> updateMessages subMsg model
+        | MessagesMsg (account, subMsg) -> updateMessages account subMsg model
 
         // Opened off the UI thread: each takes two key exchanges, and relays send hundreds at once
         | GiftWrapReceived (account, giftWrap) ->
-            if currentAccount model |> Option.exists (AuthorId.equals account) then
+            if (sessionOf account model).IsSome then
                 match secretOf account model with
                 | Some secret ->
                     let opened () = async {
@@ -2037,10 +2082,10 @@ module App =
                 model, Cmd.none
 
         | ChatMessagesOpened (account, messages, unopened, stored) ->
-            if currentAccount model |> Option.exists (AuthorId.equals account) then
-                let model, receivedCmd = updateMessages (Messages.Received messages) model
-                let model, unopenedCmd = if unopened > 0 then updateMessages (Messages.NotOpened unopened) model else model, Cmd.none
-                let model, loadedCmd = if stored then updateMessages Messages.Loaded model else model, Cmd.none
+            if (sessionOf account model).IsSome then
+                let model, receivedCmd = updateMessages account (Messages.Received messages) model
+                let model, unopenedCmd = if unopened > 0 then updateMessages account (Messages.NotOpened unopened) model else model, Cmd.none
+                let model, loadedCmd = if stored then updateMessages account Messages.Loaded model else model, Cmd.none
                 let authors = messages |> List.collect _.Members |> List.distinctBy AuthorId.toHex
                 model,
                 Cmd.batch [
@@ -2053,7 +2098,7 @@ module App =
                     yield! Feed.wantedBy (messages |> List.map _.Content) |> List.map (Home.FeedMsg >> HomeMsg >> Cmd.ofMsg)
                     match knownMessageRelays authors model with
                     | [] -> ()
-                    | known -> Cmd.ofMsg (toMessages (Messages.RelaysFound known))
+                    | known -> Cmd.ofMsg (MessagesMsg (account, Messages.RelaysFound known))
                 ]
             else
                 model, Cmd.none
@@ -2065,18 +2110,19 @@ module App =
                 match NdkClient.tryLatest Kind.DirectMessageRelays author "" model.Ndk with
                 | Some newest when Event.replaces newest event -> PrivateMessage.Relays.relays newest.Tags
                 | _ -> PrivateMessage.Relays.relays event.Tags
-            let isAccount = currentAccount model |> Option.exists (AuthorId.equals author)
-            let model = if isAccount then followMessageRelays author relays model else model
+            // An account's own: its Settings shows it, and its gift wraps are asked there
+            let ofAccount = (sessionOf author model).IsSome
+            let model = if ofAccount then followMessageRelays author relays model else model
             model,
             Cmd.batch [
-                if isAccount then
-                    Cmd.ofMsg (toMessageRelays (RelayTagList.ListReceived event))
-                Cmd.ofMsg (toMessages (Messages.RelaysFound [ author, relays ]))
+                if ofAccount then
+                    Cmd.ofMsg (toMessageRelays author (RelayTagList.ListReceived event))
+                toAllMessages (Messages.RelaysFound [ author, relays ]) model
             ]
 
         | MessageRelaysListed (account, relays) ->
             followMessageRelays account relays model,
-            Cmd.ofMsg (toMessages (Messages.RelaysFound [ account, relays ]))
+            toAllMessages (Messages.RelaysFound [ account, relays ]) model
 
         | MessageRelaysSearched subscription ->
             match model.MessageRelaysSearches |> Map.tryFind subscription with
@@ -2095,35 +2141,27 @@ module App =
                     |> List.fold (fun (model, cmds) message ->
                         let model, cmd = deliverMessage message true model
                         model, cmd :: cmds) (model, [])
-                model, Cmd.batch (Cmd.ofMsg (toMessages (Messages.RelaysFound found)) :: cmds)
+                model, Cmd.batch (toAllMessages (Messages.RelaysFound found) model :: cmds)
             | None -> model, Cmd.none
 
         // A picture, a mention, a hashtag, a quoted note... in a column of Home's, or over them
-        | FromMessages feedMsg -> model, openFrom MessagesPage feedMsg
+        | FromMessages (account, feedMsg) -> model, openFrom account MessagesPage feedMsg
 
-        | WriteTo author ->
-            let model, cmd = updateMessages (Messages.OpenWith [ author ]) model
+        | WriteTo (account, author) ->
+            let model, cmd = updateMessages account (Messages.OpenWith [ author ]) model
             model,
             Cmd.batch [
                 cmd
                 Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ProfilesWanted [ author ]))) ]
 
-        | NotificationsMsg subMsg ->
-            updateNotifications (currentAccount model) subMsg model
+        | NotificationsMsg (account, subMsg) ->
+            updateNotifications account subMsg model
 
         | NotificationReceived (account, notification) ->
-            // A notification of an account left a moment ago is dropped: Ndk stored its event,
-            // so the account finds it there when shown again
-            if currentAccount model |> Option.exists (AuthorId.equals account) then
-                receiveNotifications [ notification ] model
-            else
-                model, Cmd.none
+            receiveNotifications account [ notification ] model
 
         | StoredNotificationsFound (account, notifications) ->
-            if currentAccount model |> Option.exists (AuthorId.equals account) then
-                receiveNotifications notifications model
-            else
-                model, Cmd.none
+            receiveNotifications account notifications model
 
         | QueueNotifiedNotes eventIds ->
             // Notifications come one at a time from the relays: the notes asked for close in
@@ -2138,60 +2176,84 @@ module App =
         | FetchQueuedNotifiedNotes ->
             { model with NotifiedNotesToFetch = [] }, cacheNotes fetchNotifiedNotes model.NotifiedNotesToFetch model
 
-        | FromNotifications feedMsg ->
+        | FromNotifications (account, feedMsg) ->
             // What a card opens goes right of the column: a thread, an author's page..., or a picture
-            model, openFrom NotificationsPage feedMsg
+            model, openFrom account NotificationsPage feedMsg
 
-        | BookmarksMsg subMsg ->
-            let bookmarks, extMsg = Bookmarks.update subMsg model.Bookmarks
-            let model = { model with Bookmarks = bookmarks }
-            model, handleBookmarksExternal model extMsg
+        | BookmarksMsg (account, subMsg) ->
+            match sessionOf account model with
+            | Some session ->
+                let bookmarks, extMsg = Bookmarks.update subMsg session.Bookmarks
+                let model = withSession { session with Bookmarks = bookmarks } model
+                model, handleBookmarksExternal account model extMsg
+            | None -> model, Cmd.none
 
-        | FromBookmarks feedMsg ->
+        | FromBookmarks (account, feedMsg) ->
             // What a note card opens goes right of the column: a thread, an author's page..., or a picture
-            model, openFrom BookmarksPage feedMsg
+            model, openFrom account BookmarksPage feedMsg
 
-        | ArticlesMsg subMsg ->
-            let articles, extMsg = NoteList.update subMsg model.Articles
-            let model = { model with Articles = articles }
-            match extMsg with
-            | NoteList.NoOp -> model, Cmd.none
-            | NoteList.Load (_, until) -> model, Cmd.ofMsg (ArticlesWanted until)
+        | ArticlesMsg (account, subMsg) ->
+            match sessionOf account model with
+            | Some session ->
+                let articles, extMsg = NoteList.update subMsg session.Articles
+                let model = withSession { session with Articles = articles } model
+                match extMsg with
+                | NoteList.NoOp -> model, Cmd.none
+                | NoteList.Load (_, until) -> model, Cmd.ofMsg (ArticlesWanted (account, until))
+            | None -> model, Cmd.none
 
-        | FromArticles feedMsg ->
+        | FromArticles (account, feedMsg) ->
             // What an article's card opens goes right of the column: its thread, its author's page...
-            model, openFrom ArticlesPage feedMsg
+            model, openFrom account ArticlesPage feedMsg
 
-        | SearchMsg subMsg ->
-            let newSearch, extMsg = Search.update subMsg model.Search
-            handleSearchExternal extMsg { model with Search = newSearch }
+        | SearchMsg (account, subMsg) ->
+            match sessionOf account model with
+            | Some session ->
+                let newSearch, extMsg = Search.update subMsg session.Search
+                handleSearchExternal account extMsg (withSession { session with Search = newSearch } model)
+            | None -> model, Cmd.none
 
-        | SettingsMsg subMsg ->
-            let newSettings, extMsg = Settings.update subMsg model.Settings
-            match extMsg, currentAccount model with
-            // Kept for the account shown, and saved
-            | Settings.ProofOfWorkChanged bits, Some account ->
-                let proofOfWork = ProofOfWork.withAccount account bits model.ProofOfWork
-                { model with Settings = newSettings; ProofOfWork = proofOfWork },
-                saveSettings model.SettingsFile { Pictures = newSettings.Pictures; ProofOfWork = proofOfWork; WithoutClientTag = model.WithoutClientTag }
-            | Settings.NamesClientChanged withClient, Some account ->
-                let withoutClientTag = ClientTagChoice.withAccount account withClient model.WithoutClientTag
-                { model with Settings = newSettings; WithoutClientTag = withoutClientTag },
-                saveSettings model.SettingsFile { Pictures = newSettings.Pictures; ProofOfWork = model.ProofOfWork; WithoutClientTag = withoutClientTag }
+        | SettingsMsg (account, subMsg) ->
+            match sessionOf account model with
+            | Some session ->
+                let newSettings, extMsg = Settings.update subMsg session.Settings
+                let withSettings (model: Model) = withSession { session with Settings = newSettings } model
+                match extMsg with
+                // Kept for the account, and saved
+                | Settings.ProofOfWorkChanged bits ->
+                    let proofOfWork = ProofOfWork.withAccount account bits model.ProofOfWork
+                    { withSettings model with ProofOfWork = proofOfWork },
+                    saveSettings model.SettingsFile { Pictures = model.AppSettings.Pictures; ProofOfWork = proofOfWork; WithoutClientTag = model.WithoutClientTag }
+                | Settings.NamesClientChanged withClient ->
+                    let withoutClientTag = ClientTagChoice.withAccount account withClient model.WithoutClientTag
+                    { withSettings model with WithoutClientTag = withoutClientTag },
+                    saveSettings model.SettingsFile { Pictures = model.AppSettings.Pictures; ProofOfWork = model.ProofOfWork; WithoutClientTag = withoutClientTag }
+                | _ ->
+                    let cmd = handleSettingsExternal account model extMsg
+                    let model = withSettings model
+                    match subMsg with
+                    // The account's page is read again as it shows
+                    | Settings.SwitchTab Settings.AccountTab -> model, Cmd.batch [ cmd; accountPageDetails model ]
+                    | _ -> model, cmd
+            | None -> model, Cmd.none
+
+        | AppSettingsMsg subMsg ->
+            let newSettings, extMsg = Settings.update subMsg model.AppSettings
+            let model = { model with AppSettings = newSettings }
+            match extMsg with
             // Saved in config.json, the rest of which stays as it is; shown once saved
-            | Settings.ApplicationsChanged apps, _ ->
+            | Settings.ApplicationsChanged apps ->
                 match AppConfig.saveApplications (AppConfig.pathNextTo model.AccountsFile) apps with
                 | Ok () ->
-                    { model with Settings = newSettings; Config = { model.Config with Applications = apps } },
+                    { model with Config = { model.Config with Applications = apps } },
                     Cmd.batch [
-                        Cmd.ofMsg (SettingsMsg (Settings.ApplicationsMsg (Applications.Saved apps)))
+                        Cmd.ofMsg (AppSettingsMsg (Settings.ApplicationsMsg (Applications.Saved apps)))
                         // The feed's copy draws the events' menus
                         Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ApplicationsChanged apps))) ]
                 | Error reason ->
-                    { model with Settings = newSettings },
-                    Cmd.ofMsg (SettingsMsg (Settings.ApplicationsMsg (Applications.NotSaved reason)))
+                    model, Cmd.ofMsg (AppSettingsMsg (Settings.ApplicationsMsg (Applications.NotSaved reason)))
             // Written in spam-rules.cel, then applied: Ndk judges again what the rules hid before
-            | Settings.SaveSpamRules text, _ ->
+            | Settings.SaveSpamRules text ->
                 let path = SpamRulesFile.pathNextTo model.AccountsFile
                 let answer =
                     match SpamRulesFile.save path text with
@@ -2200,21 +2262,15 @@ module App =
                         NdkClient.setSpamRules loaded.Rules model.Ndk
                         SpamRulesEditor.Loaded (loaded.Text, loaded.Problems, loaded.Applied, loaded.Failure)
                     | Error reason -> SpamRulesEditor.NotSaved reason
-                { model with Settings = newSettings }, Cmd.ofMsg (SettingsMsg (Settings.SpamRulesMsg answer))
+                model, Cmd.ofMsg (AppSettingsMsg (Settings.SpamRulesMsg answer))
             // Read again, as changed elsewhere, and applied
-            | Settings.ReloadSpamRules, _ ->
+            | Settings.ReloadSpamRules ->
                 let loaded =
                     SpamRulesFile.load NdkClient.spamRuleLanguage SpamRulesFile.shippedPath (SpamRulesFile.pathNextTo model.AccountsFile)
                 NdkClient.setSpamRules loaded.Rules model.Ndk
-                { model with Settings = newSettings },
-                Cmd.ofMsg (SettingsMsg (Settings.SpamRulesMsg (SpamRulesEditor.Loaded (loaded.Text, loaded.Problems, loaded.Applied, loaded.Failure))))
-            | _ ->
-                let cmd = handleSettingsExternal model extMsg
-                let model = { model with Settings = newSettings }
-                match subMsg with
-                // The account's page is read again as it shows
-                | Settings.SwitchTab Settings.AccountTab -> model, Cmd.batch [ cmd; accountPageDetails model ]
-                | _ -> model, cmd
+                model,
+                Cmd.ofMsg (AppSettingsMsg (Settings.SpamRulesMsg (SpamRulesEditor.Loaded (loaded.Text, loaded.Problems, loaded.Applied, loaded.Failure))))
+            | _ -> model, handleAppSettingsExternal model extMsg
 
         | StoreMsg storeMsg ->
             let newStore = StoreUpdate.update storeMsg model.Store
@@ -2225,16 +2281,10 @@ module App =
 
         | NostrEventReceived (owner, event) ->
             let statsCmd = Cmd.ofMsg (UpdateStats (fun s -> { s with EventsReceived = s.EventsReceived + 1 }))
-            match owner with
-            | Some account when not (Navigation.isCurrentAccount account model.Navigation) ->
-                // A note for an account no longer shown: relays answer its closed subscriptions
-                // for a while. Ndk has stored it, so the account finds it there when shown again.
-                model, statsCmd
-            | _ ->
-                // Forward to Home's Feed (Ndk has already stored the event)
-                let newHome, extMsg = Home.update (Home.FeedMsg (Feed.EventReceived event)) model.Home
-                let cmd = handleHomeExternal model extMsg
-                { model with Home = newHome }, Cmd.batch [cmd; statsCmd]
+            // To the feeds that list its author (Ndk has already stored the event)
+            let newHome, extMsg = Home.update (Home.FeedMsg (Feed.EventReceived event)) model.Home
+            let cmd = handleHomeExternal model extMsg
+            { model with Home = newHome }, Cmd.batch [cmd; statsCmd]
 
         | QueueNoteFetches eventIds ->
             // Relays limit how many subscriptions a client keeps open, and the notes shown at
@@ -2247,7 +2297,7 @@ module App =
             { model with NotesToFetch = model.NotesToFetch @ eventIds }, fetchSoon
 
         | FetchQueuedNotes ->
-            model.NotesToFetch |> List.distinctBy EventId.toBytes |> fetchEvents model.Ndk (currentAccount model)
+            model.NotesToFetch |> List.distinctBy EventId.toBytes |> fetchEvents model.Ndk (cacheOwner model)
             { model with NotesToFetch = [] }, Cmd.none
 
         | QueueProfileFetches authors ->
@@ -2261,7 +2311,7 @@ module App =
             { model with ProfilesToFetch = model.ProfilesToFetch @ authors }, fetchSoon
 
         | FetchQueuedProfiles ->
-            model.ProfilesToFetch |> List.distinctBy authorIdToBytes |> fetchProfiles model.Ndk (currentAccount model)
+            model.ProfilesToFetch |> List.distinctBy authorIdToBytes |> fetchProfiles model.Ndk (cacheOwner model)
             { model with ProfilesToFetch = [] }, Cmd.none
 
         | NostrProfileReceived (author, profile) ->
@@ -2291,7 +2341,7 @@ module App =
             // Ndk holds a relay only while something needs it open, so a relay it does not hold
             // is disconnected, unless the UI is connecting it and Ndk has not taken it yet
             let changes =
-                model.Settings.Relays.Relays
+                model.AppSettings.Relays.Relays
                 |> List.choose (fun relay ->
                     let status =
                         match NdkClient.relayStatus relay.Url snapshot, relay.Status with
@@ -2305,9 +2355,9 @@ module App =
                 changes
                 |> List.fold (fun settings change ->
                     Settings.update (Settings.RelaysMsg (Relays.RelayStatusChanged change)) settings |> fst)
-                    model.Settings
-            // Every relay Ndk has open: the chosen ones, and those of the account's relay list,
-            // of a visited account, or that a code named
+                    model.AppSettings
+            // Every relay Ndk has open: the chosen ones, those of the accounts' relay lists,
+            // those of the pages, or that a code named
             let connectedCount =
                 snapshot.Relays |> Map.filter (fun _ status -> status = Nostra.Ndk.RelayPool.Connected) |> Map.count
             let statusCmds =
@@ -2336,11 +2386,13 @@ module App =
                         Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.EventInfoRelaysSeen (note.Id, relays))))
                     | _ -> Cmd.none
                 | None -> Cmd.none
-            // And each author's page shows what the relays have sent of the author since
+            // And each author's page shows what the relays have sent of the author since, read
+            // against the account its column acts as
             let authorCmd =
                 Cmd.batch [
                     for column, page in Home.authors model.Home do
-                        let details = authorDetails page.Author model
+                        let me = model.Home.Columns |> List.tryFind (fun shown -> shown.Id = column) |> Option.bind Home.accountOf
+                        let details = authorDetails page.Author me model
                         if not (page.Details |> Option.exists (Author.Details.same details)) then
                             Cmd.ofMsg (AuthorDetailsFound (column, page.Author, details))
                 ]
@@ -2374,7 +2426,7 @@ module App =
             { model with
                 Store = store
                 RelayStatuses = snapshot.Relays
-                Settings = newSettings
+                AppSettings = newSettings
                 Stats =
                     { model.Stats with
                         EventsStored = snapshot.StoredEvents
@@ -2389,18 +2441,19 @@ module App =
             { model with Stats = updateFn model.Stats }, Cmd.none
 
         | NostrContactsReceived (author, contacts) ->
-            // Check if this is for the current account
-            match model.Navigation.CurrentAccount with
-            | Some account when AuthorId.equals author account ->
+            // A feed a column shows lists whom its author follows now: what Ndk stored of them,
+            // then the relays, metadata first. Another author's feed has this list from Ndk.
+            let refill (model: Model) =
+                if model.Feeds.ContainsKey (AuthorId.toHex author) then startFeed author contacts model
+                else model, Cmd.none
+            match sessionOf author model with
+            | Some session ->
                 // Update DomainStore with contacts
                 let newStore = DomainStore.setContacts author contacts model.Store
 
-                // Update the account with contacts and add them to followed users
+                // The account follows them: its cards mark them, its author pages say so
                 let newNav =
                     model.Navigation |> Navigation.updateAccount author (fun account -> { account with Following = contacts })
-
-                // Whom the author pages say the account follows: these, and no others
-                let followCmds = [ Cmd.ofMsg (HomeMsg (Home.SetFollowed contacts)) ]
 
                 // The profiles Ndk already holds of the contacts, from its event store or from relays
                 let users = NdkClient.users model.Ndk
@@ -2412,37 +2465,28 @@ module App =
                         |> Option.bind _.Profile
                         |> Option.map (fun profile -> Cmd.ofMsg (StoredProfileLoaded (contact, profile))))
 
-                // The feed, while its column shows this account's: what Ndk stored of the
-                // contacts, then the relays, metadata first
-                let model, feedCmd =
-                    if Home.feedAccount model.Home |> Option.exists (AuthorId.equals author) then
-                        startFeed author contacts model
-                    else
-                        model, Cmd.ofMsg (SetStatusMessage $"Loaded {contacts.Length} contacts")
+                let model, feedCmd = refill { model with Store = newStore; Navigation = newNav }
 
                 // The follow lists of the contacts, which Ndk keeps for the web of trust of the
-                // spam filter. Each is asked for once while the account is shown. The account's
-                // own list is left to its own subscription: Ndk passes an event on only once.
+                // spam filter. Each is asked for once per account. The account's own list is
+                // left to its own subscription: Ndk passes an event on only once.
                 let followListsToAsk =
                     contacts
                     |> List.filter (fun contact -> not (AuthorId.equals contact author))
                     |> List.distinctBy AuthorId.toBytes
-                    |> List.filter (fun contact -> not (model.FollowListsAsked.Contains (AuthorId.toHex contact)))
+                    |> List.filter (fun contact -> not (session.FollowListsAsked.Contains (AuthorId.toHex contact)))
                 fetchFollowLists model.Ndk (Some author) followListsToAsk
                 let followListsAsked =
-                    followListsToAsk |> List.fold (fun asked contact -> Set.add (AuthorId.toHex contact) asked) model.FollowListsAsked
+                    followListsToAsk |> List.fold (fun asked contact -> Set.add (AuthorId.toHex contact) asked) session.FollowListsAsked
 
-                { model with
-                    Store = newStore
-                    Navigation = newNav
-                    FollowListsAsked = followListsAsked },
+                mapSession author (fun session -> { session with FollowListsAsked = followListsAsked }) model,
                 // The Articles page shown asks again, of whom the account follows now: at startup
-                // and after a switch of account, the list arrives after the page asked
+                // the list arrives after the page asked
                 let articlesCmd =
-                    if Home.showsPage ArticlesPage model.Home then Cmd.ofMsg (ArticlesWanted None)
+                    if Home.showsPage author ArticlesPage model.Home then Cmd.ofMsg (ArticlesWanted (author, None))
                     else Cmd.none
-                Cmd.batch (followCmds @ storedProfileCmds @ [ feedCmd; articlesCmd ])
-            | _ -> model, Cmd.none
+                Cmd.batch (storedProfileCmds @ [ feedCmd; articlesCmd ])
+            | None -> refill model
 
         | NostrRelayListReceived (author, relays) ->
             // Update DomainStore with relay list
@@ -2452,9 +2496,8 @@ module App =
                 else
                     model.Store
 
-            // Check if this is for the current account
-            match model.Navigation.CurrentAccount with
-            | Some account when AuthorId.equals author account ->
+            match accountOf author model with
+            | Some _ ->
                 // Update the account with relay list
                 let newNav =
                     model.Navigation |> Navigation.updateAccount author (fun account -> { account with Relays = relays })
@@ -2463,41 +2506,44 @@ module App =
             | _ -> { model with Store = newStore }, Cmd.none
 
         | NostrListReceived event ->
-            match currentAccount model with
-            | Some account when AuthorId.equals account event.PubKey ->
+            // To the session of the account it is of
+            match sessionOf event.PubKey model with
+            | Some session ->
+                let account = session.Account
                 match event.Kind with
-                | Kind.BlossomServerList -> model, Cmd.ofMsg (toMediaServers (MediaServers.ListReceived event))
-                | Kind.Contacts -> model, Cmd.ofMsg (toFollows (Follows.ListReceived event))
-                | Kind.RelayList -> model, Cmd.ofMsg (toAccountRelays (AccountRelays.ListReceived event))
-                | Kind.Metadata -> model, Cmd.ofMsg (toProfileEditor (ProfileEditor.ProfileReceived event))
-                | Kind.SearchRelays -> model, Cmd.ofMsg (toSearchRelays (RelayTagList.ListReceived event))
+                | Kind.BlossomServerList -> model, Cmd.ofMsg (toMediaServers account (MediaServers.ListReceived event))
+                | Kind.Contacts -> model, Cmd.ofMsg (toFollows account (Follows.ListReceived event))
+                | Kind.RelayList -> model, Cmd.ofMsg (toAccountRelays account (AccountRelays.ListReceived event))
+                | Kind.Metadata -> model, Cmd.ofMsg (toProfileEditor account (ProfileEditor.ProfileReceived event))
+                | Kind.SearchRelays -> model, Cmd.ofMsg (toSearchRelays account (RelayTagList.ListReceived event))
                 // Read with the account's key: the private items of its mute list and bookmarks
                 | Kind.MuteList ->
-                    model, Cmd.ofMsg (toMutes (MuteEditor.ListReceived (event, privateItemsOf (secretOf account model) event)))
+                    model, Cmd.ofMsg (toMutes account (MuteEditor.ListReceived (event, privateItemsOf (secretOf account model) event)))
                 | Kind.Bookmarks ->
-                    model, Cmd.ofMsg (BookmarksMsg (Bookmarks.ListReceived (event, privateItemsOf (secretOf account model) event)))
+                    model, Cmd.ofMsg (BookmarksMsg (account, Bookmarks.ListReceived (event, privateItemsOf (secretOf account model) event)))
                 | _ -> model, Cmd.none
             | _ -> model, Cmd.none
 
-        // The relays answered for the account's lists, which can be changed from now on
+        // The relays answered for an account's lists, which can be changed from now on
         | AccountMetadataEnded subscription ->
-            match NdkClient.subscriptionOwner subscription model.Ndk, currentAccount model with
-            | Some owner, Some current when AuthorId.equals owner current -> model, accountListsSearched current
+            match NdkClient.subscriptionOwner subscription model.Ndk with
+            | Some owner when (sessionOf owner model).IsSome -> model, accountListsSearched owner
             | _ -> model, Cmd.none
 
         | AccountListsSearchEnded account ->
-            if currentAccount model |> Option.exists (AuthorId.equals account) then
+            if (sessionOf account model).IsSome then
                 model, accountListsSearched account
             else
                 model, Cmd.none
 
         | MetadataEoseReceived subscriptionId ->
-            // Metadata subscription completed - now subscribe to events for those authors
-            match model.PendingMetadataSubscriptions |> Map.tryFind subscriptionId with
-            | Some (account, contacts) ->
-                { subscribeFeed account contacts model with
-                    PendingMetadataSubscriptions = model.PendingMetadataSubscriptions |> Map.remove subscriptionId },
-                Cmd.ofMsg (SetStatusMessage $"Metadata loaded, subscribing to events from {contacts.Length} authors...")
+            // A feed's metadata came: now its notes are asked for
+            match model.Feeds |> Map.tryFindKey (fun _ load -> load.Metadata = Some subscriptionId) with
+            | Some key ->
+                let load = model.Feeds[key]
+                let load = subscribeFeedNotes { load with Metadata = None } model
+                { model with Feeds = model.Feeds |> Map.add key load },
+                Cmd.ofMsg (SetStatusMessage $"Metadata loaded, subscribing to events from {load.Follows.Length} authors...")
             | None ->
                 // Unknown subscription, ignore
                 model, Cmd.none
@@ -2535,7 +2581,7 @@ module App =
                     not (model.Home.Feed.EventCache.ContainsKey (EventId.toBytes parent))
                     && not (storedNotes |> List.exists (fun stored -> isParent stored.Id)))
             let subscription =
-                subscribeThread model.Ndk (currentAccount model) (hintsFor (EventId.toHex note.Id) model) note.Id root parentToFetch address rootAddress
+                subscribeThread model.Ndk (columnAccount column model) (hintsFor (EventId.toHex note.Id) model) note.Id root parentToFetch address rootAddress
             { model with ThreadSubscriptions = model.ThreadSubscriptions |> Map.add column subscription },
             Cmd.batch [
                 if not storedNotes.IsEmpty then
@@ -2587,8 +2633,10 @@ module App =
                             (notes |> List.choose (EventId.parse >> Result.toOption))
                             (notes |> List.choose noteOf |> List.choose FeedEvent.address |> List.distinct)
                             since
+                // For every column: the application's, sent to the app's relays and by the
+                // outbox model
                 let subscription =
-                    subscribeCounts model.Ndk (currentAccount model) model.Counts.Subscription (filtersOf fresh None @ filtersOf caughtUp since)
+                    subscribeCounts model.Ndk None model.Counts.Subscription (filtersOf fresh None @ filtersOf caughtUp since)
                 // Ndk does not pass on what it holds when relays send it again: what it holds of
                 // the notes just shown is read from it, as relays are asked for it, and goes
                 // through the spam filter again, as a thread's (see ThreadShown)
@@ -2621,13 +2669,11 @@ module App =
 
         | CountsEventReceived (owner, update) ->
             let toFeed msg = Cmd.ofMsg (HomeMsg (Home.FeedMsg msg))
-            // Ndk passes an event on once, with the first subscription that brought it: what the
-            // feed asks for (text notes and reposts by the account and the authors it follows)
-            // goes to the feed, which shows it if it is not a reply, and keeps and counts it
+            // Ndk passes an event on once, with the first subscription that brought it: what a
+            // feed asks for (text notes and reposts by the authors it lists) goes to the feeds,
+            // which show it if it is not a reply, and keep and count it
             let forFeed (item: FeedEvent) =
-                (item.Kind = Kind.Text || item.Kind = Kind.Repost)
-                && (model.Home.FollowedAuthors.Contains (AuthorId.toBytes item.Author)
-                    || currentAccount model |> Option.exists (AuthorId.equals item.Author))
+                (item.Kind = Kind.Text || item.Kind = Kind.Repost) && Feed.listsAuthor item.Author model.Home.Feed
             match update with
             | NoteEvent note when forFeed note -> model, Cmd.ofMsg (NostrEventReceived (owner, note))
             // A reply or a comment: kept and counted, as a thread's
@@ -2646,7 +2692,7 @@ module App =
             model.EventInfoSubscription |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
             // The relays that sent it so far, then, as the relays are asked for it again, each
             // that has it: the relay snapshot adds them every second
-            let subscription = subscribeSeenOn model.Ndk (currentAccount model) note.Id
+            let subscription = subscribeSeenOn model.Ndk (cacheOwner model) note.Id
             { model with EventInfoSubscription = Some subscription },
             Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.EventInfoRelaysSeen (note.Id, NdkClient.seenOn note.Id model.Ndk))))
 
@@ -2678,10 +2724,11 @@ module App =
             model.AuthorSubscriptions |> Map.tryFind column |> Option.iter (fun (_, subscription) -> NdkClient.unsubscribe subscription model.Ndk)
             // What Ndk holds now, then what the relays send: the relay snapshot reads it again
             // every second. Relays that never answer would leave the page waiting.
-            let subscription = subscribeAuthorPage model.Ndk (currentAccount model) (hintsFor (AuthorId.toHex author) model) author
+            let me = columnAccount column model
+            let subscription = subscribeAuthorPage model.Ndk me (hintsFor (AuthorId.toHex author) model) author
             { model with AuthorSubscriptions = model.AuthorSubscriptions |> Map.add column (author, subscription) },
             Cmd.batch [
-                Cmd.ofMsg (AuthorDetailsFound (column, author, authorDetails author model))
+                Cmd.ofMsg (AuthorDetailsFound (column, author, authorDetails author me model))
                 if (DomainStore.getCachedProfile author model.Store).IsNone then
                     handleHomeExternal model (Home.RequestProfile author)
                 UICmd.ofAsyncPerform (fun () -> Async.Sleep 10000) () (fun () -> AuthorSearchEnded subscription)
@@ -2708,62 +2755,74 @@ module App =
             | None -> model, Cmd.none
 
         | LookupEventReceived (subscription, relayUrl, event) ->
-            match model.Lookup with
-            | Some lookup when lookup.Subscription = subscription && isLookedFor lookup.Target event ->
+            match sessionWith (fun session -> session.Lookup |> Option.exists (fun lookup -> lookup.Subscription = subscription)) model with
+            | Some session when isLookedFor session.Lookup.Value.Target event ->
+                let lookup = session.Lookup.Value
                 NdkClient.unsubscribe subscription model.Ndk
                 // Its thread asks the same relays: the code named them, or its author writes there
-                { withHints (EventId.toHex event.Id) lookup.Relays model with Lookup = None },
+                withHints (EventId.toHex event.Id) lookup.Relays model |> withSession { session with Lookup = None },
                 let what = match lookup.Target with Search.Address _ -> "the event" | _ -> "the note"
-                openFoundNote model what (toFeedEvent [ relayUrl ] event)
+                openFoundNote session.Account model what (toFeedEvent [ relayUrl ] event)
             | _ -> model, Cmd.none
 
         | LookupEnded subscription ->
-            match model.Lookup with
-            | Some lookup when lookup.Subscription = subscription ->
+            match sessionWith (fun session -> session.Lookup |> Option.exists (fun lookup -> lookup.Subscription = subscription)) model with
+            | Some session ->
+                let lookup = session.Lookup.Value
                 NdkClient.unsubscribe subscription model.Ndk
                 let asked =
                     match lookup.Relays.Length with
                     | 0 -> "the ones the app reads"
                     | n -> $"the ones the app reads, and {n} more that the code names or its author writes to"
-                { model with Lookup = None },
-                Cmd.ofMsg (SearchMsg (Search.SearchFailed $"Not found: none of the relays asked has it. They were {asked}."))
+                withSession { session with Lookup = None } model,
+                Cmd.ofMsg (SearchMsg (session.Account, Search.SearchFailed $"Not found: none of the relays asked has it. They were {asked}."))
             | _ -> model, Cmd.none
 
-        | SearchNoteFound (subscription, note) when model.WordsSearch = Some subscription ->
-            // Cached as a thread's notes are, so that its card draws it and its author is asked for
-            model,
-            Cmd.batch [
-                Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ThreadNotesReceived [ note ])))
-                Cmd.ofMsg (SearchMsg (Search.NoteFound note)) ]
-        | SearchNoteFound _ -> model, Cmd.none
-
-        | SearchPersonFound (subscription, author, profile, publishedAt) when model.WordsSearch = Some subscription ->
-            model, Cmd.ofMsg (SearchMsg (Search.PersonFound (author, profile, publishedAt)))
-        | SearchPersonFound _ -> model, Cmd.none
-
-        | WordsSearchEnded subscription when model.WordsSearch = Some subscription ->
-            NdkClient.unsubscribe subscription model.Ndk
-            { model with WordsSearch = None }, Cmd.ofMsg (SearchMsg Search.WordsSearchEnded)
-        | WordsSearchEnded _ -> model, Cmd.none
-
-        | FromSearch feedMsg ->
-            // What a note's card opens goes right of the column
-            model, openFrom SearchPage feedMsg
-
-        | ArticlesWanted until ->
-            model.ArticlesLoad |> Option.iter (fun load -> NdkClient.unsubscribe load.Subscription model.Ndk)
-            let follows = Navigation.currentAccount model.Navigation |> Option.map _.Following |> Option.defaultValue []
-            match subscribeFollowedArticles model.Ndk (currentAccount model) follows until NoteList.pageSize with
-            | Some subscription ->
-                { model with ArticlesLoad = Some { Column = None; Source = FollowedArticles; Subscription = subscription; Until = until } },
+        | SearchNoteFound (subscription, note) ->
+            match sessionWith (fun session -> session.WordsSearch = Some subscription) model with
+            | Some session ->
+                // Cached as a thread's notes are, so that its card draws it and its author is asked for
+                model,
                 Cmd.batch [
-                    notesFound None FollowedArticles (storedNotesOf FollowedArticles until model)
-                    // Relays that never answer would leave the page waiting
-                    UICmd.ofAsyncPerform (fun () -> Async.Sleep 10000) () (fun () -> NotesLoadEnded subscription)
-                ]
-            // Following no one: no article to ask for
-            | None ->
-                { model with ArticlesLoad = None }, Cmd.ofMsg (ArticlesMsg (NoteList.LoadEnded FollowedArticles))
+                    Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ThreadNotesReceived [ note ])))
+                    Cmd.ofMsg (SearchMsg (session.Account, Search.NoteFound note)) ]
+            | None -> model, Cmd.none
+
+        | SearchPersonFound (subscription, author, profile, publishedAt) ->
+            match sessionWith (fun session -> session.WordsSearch = Some subscription) model with
+            | Some session -> model, Cmd.ofMsg (SearchMsg (session.Account, Search.PersonFound (author, profile, publishedAt)))
+            | None -> model, Cmd.none
+
+        | WordsSearchEnded subscription ->
+            match sessionWith (fun session -> session.WordsSearch = Some subscription) model with
+            | Some session ->
+                NdkClient.unsubscribe subscription model.Ndk
+                withSession { session with WordsSearch = None } model, Cmd.ofMsg (SearchMsg (session.Account, Search.WordsSearchEnded))
+            | None -> model, Cmd.none
+
+        | FromSearch (account, feedMsg) ->
+            // What a note's card opens goes right of the column
+            model, openFrom account SearchPage feedMsg
+
+        | ArticlesWanted (account, until) ->
+            match sessionOf account model with
+            | Some session ->
+                session.ArticlesLoad |> Option.iter (fun load -> NdkClient.unsubscribe load.Subscription model.Ndk)
+                let follows = accountOf account model |> Option.map _.Following |> Option.defaultValue []
+                match subscribeFollowedArticles model.Ndk (Some account) follows until NoteList.pageSize with
+                | Some subscription ->
+                    let load = { Column = None; Account = Some account; Source = FollowedArticles; Subscription = subscription; Until = until }
+                    withSession { session with ArticlesLoad = Some load } model,
+                    Cmd.batch [
+                        notesFound load (storedNotesOf (Some account) FollowedArticles until model)
+                        // Relays that never answer would leave the page waiting
+                        UICmd.ofAsyncPerform (fun () -> Async.Sleep 10000) () (fun () -> NotesLoadEnded subscription)
+                    ]
+                // Following no one: no article to ask for
+                | None ->
+                    withSession { session with ArticlesLoad = None } model,
+                    Cmd.ofMsg (ArticlesMsg (account, NoteList.LoadEnded FollowedArticles))
+            | None -> model, Cmd.none
 
         | NotesWanted (column, source, until) ->
             model.NotesLoads |> Map.tryFind column |> Option.iter (fun load -> NdkClient.unsubscribe load.Subscription model.Ndk)
@@ -2775,18 +2834,20 @@ module App =
                 | WithHashtag _ | FollowedArticles -> []
                 // Asked of that relay alone
                 | OnRelay relay -> [ relay ]
+            let account = columnAccount column model
             let subscription =
-                subscribeNoteList model.Ndk (currentAccount model) relays source until NoteList.pageSize
-            { model with NotesLoads = model.NotesLoads |> Map.add column { Column = Some column; Source = source; Subscription = subscription; Until = until } },
+                subscribeNoteList model.Ndk account relays source until NoteList.pageSize
+            let load = { Column = Some column; Account = account; Source = source; Subscription = subscription; Until = until }
+            { model with NotesLoads = model.NotesLoads |> Map.add column load },
             Cmd.batch [
-                notesFound (Some column) source (storedNotesOf source until model)
+                notesFound load (storedNotesOf account source until model)
                 // Relays that never answer would leave the page waiting
                 UICmd.ofAsyncPerform (fun () -> Async.Sleep 10000) () (fun () -> NotesLoadEnded subscription)
             ]
 
         | ListedNoteReceived (subscription, note) ->
             match notesLoadOf subscription model with
-            | Some load -> model, notesFound load.Column load.Source [ note ]
+            | Some load -> model, notesFound load [ note ]
             | None -> model, Cmd.none
 
         | NotesLoadEnded subscription ->
@@ -2794,14 +2855,15 @@ module App =
             | Some load ->
                 NdkClient.unsubscribe subscription model.Ndk
                 let model =
-                    match load.Column with
-                    | Some column -> { model with NotesLoads = model.NotesLoads |> Map.remove column }
-                    | None -> { model with ArticlesLoad = None }
+                    match load.Column, load.Account with
+                    | Some column, _ -> { model with NotesLoads = model.NotesLoads |> Map.remove column }
+                    | None, Some account -> model |> mapSession account (fun session -> { session with ArticlesLoad = None })
+                    | None, None -> model
                 model,
                 Cmd.batch [
                     // What Ndk received meanwhile for something else is not passed on again
-                    notesFound load.Column load.Source (storedNotesOf load.Source load.Until model)
-                    Cmd.ofMsg (toNoteList load.Column (NoteList.LoadEnded load.Source))
+                    notesFound load (storedNotesOf load.Account load.Source load.Until model)
+                    toNoteList load (NoteList.LoadEnded load.Source)
                 ]
             | None -> model, Cmd.none
 
@@ -2815,21 +2877,22 @@ module App =
 
         | StartSession ->
             // Before any relay connects. Ndk saves profile pictures unless told not to.
-            NdkClient.setProfilePictureDownloads (model.Settings.Pictures.ProfilePictures = DisplayAndCache) model.Ndk
-            // The switcher names the other accounts after the profiles Ndk stored; the account
-            // shown gets its own from showAccount
-            let otherProfiles =
+            NdkClient.setProfilePictureDownloads (model.AppSettings.Pictures.ProfilePictures = DisplayAndCache) model.Ndk
+            // Every account is live: each has its session, which sends what Ndk stored of it.
+            // Without an account there is no feed: the app waits for one to be added.
+            let model, sessionCmds =
                 model.Navigation.Accounts
-                |> List.filter (fun account -> not (Navigation.isCurrentAccount account.PublicKey model.Navigation))
-                |> List.choose (fun account ->
-                    storedProfile account.PublicKey model
-                    |> Option.map (fun profile -> Cmd.ofMsg (StoredProfileLoaded (account.PublicKey, profile))))
-            // Without an account there is no feed: the app waits for one to be added
-            let shown, showCmd =
-                match model.Navigation.CurrentAccount with
-                | Some account -> showAccount account model
-                | None -> model, Cmd.none
-            shown, Cmd.batch (Cmd.ofMsg ConnectToAllRelays :: Cmd.ofMsg RemoveExpiredPictures :: showCmd :: otherProfiles)
+                |> List.fold (fun (model, cmds) account ->
+                    let model, cmd = openSession account.PublicKey model
+                    model, cmd :: cmds) (model, [])
+            // The feeds the columns show from the start: no column opened for them
+            // (`followPages`). The follow lists the sessions send fill them again.
+            let model, feedCmds =
+                Home.feedsShown model.Home
+                |> List.fold (fun (model, cmds) feedOf ->
+                    let model, cmd = openFeed feedOf model
+                    model, cmd :: cmds) (model, [])
+            model, Cmd.batch (Cmd.ofMsg ConnectToAllRelays :: Cmd.ofMsg RemoveExpiredPictures :: List.rev sessionCmds @ List.rev feedCmds)
 
         | RemoveExpiredPictures ->
             // Off the UI thread. The app can stay open for days, so it looks again every hour.
@@ -2844,18 +2907,15 @@ module App =
         | ConnectToAllRelays ->
             // Connect to all enabled relays
             let connectCmds =
-                model.Settings.Relays.Relays
+                model.AppSettings.Relays.Relays
                 |> List.filter (fun r -> r.Enabled && r.Status = RelayDisconnected)
-                |> List.map (fun r -> Cmd.ofMsg (SettingsMsg (Settings.RelaysMsg (Relays.Connect r.Url))))
+                |> List.map (fun r -> Cmd.ofMsg (AppSettingsMsg (Settings.RelaysMsg (Relays.Connect r.Url))))
             model, Cmd.batch connectCmds
 
-        | SetAccountSecretKey secret ->
-            match model.Navigation.CurrentAccount with
-            | Some account ->
-                { model with
-                    Navigation = model.Navigation |> Navigation.updateAccount account (fun account -> { account with SecretKey = secret }) },
-                Cmd.none
-            | None -> model, Cmd.none
+        | SetAccountSecretKey (account, secret) ->
+            { model with
+                Navigation = model.Navigation |> Navigation.updateAccount account (fun account -> { account with SecretKey = secret }) },
+            Cmd.none
 
         | EventSent (eventId, delivery) ->
             { model with Deliveries = model.Deliveries |> Map.add (EventId.toHex eventId) delivery },
@@ -2886,8 +2946,12 @@ module App =
             match signed, work with
             | Some event, _ ->
                 model, publishEvent model what event extraRelays onFailure
-            // Canceled: a note goes back to the compose box, unless another account is shown now
-            | None, Some work when currentAccount model |> Option.exists (AuthorId.equals work.Account) ->
+            // Canceled: a note goes back to the compose box, and a list's page says so
+            | None, Some work when isAccount work.Account model ->
+                let account = work.Account
+                let toMediaServers, toFollows, toAccountRelays, toProfileEditor, toMessageRelays, toSearchRelays =
+                    toMediaServers account, toFollows account, toAccountRelays account, toProfileEditor account,
+                    toMessageRelays account, toSearchRelays account
                 if what = mediaServersWhat then
                     model, Cmd.ofMsg (toMediaServers (MediaServers.DeliveryChanged "Not published: its proof of work was canceled."))
                 elif what = followListWhat then
@@ -2911,7 +2975,7 @@ module App =
             let key = EventId.toHex eventId
             let wrap = model.MessageWraps[key]
             let relay = NdkClient.relayKey relayUrl |> Option.defaultValue relayUrl
-            let changed delivery = Cmd.ofMsg (toMessages (Messages.DeliveryChanged (wrap.Message, wrap.Member, delivery)))
+            let changed delivery = Cmd.ofMsg (MessagesMsg (wrap.Account, Messages.DeliveryChanged (wrap.Message, wrap.Member, delivery)))
             if not (wrap.Relays.Contains relay) then
                 model, Cmd.none
             elif accepted then
@@ -2956,29 +3020,30 @@ module App =
                 model, Cmd.none
 
     /// Writes the accounts file when an update changed what is saved of the accounts: one was
-    /// added, shown, or given or stripped of its secret key
+    /// added, given or stripped of its secret key, or the compose box wrote as another
     let private saveAccounts (previous: Model) (model: Model, cmd: Cmd<Msg>) =
-        let saved = Navigation.savedAccounts model.Navigation
-        // Most updates leave Navigation as it was
-        if LanguagePrimitives.PhysicalEquality previous.Navigation model.Navigation
-           || not (AccountStore.differ (Navigation.savedAccounts previous.Navigation) saved) then
+        let savedOf (model: Model) = Navigation.savedAccounts model.Home.ComposeAs model.Navigation
+        // Most updates leave Navigation and the compose box's account as they were
+        if (LanguagePrimitives.PhysicalEquality previous.Navigation model.Navigation && previous.Home.ComposeAs = model.Home.ComposeAs)
+           || not (AccountStore.differ (savedOf previous) (savedOf model)) then
             model, cmd
         else
-            match AccountStore.save model.AccountsFile saved with
+            match AccountStore.save model.AccountsFile (savedOf model) with
             | Ok () -> model, cmd
             | Error error ->
                 let status = $"The accounts could not be saved: {error}"
                 eprintfn "%s" status
                 model, Cmd.batch [ cmd; Cmd.ofMsg (SetStatusMessage status) ]
 
-    /// Asks the relays shown, in Settings and in Home's columns, for their information documents
-    /// (NIP-11), for their icons and names: each once, until it answers or fails
+    /// Asks the relays shown, in the settings and in Home's columns, for their information
+    /// documents (NIP-11), for their icons and names: each once, until it answers or fails
     let private askRelayDocuments (model: Model, cmd: Cmd<Msg>) =
         let wanted =
-            (model.Settings.Relays.Relays |> List.map _.Url)
-            @ (AccountRelays.relays model.Settings.AccountRelays |> List.map _.Url)
-            @ RelayTagList.relays model.Settings.MessageRelays
-            @ RelayTagList.relays model.Settings.SearchRelays
+            (model.AppSettings.Relays.Relays |> List.map _.Url)
+            @ [ for session in model.Sessions.Values do
+                    yield! AccountRelays.relays session.Settings.AccountRelays |> List.map _.Url
+                    yield! RelayTagList.relays session.Settings.MessageRelays
+                    yield! RelayTagList.relays session.Settings.SearchRelays ]
             @ Home.relaysShown model.Home
             |> List.filter (fun relay -> (DomainStore.relayDocument relay model.Store).IsNone)
             |> List.distinctBy RelayInformation.normalizeUrl
@@ -2988,109 +3053,140 @@ module App =
             { model with Store = wanted |> List.fold (fun store relay -> DomainStore.setRelayDocument relay DocumentLoading store) model.Store },
             Cmd.batch (cmd :: (wanted |> List.map fetchRelayDocumentOf))
 
-    /// Wraps `updateModel`: the feed draws the reactions of the account shown, and lets it react
-    /// when it has its secret key here
-    let private withFeedAccount (model: Model, cmd: Cmd<Msg>) =
-        let account = Navigation.currentAccount model.Navigation
-        let feed =
-            Feed.withAccount (account |> Option.map _.PublicKey) (account |> Option.exists _.SecretKey.IsSome) model.Home.Feed
-        if obj.ReferenceEquals(feed, model.Home.Feed) then model, cmd
-        else { model with Home = { model.Home with Feed = feed } }, cmd
-
-    // What each version of the lists hides and holds, computed once: `update` runs for every message
+    // What each version of the lists hides, holds and follows, computed once: `update` runs for
+    // every message
     let private mutesOfList = System.Runtime.CompilerServices.ConditionalWeakTable<PrivateList.Model, Mutes>()
     let private bookmarkedOfList = System.Runtime.CompilerServices.ConditionalWeakTable<PrivateList.Model, Set<BookmarkList.Item>>()
+    let private followedOfList = System.Runtime.CompilerServices.ConditionalWeakTable<AuthorId list, Set<byte[]>>()
 
-    /// Wraps `updateModel`: the feed hides what the account's mute list hides (NIP-51), and its
-    /// notes' menus say which notes and articles it bookmarked, and why its lists cannot change, if they cannot.
-    /// The profiles of the muted authors are asked for once for each version of the list:
-    /// Settings > Muted draws their pictures and names.
-    let private withLists (model: Model, cmd: Cmd<Msg>) =
-        let canPublish = Navigation.currentAccount model.Navigation |> Option.exists _.SecretKey.IsSome
-        let seenBefore, _ = mutesOfList.TryGetValue model.Settings.Mutes.List
-        let profilesCmd =
-            if seenBefore then Cmd.none
-            else
-                match MuteEditor.authorsWanted model.Settings.Mutes with
-                | [] -> Cmd.none
-                | authors -> Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ProfilesWanted authors)))
-        let cmd = Cmd.batch [ cmd; profilesCmd ]
-        let mutes = mutesOfList.GetValue(model.Settings.Mutes.List, fun _ -> MuteEditor.mutes model.Settings.Mutes)
-        let bookmarked = bookmarkedOfList.GetValue(model.Bookmarks.List, fun _ -> Bookmarks.bookmarked model.Bookmarks)
-        let feed =
-            Feed.withLists mutes bookmarked
-                (MuteEditor.whyNotEditable canPublish model.Settings.Mutes)
-                (Bookmarks.whyNotEditable canPublish model.Bookmarks)
-                model.Home.Feed
+    /// Wraps `updateModel`: the cards know every account they can act as (`Feed.AccountView`), in
+    /// the sidebar's order: whether it has its secret key here, what its mute list hides
+    /// (NIP-51), the notes and articles it bookmarked, why its lists cannot change, if they
+    /// cannot, and whom it follows. The profiles of the authors an account mutes are asked for
+    /// once for each version of its list: its Settings > Muted draws their pictures and names.
+    let private withAccounts (model: Model, cmd: Cmd<Msg>) =
+        let views, profileCmds =
+            model.Navigation.Accounts
+            |> List.indexed
+            |> List.choose (fun (index, account) ->
+                sessionOf account.PublicKey model
+                |> Option.map (fun session ->
+                    let canPublish = account.SecretKey.IsSome
+                    let mutesList = session.Settings.Mutes.List
+                    let seenBefore, _ = mutesOfList.TryGetValue mutesList
+                    let profilesCmd =
+                        if seenBefore then Cmd.none
+                        else
+                            match MuteEditor.authorsWanted session.Settings.Mutes with
+                            | [] -> Cmd.none
+                            | authors -> Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ProfilesWanted authors)))
+                    let view : Feed.AccountView =
+                        { Key = account.PublicKey
+                          Name = account.Name
+                          Picture = account.Picture
+                          CanPublish = canPublish
+                          Mutes = mutesOfList.GetValue(mutesList, fun _ -> MuteEditor.mutes session.Settings.Mutes)
+                          Bookmarked = bookmarkedOfList.GetValue(session.Bookmarks.List, fun _ -> Bookmarks.bookmarked session.Bookmarks)
+                          MuteBlocked = MuteEditor.whyNotEditable canPublish session.Settings.Mutes
+                          BookmarksBlocked = Bookmarks.whyNotEditable canPublish session.Bookmarks
+                          Followed = followedOfList.GetValue(account.Following, fun follows -> follows |> List.map AuthorId.toBytes |> Set.ofList)
+                          // By its place in the sidebar, as its row there has it
+                          Color = Colors.accountColorAt index (AuthorId.toBytes account.PublicKey) }
+                    view, profilesCmd))
+            |> List.unzip
+        let cmd = Cmd.batch (cmd :: profileCmds)
+        let feed = Feed.withAccounts views model.Home.Feed
         if obj.ReferenceEquals(feed, model.Home.Feed) then model, cmd
         else { model with Home = { model.Home with Feed = feed } }, cmd
 
-    /// Wraps `updateModel`: Ndk logs in as the account shown (NIP-42) with its secret key, on the
-    /// relays that want a login, and is told when the account is given its key, or stripped of
-    /// it. `showAccount` and `leaveAccount` tell it when the account shown changes.
-    /// The account's private messages are opened again with the key given, or closed without it.
+    /// Wraps `updateModel`: Ndk logs in as each account (NIP-42) with its secret key, on the
+    /// relays that want a login, and is told when an account is given its key, or stripped of
+    /// it (`openSession` tells it as the session opens). The account's private messages are
+    /// opened again with the key given, or closed without it, and its lists' private items read.
     let private followSecretKey (previous: Model) (model: Model, cmd: Cmd<Msg>) =
         if LanguagePrimitives.PhysicalEquality previous.Navigation model.Navigation then
             model, cmd
         else
-            match Navigation.currentAccount previous.Navigation, Navigation.currentAccount model.Navigation with
-            | Some before, Some after when AuthorId.equals before.PublicKey after.PublicKey ->
-                let keyOf (account: Account) = account.SecretKey |> Option.map SecretKey.toBytes
-                if keyOf before <> keyOf after then
-                    NdkClient.setSigner after.PublicKey after.SecretKey model.Ndk
-                    let account = after.PublicKey
-                    let messages = { Messages.init (Some account) model.Messages.Read with IsShown = model.Messages.IsShown }
-                    // Its lists' private items (NIP-51) are read with the key given
-                    let storedLists =
-                        [ Kind.MuteList; Kind.Bookmarks ]
-                        |> List.choose (fun kind -> NdkClient.tryLatest kind account "" model.Ndk)
-                        |> List.map (NostrListReceived >> Cmd.ofMsg)
-                    { model with Messages = messages },
-                    Cmd.batch [
-                        cmd
-                        yield! storedLists
-                        UICmd.ofAsyncPerform (storedMessages account after.SecretKey) model.Ndk (fun (messages, unopened) ->
-                            ChatMessagesOpened (account, messages, unopened, true)) ]
-                else
-                    model, cmd
-            | _ -> model, cmd
+            let keyOf (account: Account) = account.SecretKey |> Option.map SecretKey.toBytes
+            let changed =
+                model.Navigation.Accounts
+                |> List.filter (fun after ->
+                    match Navigation.account after.PublicKey previous.Navigation with
+                    | Some before -> keyOf before <> keyOf after
+                    | None -> false)
+                |> List.filter (fun account -> (sessionOf account.PublicKey model).IsSome)
+            changed
+            |> List.fold (fun (model: Model, cmd) after ->
+                NdkClient.setSigner after.PublicKey after.SecretKey model.Ndk
+                let account = after.PublicKey
+                let session = (sessionOf account model).Value
+                let messages = { Messages.init (Some account) session.Messages.Read with IsShown = session.Messages.IsShown }
+                // Its lists' private items (NIP-51) are read with the key given
+                let storedLists =
+                    [ Kind.MuteList; Kind.Bookmarks ]
+                    |> List.choose (fun kind -> NdkClient.tryLatest kind account "" model.Ndk)
+                    |> List.map (NostrListReceived >> Cmd.ofMsg)
+                withSession { session with Messages = messages } model,
+                Cmd.batch [
+                    cmd
+                    yield! storedLists
+                    UICmd.ofAsyncPerform (storedMessages account after.SecretKey) model.Ndk (fun (messages, unopened) ->
+                        ChatMessagesOpened (account, messages, unopened, true)) ]) (model, cmd)
 
-    /// Wraps `updateModel`: what a page of the sidebar's menu does as its column of Home's opens or
-    /// closes. Home's feed is filled and subscribed as its column opens, and its subscription
-    /// closes with it. The notifications shown are seen: as their column opens, and what came
-    /// while it was open as it closes. Messages reads the room shown while its column is open.
-    /// Bookmarks asks for its notes as it opens, Articles for the newest articles, and Settings >
-    /// Account reads its details then, not a second later.
+    /// Wraps `updateModel`: what a feed or an account's page of the sidebar does as its column of
+    /// Home's opens or closes. A feed is filled and subscribed as the first column that shows
+    /// it opens, and its subscriptions close with the last. An account's notifications are seen:
+    /// as their column opens, and what came while it was open as it closes. Its Messages reads
+    /// the room shown while its column is open. Its Bookmarks asks for its notes as it opens, its
+    /// Articles for the newest articles, and its Settings > Account reads its details then, not a
+    /// second later.
     let private followPages (previous: Model) (model: Model, cmd: Cmd<Msg>) =
         if LanguagePrimitives.PhysicalEquality previous.Home.Columns model.Home.Columns then
             model, cmd
         else
+            let feedsBefore = Home.feedsShown previous.Home |> List.map AuthorId.toHex |> Set.ofList
+            let feedsAfter = Home.feedsShown model.Home
+            let feedsOpened = feedsAfter |> List.filter (fun feedOf -> not (feedsBefore.Contains (AuthorId.toHex feedOf)))
+            let feedsClosed =
+                let after = feedsAfter |> List.map AuthorId.toHex |> Set.ofList
+                Home.feedsShown previous.Home |> List.filter (fun feedOf -> not (after.Contains (AuthorId.toHex feedOf)))
+            let model = feedsClosed |> List.fold (fun model feedOf -> stopFeed feedOf model) model
+            let model, feedCmds =
+                feedsOpened
+                |> List.fold (fun (model, cmds) feedOf ->
+                    let model, cmd = openFeed feedOf model
+                    model, cmd :: cmds) (model, [])
             let before, after = Home.pagesShown previous.Home, Home.pagesShown model.Home
             let opened, closed = Set.difference after before, Set.difference before after
-            if opened.IsEmpty && closed.IsEmpty then
-                model, cmd
-            else
-                let model, feedCmd =
-                    if opened.Contains HomePage then openFeed model
-                    elif closed.Contains HomePage then stopFeed model, Cmd.none
-                    else model, Cmd.none
-                let model, seenCmd =
-                    if opened.Contains NotificationsPage then
-                        updateNotifications (currentAccount model) (Notifications.Opened DateTime.UtcNow) model
-                    elif closed.Contains NotificationsPage then
-                        updateNotifications (currentAccount model) (Notifications.Left DateTime.UtcNow) model
-                    else model, Cmd.none
-                let pageCmds = [
-                    if opened.Contains MessagesPage then Cmd.ofMsg (MessagesMsg Messages.PageShown)
-                    if closed.Contains MessagesPage then Cmd.ofMsg (MessagesMsg Messages.PageLeft)
-                    if opened.Contains BookmarksPage then Cmd.ofMsg (BookmarksMsg Bookmarks.Opened)
-                    if closed.Contains BookmarksPage then Cmd.ofMsg (BookmarksMsg Bookmarks.Left)
-                    if opened.Contains ArticlesPage then Cmd.ofMsg (ArticlesWanted None)
-                    if opened.Contains SettingsPage then accountPageDetails model ]
-                model, Cmd.batch (cmd :: feedCmd :: seenCmd :: pageCmds)
+            // Each account's pages that opened or closed
+            let pagesOf (pages: Set<string * AppPage>) (account: AuthorId) =
+                let hex = AuthorId.toHex account
+                pages |> Set.filter (fun (shown, _) -> shown = hex) |> Set.map snd
+            model.Navigation.Accounts
+            |> List.map _.PublicKey
+            |> List.filter (fun account -> (sessionOf account model).IsSome)
+            |> List.fold (fun (model, cmds) account ->
+                let opened, closed = pagesOf opened account, pagesOf closed account
+                if opened.IsEmpty && closed.IsEmpty then model, cmds
+                else
+                    let model, seenCmd =
+                        if opened.Contains NotificationsPage then
+                            updateNotifications account (Notifications.Opened DateTime.UtcNow) model
+                        elif closed.Contains NotificationsPage then
+                            updateNotifications account (Notifications.Left DateTime.UtcNow) model
+                        else model, Cmd.none
+                    let pageCmds = [
+                        if opened.Contains MessagesPage then Cmd.ofMsg (MessagesMsg (account, Messages.PageShown))
+                        if closed.Contains MessagesPage then Cmd.ofMsg (MessagesMsg (account, Messages.PageLeft))
+                        if opened.Contains BookmarksPage then Cmd.ofMsg (BookmarksMsg (account, Bookmarks.Opened))
+                        if closed.Contains BookmarksPage then Cmd.ofMsg (BookmarksMsg (account, Bookmarks.Left))
+                        if opened.Contains ArticlesPage then Cmd.ofMsg (ArticlesWanted (account, None))
+                        if opened.Contains SettingsPage then accountPageDetails model ]
+                    model, seenCmd :: pageCmds @ cmds) (model, cmd :: feedCmds)
+            |> fun (model, cmds) -> model, Cmd.batch cmds
 
     let update (msg: Msg) (model: Model) : Model * Cmd<Msg> =
-        updateModel msg model |> followPages model |> saveAccounts model |> followSecretKey model |> askRelayDocuments |> withFeedAccount |> withLists
+        updateModel msg model |> followPages model |> saveAccounts model |> followSecretKey model |> askRelayDocuments |> withAccounts
 
     /// Home before an account is added: there is no feed to show, and the form to add one
     let private welcomeView (navigation: Navigation.Model) dispatch : Avalonia.FuncUI.Types.IView =
@@ -3113,91 +3209,116 @@ module App =
             ]
         ]
 
-    /// Whether the account shown follows an author
-    let private follows (model: Model) (author: AuthorId) =
-        model.Home.FollowedAuthors.Contains (authorIdToBytes author)
+    /// Whether an account follows an author
+    let private follows (model: Model) (account: AuthorId) (author: AuthorId) =
+        Feed.accountView account model.Home.Feed |> Option.exists (fun view -> view.Followed.Contains (authorIdToBytes author))
 
-    /// Why the account shown cannot send private messages: none when it can
-    let private whyCannotMessage (model: Model) =
-        match Navigation.currentAccount model.Navigation with
-        | None -> Some "Add an account to send private messages."
+    /// Why an account cannot send private messages: none when it can
+    let private whyCannotMessage (account: AuthorId) (model: Model) =
+        match accountOf account model, sessionOf account model with
+        | None, _ | _, None -> Some "Add an account to send private messages."
         // Messages are sealed and signed with it
-        | Some { SecretKey = None } -> Some (Common.noSecretKey "send private messages")
-        | Some _ ->
-            match RelayTagList.known model.Settings.MessageRelays with
+        | Some { SecretKey = None }, _ -> Some (Common.noSecretKey "send private messages")
+        | Some _, Some session ->
+            match RelayTagList.known session.Settings.MessageRelays with
             | None -> Some "Looking for your relays for private messages on your relays…"
-            | Some [] -> Some "You have no relays for private messages (kind 10050): no one could answer you, and your other clients would not have what you send. Add them in Settings > Relays."
+            | Some [] -> Some "You have no relays for private messages (kind 10050): no one could answer you, and your other clients would not have what you send. Add them in your Settings > Relays."
             | Some _ -> None
 
-    /// A page of the sidebar's menu, in its column of Home's, with what the column's head has
-    /// besides its title (`Home.view`'s `menuPage`). Home's is the feed's column.
-    let private menuPageView (model: Model) dispatch (page: AppPage) (frame: Common.ColumnFrame) : Avalonia.FuncUI.Types.IView =
+    /// A relay's status in the last relay snapshot
+    let private relayStatusOf (model: Model) (relay: string) =
+        NdkClient.statusIn model.RelayStatuses relay |> Option.defaultValue RelayDisconnected
+
+    /// An account's page of the sidebar, in its column of Home's, with what the column's head has
+    /// besides its title (`Home.view`'s `menuPage`), drawn with the column's feed (`feed`): its
+    /// cards act as the account, or as the one each is set to. Its Home is its feed's column.
+    let private menuPageView (model: Model) dispatch (feed: Feed.Model) (account: AuthorId) (page: AppPage) (frame: Common.ColumnFrame) : Avalonia.FuncUI.Types.IView =
+        match sessionOf account model with
+        | None -> TextBlock.create [] :> Avalonia.FuncUI.Types.IView
+        | Some session ->
         match page with
         | NotificationsPage ->
-            Notifications.view model.Store model.Home.Feed (currentAccount model) model.Notifications frame (FromNotifications >> dispatch) (NotificationsMsg >> dispatch)
+            Notifications.view model.Store feed (Some account) session.Notifications frame
+                (fun msg -> dispatch (FromNotifications (account, msg))) (fun msg -> dispatch (NotificationsMsg (account, msg)))
 
         | MessagesPage ->
-            let relaysMissing = RelayTagList.known model.Settings.MessageRelays = Some []
-            Messages.view model.Store model.Home.Feed (follows model) (whyCannotMessage model) relaysMissing model.Messages frame (FromMessages >> dispatch) (MessagesMsg >> dispatch)
+            let relaysMissing = RelayTagList.known session.Settings.MessageRelays = Some []
+            Messages.view model.Store feed (follows model account) (whyCannotMessage account model) relaysMissing session.Messages frame
+                (fun msg -> dispatch (FromMessages (account, msg))) (fun msg -> dispatch (MessagesMsg (account, msg)))
 
         | ArticlesPage ->
-            NoteList.articlesView model.Store model.Home.Feed (currentAccount model) model.Articles frame (FromArticles >> dispatch) (ArticlesMsg >> dispatch)
+            NoteList.articlesView model.Store feed (Some account) session.Articles frame
+                (fun msg -> dispatch (FromArticles (account, msg))) (fun msg -> dispatch (ArticlesMsg (account, msg)))
 
         | BookmarksPage ->
-            let canPublish = Navigation.currentAccount model.Navigation |> Option.exists _.SecretKey.IsSome
-            Bookmarks.view model.Store model.Home.Feed (currentAccount model) canPublish model.Bookmarks frame (FromBookmarks >> dispatch) (BookmarksMsg >> dispatch)
+            Bookmarks.view model.Store feed (Some account) (Feed.canPublishAs account model.Home.Feed) session.Bookmarks frame
+                (fun msg -> dispatch (FromBookmarks (account, msg))) (fun msg -> dispatch (BookmarksMsg (account, msg)))
 
         | SearchPage ->
-            let isConnected =
-                model.Settings.Relays.Relays
-                |> List.exists (fun r -> r.Status = RelayConnected)
-            let followed (author: AuthorId) = model.Home.FollowedAuthors.Contains (AuthorId.toBytes author)
-            Search.view model.Store model.Home.Feed followed model.Search isConnected frame (FromSearch >> dispatch) (SearchMsg >> dispatch)
+            Search.view model.Store feed (follows model account) session.Search (isConnectedToAnyRelay model) frame
+                (fun msg -> dispatch (FromSearch (account, msg))) (fun msg -> dispatch (SearchMsg (account, msg)))
 
         | SettingsPage ->
-            Settings.view model.Settings (Navigation.currentAccount model.Navigation) model.AccountsFile model.Store model.Home.Feed model.Home.FollowedAuthors (fun relay -> NdkClient.statusIn model.RelayStatuses relay |> Option.defaultValue RelayDisconnected) frame (SettingsMsg >> dispatch)
+            let followed = Feed.accountView account model.Home.Feed |> Option.map _.Followed |> Option.defaultValue Set.empty
+            Settings.view Settings.AccountSettings session.Settings (accountOf account model) model.AccountsFile model.Store feed followed (relayStatusOf model) frame
+                (fun msg -> dispatch (SettingsMsg (account, msg)))
 
         | HomePage -> TextBlock.create [] :> Avalonia.FuncUI.Types.IView
 
-    /// The content area: Home's columns, the pages of the sidebar's menu among them
+    /// The app's settings, in their column of Home's: the same for every account
+    let private appSettingsView (model: Model) dispatch (frame: Common.ColumnFrame) : Avalonia.FuncUI.Types.IView =
+        Settings.view Settings.AppSettings model.AppSettings None model.AccountsFile model.Store model.Home.Feed Set.empty (relayStatusOf model) frame (AppSettingsMsg >> dispatch)
+
+    /// What an author's or a relay's page acting as an account shows of its lists, and whether
+    /// they can change
+    let private listsOf (model: Model) (account: AuthorId) : Home.AccountLists =
+        match sessionOf account model with
+        | Some session ->
+            let canPublish = Feed.canPublishAs account model.Home.Feed
+            { FollowBlocked = Follows.whyNotEditable canPublish session.Settings.Follows
+              Relays = AccountRelays.relays session.Settings.AccountRelays
+              RelaysBlocked = AccountRelays.whyNotEditable canPublish session.Settings.AccountRelays
+              MuteBlocked = MuteEditor.whyNotEditable canPublish session.Settings.Mutes }
+        | None ->
+            { FollowBlocked = Some "This is not one of your accounts."; Relays = []; RelaysBlocked = Some "This is not one of your accounts."; MuteBlocked = Some "This is not one of your accounts." }
+
+    /// The content area: Home's columns, every account's pages of the sidebar among them
     let private contentView (model: Model) dispatch =
-        let canPublish = Navigation.currentAccount model.Navigation |> Option.exists _.SecretKey.IsSome
-        let lists : Home.AccountLists =
-            { FollowBlocked = Follows.whyNotEditable canPublish model.Settings.Follows
-              Relays = AccountRelays.relays model.Settings.AccountRelays
-              RelaysBlocked = AccountRelays.whyNotEditable canPublish model.Settings.AccountRelays
-              MuteBlocked = MuteEditor.whyNotEditable canPublish model.Settings.Mutes }
         // Without an account there is no feed: the form to add one takes its place, beside
         // the columns Search opened
-        let welcome = if model.Navigation.CurrentAccount.IsNone then Some (welcomeView model.Navigation dispatch) else None
-        Home.view model.Store model.Home canPublish (accountProofOfWork model) model.Mining (Navigation.currentAccount model.Navigation |> Option.map _.PublicKey) model.Settings.Relays.Relays (fun author -> writeRelaysOf (Some author) model) lists welcome (menuPageView model dispatch) (HomeMsg >> dispatch)
+        let welcome = if model.Navigation.Accounts.IsEmpty then Some (welcomeView model.Navigation dispatch) else None
+        Home.view model.Store model.Home (fun account -> accountProofOfWork account model) model.Mining model.AppSettings.Relays.Relays
+            (fun author -> writeRelaysOf (Some author) model) (listsOf model) welcome (menuPageView model dispatch) (appSettingsView model dispatch) (HomeMsg >> dispatch)
 
     let view (model: Model) dispatch =
         DockPanel.create [
             DockPanel.background Colors.contentBackground
             DockPanel.children [
-                // Left sidebar with navigation. The notifications' column shows the new ones: the
-                // bell counts them while it is not open.
-                let unread =
-                    if Home.showsPage NotificationsPage model.Home then 0 else Notifications.unread model.Home.Feed.Mutes model.Notifications
-                // Messages count the unread of the account's chats, the page shown or not
-                let unreadMessages = Messages.unread (follows model) model.Messages
+                // Left sidebar with navigation: each account, its new notifications while their
+                // column is not open, and the unread messages of its chats, the page shown or not
+                let unreadOf (account: AuthorId) =
+                    match sessionOf account model with
+                    | Some session ->
+                        let mutes = Feed.accountView account model.Home.Feed |> Option.map _.Mutes |> Option.defaultValue Mutes.none
+                        (if Home.showsPage account NotificationsPage model.Home then 0 else Notifications.unread mutes session.Notifications),
+                        Messages.unread (follows model account) session.Messages
+                    | None -> 0, 0
                 // Its icons alone while Home shows more columns than two, which take the room
                 let compact = Home.wantsRoom model.Home
-                Navigation.view model.Navigation model.Stats (model.Settings.Pictures.ProfilePictures <> DoNotDisplay) unread unreadMessages model.Traffic.Open (fun page -> Home.showsPage page model.Home) compact (NavigationMsg >> dispatch)
+                Navigation.view model.Navigation model.Stats (model.AppSettings.Pictures.ProfilePictures <> DoNotDisplay) unreadOf model.Traffic.Open
+                    (fun account page -> Home.showsPage account page model.Home) (Home.columnOfAppSettings model.Home).IsSome compact (NavigationMsg >> dispatch)
 
-                // Main content area, under the bar of a visit and over the relay traffic panel.
-                // The bar comes last, so the content and the panel keep their places among the
-                // children when it comes and goes; the panel's place is there, empty while closed.
+                // Main content area, over the relay traffic panel. The panel's place is there,
+                // empty while closed.
                 Grid.create [
-                    Grid.rowDefinitions "Auto,*,Auto"
+                    Grid.rowDefinitions "*,Auto"
                     Grid.children [
                         Border.create [
-                            Grid.row 1
+                            Grid.row 0
                             Border.child (contentView model dispatch)
                         ]
                         Border.create [
-                            Grid.row 2
+                            Grid.row 1
                             if model.Traffic.Open then
                                 // Whom a subscription the app made is for
                                 let ownerOf (subscription: SubscriptionId) =
@@ -3207,9 +3328,6 @@ module App =
                                     | _ -> None
                                 Border.child (TrafficPanel.view model.Store model.RelayStatuses ownerOf model.Traffic (TrafficMsg >> dispatch))
                         ]
-                        match Navigation.visitBar model.Navigation (NavigationMsg >> dispatch) with
-                        | Some bar -> Border.create [ Grid.row 0; Border.child bar ]
-                        | None -> ()
                     ]
                 ]
             ]

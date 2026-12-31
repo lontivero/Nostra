@@ -519,7 +519,7 @@ module Author =
             StackPanel.contextMenu (Feed.openWithMenu feed.Applications (Shareable.encodeNpub model.Author))
             StackPanel.children [
                 banner model.Author feed.Pictures.ProfilePictures bannerUrl
-                head model profile isFollowed followBlocked (Mutes.hidesAuthor model.Author feed.Mutes) muteBlocked feed.CanPublish own dispatch
+                head model profile isFollowed followBlocked (Mutes.hidesAuthor model.Author (Feed.mutes feed)) muteBlocked (Feed.canPublish feed) own dispatch
                 // Always there, so the cards after it keep their controls
                 StackPanel.create [
                     StackPanel.orientation Orientation.Vertical
