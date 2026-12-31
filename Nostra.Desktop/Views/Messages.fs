@@ -1045,7 +1045,7 @@ module Messages =
         let suggested = suggestionsFor store feed follows model
         let chosen = if suggested.IsEmpty then 0 else ((model.Suggested % suggested.Length) + suggested.Length) % suggested.Length
         let choices = { Authors = suggested |> List.map _.AuthorId; Chosen = chosen }
-        let blocked = Common.needsSecretKey feed.CanPublish "send private messages"
+        let blocked = Common.needsSecretKey (Feed.canPublish feed) "send private messages"
         StackPanel.create [
             StackPanel.spacing 4.0
             StackPanel.children [
@@ -1119,8 +1119,8 @@ module Messages =
         let chats, requests = rooms |> List.partition (fun room -> isChat follows room model)
         // A request from people the account muted, all of them, is hidden: strangers' spam
         let requests =
-            if feed.Mutes.Authors.IsEmpty then requests
-            else requests |> List.filter (fun room -> not (othersIn room model |> List.forall (fun author -> Mutes.hidesAuthor author feed.Mutes)))
+            if (Feed.mutes feed).Authors.IsEmpty then requests
+            else requests |> List.filter (fun room -> not (othersIn room model |> List.forall (fun author -> Mutes.hidesAuthor author (Feed.mutes feed))))
         let unreadIn (rooms: string list) =
             rooms |> List.sumBy (fun room -> messagesOf room model |> List.filter (isUnread model) |> List.length)
         let listed = match model.Tab with Chats -> chats | Requests -> requests
@@ -1178,7 +1178,7 @@ module Messages =
                                                 Button.margin (Thickness(12.0, 0.0, 0.0, 0.0))
                                                 Button.content "Set up message relays"
                                                 // Settings cannot change the list without the key
-                                                yield! Common.blockedBy (Common.needsSecretKey feed.CanPublish "change its message relays") "Add them in Settings > Relays"
+                                                yield! Common.blockedBy (Common.needsSecretKey (Feed.canPublish feed) "change its message relays") "Add them in Settings > Relays"
                                                 yield! Common.buttonOpens "set-up-relays" (SetUpRelays >> dispatch)
                                             ])
                                             TextBlock.create (Attrs.wrappedText @ [

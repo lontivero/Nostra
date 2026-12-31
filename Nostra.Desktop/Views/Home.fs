@@ -21,11 +21,12 @@ module Home =
 
     /// What a column of Home's shows
     type Page =
-        /// The feed of an account: the notes of the authors it follows. It is the account shown,
-        /// the one Ndk gives the app the notes of, and it changes with it (`withAccount`).
-        | FeedPage of account: AuthorId
+        /// The feed of an author: the notes of the authors they follow, and their own. An
+        /// account's own feed, from the sidebar, acts as it; another author's ("Feed" on their
+        /// page) acts as the account of the column it was opened from.
+        | FeedPage of feedOf: AuthorId
         /// The welcome screen, with the form to add an account: Home's column while there is no
-        /// account, which turns into the account's feed once one is added
+        /// account, which turns into the account's feed once one is added (`withNewAccount`)
         | WelcomePage
         /// A note shown alone with its replies
         | ThreadPage of Thread.Model
@@ -39,10 +40,13 @@ module Home =
         | ListPage of ListPage.Model
         /// A note's info. The note is the feed's `EventInfo`, so there is one at most.
         | InfoPage
-        /// A page of the sidebar's menu other than Home (Articles, Notifications, Messages,
-        /// Bookmarks, Search, Settings), one column each at most. Its model is App's, which
-        /// draws it (`view`'s `menuPage`).
-        | MenuPage of AppPage
+        /// A page of an account's in the sidebar other than its feed (Articles, Notifications,
+        /// Messages, Bookmarks, Search, Settings), one column each at most for each account. Its
+        /// model is the account's session, App's, which draws it (`view`'s `menuPage`).
+        | MenuPage of AuthorId * AppPage
+        /// The app's settings, the same for every account: its shared relays, spam rules,
+        /// pictures and applications. One column at most; App draws it too.
+        | AppSettingsPage
 
     /// A column of Home's: the page it shows, and those it showed before, which its Back shows
     /// again (a page opened in it, in place of what it showed: `Opening.Here`). Its id stays the
@@ -54,6 +58,12 @@ module Home =
         Page: Page
         /// The pages it showed before, the last first
         Back: Page list
+        /// Whom what is done in it is done as (`Feed.Actor`): its `Account`, as an account's feed
+        /// and pages act as it, and a page opened from a column acts as that column's (None only
+        /// while there is no account); and `OnBehalfOf`, the cards set to act as another account,
+        /// kept while the column is open, whatever it shows. The same instance while it does not
+        /// change: the feed compares it by reference.
+        Acting: Feed.Actor
     }
 
     /// Where a page opens (`Opening`), from the column it was asked from
@@ -84,8 +94,9 @@ module Home =
 
     type Model = {
         Feed: Feed.Model
-        /// Whom the account shown follows, by public key bytes: its follow list, which App sets
-        FollowedAuthors: Set<byte[]>
+        // The account the compose box writes as: the one it was opened for (a reply, a quote,
+        // the "+" button's), or the one picked in it
+        ComposeAs: AuthorId option
         ComposeText: string
         // What was pasted in the compose box, dropped on it or chosen, and is being uploaded, or
         // could not be
@@ -132,14 +143,15 @@ module Home =
         // A message of a column's cards (the feed's too): what it opens goes in that column, in
         // place of what it shows, or right of it (`Feed.OpenRight`)
         | ColumnFeedMsg of column: int * Feed.Msg
-        // A message of the cards of a page of the sidebar's menu, from App: what it opens goes
-        // in the page's column or right of it, as `ColumnFeedMsg`'s (after every column when it
-        // is not open)
-        | PageFeedMsg of page: AppPage * Feed.Msg
-        // A page of the sidebar's menu is wanted: it opens where `Placement` says, or its column
-        // scrolls into view when it is open. Home's is the feed's, or the welcome screen's while
-        // there is no account.
-        | OpenPage of page: AppPage * Placement
+        // A message of the cards of an account's page of the sidebar's menu, from App: what it
+        // opens goes in the page's column or right of it, as `ColumnFeedMsg`'s (after every
+        // column when it is not open)
+        | PageFeedMsg of account: AuthorId * page: AppPage * Feed.Msg
+        // A page of an account's in the sidebar is wanted: it opens where `Placement` says, or
+        // its column scrolls into view when it is open. Its Home is its feed.
+        | OpenPage of account: AuthorId * page: AppPage * Placement
+        // The app's settings are wanted, as a page of the sidebar is
+        | OpenAppSettings of Placement
         // The ✕ of a column
         | CloseColumn of int
         // The Back of a column: it shows the page it showed before again
@@ -155,10 +167,11 @@ module Home =
         | ListMsg of column: int * ListPage.Msg
         | ImageMsg of ImageViewer.Msg
         | VideoMsg of VideoPlayer.Msg
-        /// The accounts the account shown follows, from its follow list
-        | SetFollowed of AuthorId list
         | ProfileUpdated of byte[] * UserProfile
-        | OpenComposer
+        // The "+" button: the compose box opens, to write as the account
+        | OpenComposer of AuthorId
+        // The compose box is to write as another account
+        | ComposeAs of AuthorId
         | ResizeComposer of height: float
         | UpdateComposeText of string
         // Publishes the note or reply and closes the compose box
@@ -169,8 +182,9 @@ module Home =
         | RemoveQuote of Content.ContentPart
         // Turns the reply back into a note, keeping its text
         | CancelReply
-        // A note or reply that could not be published goes back into the compose box, which opens
-        | RestoreDraft of string * FeedEvent option * Blossom.BlobDescriptor list * proofOfWork: int option
+        // A note or reply that could not be published goes back into the compose box, which opens,
+        // writing as the account it was to be published as
+        | RestoreDraft of AuthorId * string * FeedEvent option * Blossom.BlobDescriptor list * proofOfWork: int option
         // A picture or video pasted in the compose box, dropped on it or chosen in the file dialog,
         // or why it cannot be uploaded, with what it is called then (see ClipboardMedia)
         | MediaAdded of what: string * Result<ClipboardMedia.Media, string>
@@ -195,33 +209,35 @@ module Home =
 
     type ExternalMsg =
         | NoOp
+        // What follows, the account's first: what is done is done as it
+
         /// The account follows an author (true) or no longer: its follow list changes
-        | ChangeFollow of AuthorId * follow: bool
+        | ChangeFollow of account: AuthorId * AuthorId * follow: bool
         /// The account adds a relay to its relay list (true) or takes it out
-        | ChangeAccountRelay of string * add: bool
+        | ChangeAccountRelay of account: AuthorId * string * add: bool
         /// The account mutes an author or a thread (true) or no longer: its mute list changes
-        | ChangeMute of MuteList.Item * mute: bool
+        | ChangeMute of account: AuthorId * MuteList.Item * mute: bool
         /// The account bookmarks a note (true) or no longer: its bookmarks change
-        | ChangeBookmark of BookmarkList.Item * bookmarked: bool
+        | ChangeBookmark of account: AuthorId * BookmarkList.Item * bookmarked: bool
         | RequestProfile of AuthorId
         | RequestEvents of EventId list
         // Articles notes quote by their address: their author, "d" tag and the relays the naddr names
         | RequestArticles of (AuthorId * string * string list) list
         // With the proof of work the compose box gave it, if it changed it
-        | PublishNote of string * media: Blossom.BlobDescriptor list * proofOfWork: int option
-        | PublishReply of parent: FeedEvent * content: string * media: Blossom.BlobDescriptor list * proofOfWork: int option
+        | PublishNote of account: AuthorId * string * media: Blossom.BlobDescriptor list * proofOfWork: int option
+        | PublishReply of account: AuthorId * parent: FeedEvent * content: string * media: Blossom.BlobDescriptor list * proofOfWork: int option
         // Stops computing the proof of work of an event (see `Mining`)
         | StopMining of id: int
         // A file pasted in the compose box is to be uploaded to the account's media servers
-        | UploadMedia of id: int * ClipboardMedia.Media
-        | Repost of FeedEvent
+        | UploadMedia of account: AuthorId * id: int * ClipboardMedia.Media
+        | Repost of account: AuthorId * FeedEvent
         // A reaction to a note is to be published (NIP-25), once the account's earlier ones to it
         // are deleted (NIP-09)
-        | React of FeedEvent * content: string * emojiPicture: string option * replacing: Reaction list
+        | React of account: AuthorId * FeedEvent * content: string * emojiPicture: string option * replacing: Reaction list
         // The account's reactions to a note are to be deleted (NIP-09)
-        | Unreact of Reaction list
+        | Unreact of account: AuthorId * Reaction list
         // A reply was started: what it takes to deliver it can be fetched while it is written
-        | PrepareReply of FeedEvent
+        | PrepareReply of account: AuthorId * FeedEvent
         | RequestUrlPreview of string
         // A column shows this thread: its note's replies, reposts, reactions and zaps are wanted
         | WatchThread of column: int * FeedEvent
@@ -245,11 +261,9 @@ module Home =
         | WatchRelay of string
         // The column of an author's page was closed
         | UnwatchAuthor of column: int
-        // An author's feed is wanted, as if their account were added, without adding it: Home's
-        // column, when it is closed, opens where `Placement` says
-        | ViewFeedOf of AuthorId * Placement
-        // A private message to an author: Messages, opened from their page, shows their room
-        | MessageTo of AuthorId
+        // A private message of the account's to an author: its Messages, opened from their
+        // page, shows their room
+        | MessageTo of account: AuthorId * AuthorId
         // A column's notes are wanted: the newest, or those posted until a time
         | LoadNotes of column: int * NoteSource * until: System.DateTime option
         // A picture is wanted at its full size, for the image viewer
@@ -281,25 +295,25 @@ module Home =
         | Feed.RequestEvents eventIds -> RequestEvents eventIds
         | Feed.RequestArticles articles -> RequestArticles articles
         | Feed.RequestUrlPreview url -> RequestUrlPreview url
-        | Feed.StartReply parent -> PrepareReply parent
-        | Feed.RequestRepost note -> Repost note
-        | Feed.React (note, content, picture, replacing) -> React (note, content, picture, replacing)
-        | Feed.Unreact reactions -> Unreact reactions
-        | Feed.BookmarkChanged (note, bookmarked) -> ChangeBookmark (note, bookmarked)
-        | Feed.MuteWanted item -> ChangeMute (item, true)
+        | Feed.StartReply (account, parent) -> PrepareReply (account, parent)
+        | Feed.RequestRepost (account, note) -> Repost (account, note)
+        | Feed.React (account, note, content, picture, replacing) -> React (account, note, content, picture, replacing)
+        | Feed.Unreact (account, reactions) -> Unreact (account, reactions)
+        | Feed.BookmarkChanged (account, note, bookmarked) -> ChangeBookmark (account, note, bookmarked)
+        | Feed.MuteWanted (account, item) -> ChangeMute (account, item, true)
         | Feed.EventInfoShown note -> WatchEventInfo note
         | Feed.InspectWanted eventId -> InspectEvent (placement, eventId)
         | Feed.ListWanted eventId -> ShowList (placement, eventId)
         | Feed.EventInfoClosed -> UnwatchEventInfo
-        | Feed.StartQuote _ | Feed.OpenLinked _ | Feed.OpenThread _ | Feed.OpenAuthor _ | Feed.OpenImages _
+        | Feed.StartQuote _ | Feed.ActingChanged _ | Feed.OpenLinked _ | Feed.OpenThread _ | Feed.OpenAuthor _ | Feed.OpenImages _
         | Feed.OpenVideo _ | Feed.OpenHashtag _ | Feed.OpenNotes _ | Feed.OpenRelay _ | Feed.OpenList _ -> NoOp
         | Feed.Batch feedMsgs -> Batch (List.map (fromFeed placement) feedMsgs)
 
-    /// Home with the welcome screen alone: App gives it the account shown, if any, whose feed
-    /// then takes its place (`withAccount`)
+    /// Home with the welcome screen alone: App gives it the accounts, the first of which then
+    /// has its feed there (`withNewAccount`)
     let init () = {
         Feed = Feed.init ()
-        FollowedAuthors = Set.empty
+        ComposeAs = None
         ComposeText = ""
         Uploads = []
         NextUploadId = 0
@@ -311,7 +325,7 @@ module Home =
         Mention = None
         ComposerPreview = false
         ComposerProofOfWork = None
-        Columns = [ { Id = 0; Page = WelcomePage; Back = [] } ]
+        Columns = [ { Id = 0; Page = WelcomePage; Back = []; Acting = Feed.Actor.none } ]
         NextColumnId = 1
         Viewer = None
         LinkPlacement = None
@@ -334,48 +348,65 @@ module Home =
     /// Whether Home wants the sidebar's room for its columns: more than two shown
     let wantsRoom (model: Model) = (maximized model).IsNone && model.Columns.Length > 2
 
-    /// Whether a page is Home's, the sidebar's first: the feed of the account shown, or the
-    /// welcome screen while there is none
-    let private isHome = function FeedPage _ | WelcomePage -> true | _ -> false
+    /// The account a column acts as, if any
+    let accountOf (column: Column) = column.Acting.Account
 
-    /// Home's page for the account shown: its feed, or the welcome screen without one
-    let private homeOf (account: AuthorId option) =
-        match account with
-        | Some account -> FeedPage account
-        | None -> WelcomePage
+    let private isAccount (account: AuthorId) (column: Column) =
+        column.Acting.Account |> Option.exists (AuthorId.equals account)
 
     /// The page a column shows, then the pages of its Back, the latest first
     let private pagesIn (column: Column) = column.Page :: column.Back
 
-    /// The account whose feed a column shows, or keeps in its Back: a page shown in place of the
-    /// feed covers it, and the feed waits there with its notes and its subscription, to be shown
-    /// again as it was
-    let feedAccount (model: Model) =
-        model.Columns |> List.tryPick (pagesIn >> List.tryPick (function FeedPage account -> Some account | _ -> None))
+    /// Whether a column shows an account's page of the sidebar: its own feed, acting as it, or
+    /// one of its pages of the menu
+    let private showsAccountPage (account: AuthorId) (page: AppPage) (column: Column) =
+        match column.Page, page with
+        | FeedPage feedOf, HomePage -> AuthorId.equals feedOf account && isAccount account column
+        | MenuPage (shown, shownPage), _ -> shownPage = page && AuthorId.equals shown account
+        | _ -> false
 
-    /// The column of a page of the sidebar's menu, if it is open: Home's is the feed's, or the
-    /// welcome screen's
-    let columnOfPage (page: AppPage) (model: Model) =
-        match page with
-        | HomePage -> model.Columns |> List.tryPick (fun column -> if isHome column.Page then Some column.Id else None)
-        | _ -> model.Columns |> List.tryPick (fun column -> match column.Page with MenuPage shown when shown = page -> Some column.Id | _ -> None)
+    /// The column of an account's page of the sidebar, if it is open (its Home is its feed)
+    let columnOfPage (account: AuthorId) (page: AppPage) (model: Model) =
+        model.Columns |> List.tryPick (fun column -> if showsAccountPage account page column then Some column.Id else None)
 
-    /// Whether a page of the sidebar's menu has its column
-    let showsPage (page: AppPage) (model: Model) = (columnOfPage page model).IsSome
+    /// Whether an account's page of the sidebar has its column
+    let showsPage (account: AuthorId) (page: AppPage) (model: Model) = (columnOfPage account page model).IsSome
 
-    /// The pages of the sidebar's menu that are open: those whose columns show them, and Home's
-    /// while a column keeps the feed in its Back too (see `feedAccount`)
+    /// The column of the app's settings, if it is open
+    let columnOfAppSettings (model: Model) =
+        model.Columns |> List.tryPick (fun column -> match column.Page with AppSettingsPage -> Some column.Id | _ -> None)
+
+    /// The pages of the sidebar whose columns are open: each account's (by the hex of its key),
+    /// its Home when its own feed is, and the welcome screen as no account's Home
     let pagesShown (model: Model) =
-        let home = model.Columns |> List.exists (pagesIn >> List.exists isHome)
         model.Columns
-        |> List.choose (fun column -> match column.Page with MenuPage page -> Some page | _ -> None)
-        |> List.append (if home then [ HomePage ] else [])
+        |> List.choose (fun column ->
+            match column.Page with
+            | MenuPage (account, page) -> Some (AuthorId.toHex account, page)
+            | FeedPage feedOf when isAccount feedOf column -> Some (AuthorId.toHex feedOf, HomePage)
+            | WelcomePage -> Some ("", HomePage)
+            | _ -> None)
         |> Set.ofList
 
-    /// Home with the feed told whether it is open, shown or in a column's Back: closed, it lists no notes
+    /// Whose feeds are open, each once, in the columns' order: those the columns show, and those
+    /// they keep in their Back. A page shown in place of a feed covers it, and the feed waits
+    /// there with its notes and its subscriptions, to be shown again as it was.
+    let feedsShown (model: Model) =
+        model.Columns
+        |> List.collect (pagesIn >> List.choose (function FeedPage feedOf -> Some feedOf | _ -> None))
+        |> List.distinctBy AuthorId.toHex
+
+    /// Home with the feed told which feeds are open, shown or in a column's Back: a feed closed drops its notes
     let private withFeedShown (model: Model) =
-        let feed = Feed.withShown (feedAccount model).IsSome model.Feed
+        let feed = Feed.withFeeds (feedsShown model) model.Feed
         if obj.ReferenceEquals(feed, model.Feed) then model else { model with Feed = feed }
+
+    /// The account the compose box writes as when it opens without a reply or a quote: the one
+    /// it wrote as last, while it has its secret key, else the first account that has its key
+    let composeAccount (model: Model) =
+        match model.ComposeAs with
+        | Some account when Feed.canPublishAs account model.Feed -> Some account
+        | _ -> model.Feed.Accounts |> List.tryFind _.CanPublish |> Option.map _.Key
 
     /// Whether a file pasted in the compose box is still uploading
     let isUploading (model: Model) = model.Uploads |> List.exists (fun upload -> upload.Failure.IsNone)
@@ -397,7 +428,7 @@ module Home =
               | ListPage page -> yield! ListPage.relaysOf page.Event |> List.map _.Url
               | NotesPage { Source = OnRelay relay } -> relay
               // App asks for the relays of Settings itself
-              | FeedPage _ | WelcomePage | ThreadPage _ | NotesPage _ | MenuPage _ -> () ]
+              | FeedPage _ | WelcomePage | ThreadPage _ | NotesPage _ | MenuPage _ | AppSettingsPage -> () ]
 
     let private batchOf = function
         | [] -> NoOp
@@ -411,7 +442,7 @@ module Home =
     /// what the new page shows (`watchChanges`).
     let private pageKey (page: Page) =
         match page with
-        | FeedPage _ -> "feed"
+        | FeedPage feedOf -> "feed:" + AuthorId.toHex feedOf
         | WelcomePage -> "welcome"
         | ThreadPage thread -> "thread:" + EventId.toHex thread.Note.Id
         | AuthorPage page -> "author:" + AuthorId.toHex page.Author
@@ -425,7 +456,8 @@ module Home =
         | RelayPage page -> "relay:" + RelayInformation.normalizeUrl page.Url
         | ListPage page -> "list:" + EventId.toHex page.Event.Id
         | InfoPage -> "info"
-        | MenuPage page -> $"menu:{page}"
+        | MenuPage (account, page) -> $"menu:{AuthorId.toHex account}:{page}"
+        | AppSettingsPage -> "app-settings"
 
     /// What App must ask for, or stop asking for, once the columns changed: for each thread,
     /// author's page and list of notes a column shows, or no longer shows (closed, or in its Back)
@@ -446,7 +478,7 @@ module Home =
                   // Nothing to stop: a relay's information is asked for once, the feed closes a
                   // note's info (`Feed.CloseEventInfo`), and App follows the feed's column and the
                   // menu's pages as they open and close (`pagesShown`)
-                  | FeedPage _ | WelcomePage | RelayPage _ | ListPage _ | InfoPage | MenuPage _ -> ()
+                  | FeedPage _ | WelcomePage | RelayPage _ | ListPage _ | InfoPage | MenuPage _ | AppSettingsPage -> ()
           for column in after do
               if changed column shownBefore then
                   match column.Page with
@@ -454,14 +486,13 @@ module Home =
                   | AuthorPage page -> WatchAuthor (column.Id, page.Author)
                   | NotesPage page -> LoadNotes (column.Id, page.Source, page.AskedUntil)
                   | RelayPage page -> WatchRelay page.Url
-                  | FeedPage _ | WelcomePage | ListPage _ | InfoPage | MenuPage _ -> () ]
+                  | FeedPage _ | WelcomePage | ListPage _ | InfoPage | MenuPage _ | AppSettingsPage -> () ]
 
-    /// The pages that are shown in one place at most: Home's, each of the menu's and Event Info
+    /// The pages that are shown in one place at most: each feed, the welcome screen, each of
+    /// the accounts' pages of the menu, the app's settings and Event Info
     let private singleKey (page: Page) =
         match page with
-        | FeedPage _ | WelcomePage -> Some "home"
-        | MenuPage page -> Some $"menu:{page}"
-        | InfoPage -> Some "info"
+        | FeedPage _ | WelcomePage | MenuPage _ | AppSettingsPage | InfoPage -> Some (pageKey page)
         | ThreadPage _ | AuthorPage _ | NotesPage _ | RelayPage _ | ListPage _ -> None
 
     /// How many pages a column's Back keeps
@@ -494,23 +525,46 @@ module Home =
             | None -> columns.Length
         | None -> columns.Length
 
-    /// Whether two pages show the same: a column is not opened beside one that shows it already
-    let private showSame (a: Page) (b: Page) = pageKey a = pageKey b
+    /// The account a page opened at `placement` acts as: the column's it was asked from, or
+    /// (from none, or one closed meanwhile) the first account's
+    let private accountAt (placement: Placement) (model: Model) =
+        let origin =
+            match placement with
+            | InColumn column | RightOf column -> model.Columns |> List.tryFind (fun shown -> shown.Id = column)
+            | AtEnd -> None
+        match origin with
+        | Some column -> accountOf column
+        | None -> model.Feed.Accounts |> List.tryHead |> Option.map _.Key
 
-    /// Home with `page` opened where `placement` says, and what App must ask for it: in place of
-    /// what a column shows, which its Back keeps, or in a new column right of one, or after every
-    /// column (see `placeFor`; also when the column it was asked from closed meanwhile). When the
-    /// column it was opened from, or the one right of where it would go, shows the same already,
-    /// that one scrolls into view instead.
-    let private openColumn (placement: Placement) (page: Page) (model: Model) =
+    let private sameAccount (a: AuthorId option) (b: AuthorId option) =
+        match a, b with
+        | Some a, Some b -> AuthorId.equals a b
+        | None, None -> true
+        | _ -> false
+
+    /// Whether a column shows a page as an account: a column is not opened beside one that
+    /// shows it already
+    let private showsAs (account: AuthorId option) (page: Page) (column: Column) =
+        pageKey column.Page = pageKey page && sameAccount (accountOf column) account
+
+    /// Home with `page` opened where `placement` says, acting as `account`, and what App must
+    /// ask for it: in place of what a column shows, which its Back keeps (the column then acts
+    /// as `account`, and keeps its cards set to act as another), or in a new column right of
+    /// one, or after every column (see `placeFor`; also when the column it was asked from
+    /// closed meanwhile). When the column it was opened from, or the one right of where it would
+    /// go, shows the same already, that one scrolls into view instead.
+    let private openColumnAs (account: AuthorId option) (placement: Placement) (page: Page) (model: Model) =
         let inColumn =
             match placement with
             | InColumn column -> model.Columns |> List.tryFind (fun shown -> shown.Id = column)
             | RightOf _ | AtEnd -> None
         match inColumn with
-        | Some column when showSame column.Page page -> reveal column.Id model, []
+        | Some column when showsAs account page column -> reveal column.Id model, []
         | Some column ->
-            let replaced = { column with Page = page; Back = column.Page :: column.Back }
+            let acting =
+                if sameAccount column.Acting.Account account then column.Acting
+                else { column.Acting with Account = account }
+            let replaced = { column with Page = page; Back = column.Page :: column.Back; Acting = acting }
             withColumns (model.Columns |> List.map (fun shown -> if shown.Id = column.Id then replaced else shown)) (reveal column.Id model)
         | None ->
             let origin =
@@ -520,11 +574,15 @@ module Home =
             let index = placeFor origin model.Columns
             let beside = [ if index > 0 then model.Columns[index - 1]
                            if index < model.Columns.Length then model.Columns[index] ]
-            match beside |> List.tryFind (fun column -> showSame column.Page page) with
+            match beside |> List.tryFind (showsAs account page) with
             | Some shown -> reveal shown.Id model, []
             | None ->
-                let column = { Id = model.NextColumnId; Page = page; Back = [] }
+                let column = { Id = model.NextColumnId; Page = page; Back = []; Acting = Feed.Actor.ofAccount account }
                 withColumns (List.insertAt index column model.Columns) (reveal column.Id { model with NextColumnId = column.Id + 1 })
+
+    /// `openColumnAs` the account of the column it was asked from (`accountAt`)
+    let private openColumn (placement: Placement) (page: Page) (model: Model) =
+        openColumnAs (accountAt placement model) placement page model
 
     let private isInfo = function InfoPage -> true | _ -> false
 
@@ -540,58 +598,33 @@ module Home =
     let private openThread (placement: Placement) (note: FeedEvent) (model: Model) =
         openColumn placement (ThreadPage (Thread.init note)) model
 
-    /// Home with the column of a page of the sidebar's menu: it scrolls into view when it is
-    /// open, else it opens where `placement` says. Home's is the feed of the account shown, or
-    /// the welcome screen without one.
-    let private openPage (page: AppPage) (placement: Placement) (model: Model) =
-        match columnOfPage page model with
+    /// Home with the column of an account's page of the sidebar, acting as it: it scrolls into
+    /// view when it is open, else it opens where `placement` says. Its Home is its feed.
+    let private openPage (account: AuthorId) (page: AppPage) (placement: Placement) (model: Model) =
+        match columnOfPage account page model with
         | Some column -> reveal column model, []
-        | None when page = HomePage -> openColumn placement (homeOf model.Feed.Account) model
-        | None -> openColumn placement (MenuPage page) model
+        | None when page = HomePage -> openColumnAs (Some account) placement (FeedPage account) model
+        | None -> openColumnAs (Some account) placement (MenuPage (account, page)) model
 
-    /// Whether a page stays for another account: Home's and the menu's pages, which show the
-    /// account shown, whichever it is
-    let private staysForAnotherAccount (page: Page) =
-        match page with
-        | FeedPage _ | WelcomePage | MenuPage _ -> true
-        | ThreadPage _ | AuthorPage _ | NotesPage _ | RelayPage _ | ListPage _ | InfoPage -> false
+    /// Home with the column of the app's settings, as `openPage` does
+    let private openAppSettings (placement: Placement) (model: Model) =
+        match columnOfAppSettings model with
+        | Some column -> reveal column model, []
+        | None -> openColumnAs (accountAt placement model) placement AppSettingsPage model
 
-    /// Home for another account: its feed and follows are dropped, and so is the draft, which
-    /// must not be published as the other account. Its columns keep only Home's and the menu's
-    /// pages, in their order: a column shows the last it showed of them, and closes without
-    /// one. App closed what it asked for the others. The feed's column, if open, shows the next
-    /// account's once App gives it (`withAccount`).
-    let forAnotherAccount (model: Model) =
-        let columns =
-            model.Columns
-            |> List.choose (fun column ->
-                match column.Page :: column.Back |> List.filter staysForAnotherAccount with
-                | page :: back -> Some { column with Page = page; Back = back }
-                | [] -> None)
-        { init () with
-            Feed = Feed.forAnotherAccount model.Feed
-            ComposerPreview = model.ComposerPreview
-            Columns = columns
-            NextColumnId = model.NextColumnId
-            Revealed = model.Revealed
-            Maximized = model.Maximized |> Option.filter (fun column -> columns |> List.exists (fun kept -> kept.Id = column)) }
-        |> withFeedShown
-
-    /// Home for the account shown (None: there is none): Home's column, if open, shows its feed,
-    /// or the welcome screen, where it is (a column's Back too). Closed, it stays closed.
-    let withAccount (account: AuthorId option) (model: Model) =
-        let home = homeOf account
-        let samePage (page: Page) =
-            match page, home with
-            | FeedPage shown, FeedPage account -> AuthorId.equals shown account
-            | WelcomePage, WelcomePage -> true
-            | _ -> false
-        let forAccount (page: Page) = if isHome page && not (samePage page) then home else page
+    /// Home with an account added: the welcome screen (a column's Back too) becomes its feed,
+    /// and the columns that act as no account, as there was none, act as it
+    let withNewAccount (account: AuthorId) (model: Model) =
+        let ofAccount (page: Page) = match page with WelcomePage -> FeedPage account | page -> page
         let columns =
             model.Columns
             |> List.map (fun column ->
-                if List.forall samePage (List.filter isHome (column.Page :: column.Back)) then column
-                else { column with Page = forAccount column.Page; Back = List.map forAccount column.Back })
+                let column =
+                    if column.Page :: column.Back |> List.exists (function WelcomePage -> true | _ -> false) then
+                        { column with Page = ofAccount column.Page; Back = List.map ofAccount column.Back }
+                    else column
+                if column.Acting.Account.IsNone then { column with Acting = { column.Acting with Account = Some account } }
+                else column)
         { model with Columns = columns } |> withFeedShown
 
     /// What a text quotes, each once, in the order it quotes them: notes, and events by their
@@ -635,13 +668,33 @@ module Home =
             |> List.fold (fun (model, msgs) extMsg ->
                 let model, more = afterFeed placement extMsg model
                 model, msgs @ more) (model, [])
-        | Feed.StartReply parent -> { model with ReplyingTo = Some parent; ComposerOpen = true }, [ fromFeed placement extMsg ]
+        // The compose box writes as the account the card acts as
+        | Feed.StartReply (account, parent) ->
+            { model with ReplyingTo = Some parent; ComposerOpen = true; ComposeAs = Some account }, [ fromFeed placement extMsg ]
         // Added under what was written, unless quoted already, with an empty line above it
         // to write in: the caret starts there
-        | Feed.StartQuote note when quotes note.Id model.ComposeText -> { model with ComposerOpen = true }, []
-        | Feed.StartQuote note ->
+        | Feed.StartQuote (account, note) when quotes note.Id model.ComposeText ->
+            { model with ComposerOpen = true; ComposeAs = Some account }, []
+        | Feed.StartQuote (account, note) ->
             let text = model.ComposeText.TrimEnd() + "\n\n" + Feed.quoteReference model.Feed note
-            { model with ComposeText = text; ComposerOpen = true }, []
+            { model with ComposeText = text; ComposerOpen = true; ComposeAs = Some account }, []
+        // A card of a column set to act as another account, or as the column's again
+        | Feed.ActingChanged (note, account) ->
+            match placement with
+            | InColumn id ->
+                let key = EventId.toHex note.Id
+                let columns =
+                    model.Columns
+                    |> List.map (fun column ->
+                        if column.Id <> id then column
+                        else
+                            let onBehalfOf =
+                                match account with
+                                | Some account when not (isAccount account column) -> Map.add key account column.Acting.OnBehalfOf
+                                | _ -> Map.remove key column.Acting.OnBehalfOf
+                            { column with Acting = { column.Acting with OnBehalfOf = onBehalfOf } })
+                { model with Columns = columns }, []
+            | RightOf _ | AtEnd -> model, []
         | Feed.OpenThread note -> openThread placement note model
         // A link waited for its note: its thread opens where the link was clicked
         | Feed.OpenLinked note ->
@@ -720,13 +773,14 @@ module Home =
         match msg with
         | FeedMsg feedMsg -> updateFeed AtEnd feedMsg model
         | ColumnFeedMsg (column, feedMsg) -> updateFeed (InColumn column) feedMsg model
-        | PageFeedMsg (page, feedMsg) ->
+        | PageFeedMsg (account, page, feedMsg) ->
             let placement =
-                match columnOfPage page model with
+                match columnOfPage account page model with
                 | Some column -> InColumn column
                 | None -> AtEnd
             updateFeed placement feedMsg model
-        | OpenPage (page, placement) -> openPage page placement model |> batched
+        | OpenPage (account, page, placement) -> openPage account page placement model |> batched
+        | OpenAppSettings placement -> openAppSettings placement model |> batched
 
         | CloseColumn column ->
             match model.Columns |> List.tryFind (fun shown -> shown.Id = column) with
@@ -774,19 +828,24 @@ module Home =
             | Some (AuthorPage page) ->
                 let page, extMsg = Author.update subMsg page
                 let model = withPage column (AuthorPage page) model
-                match extMsg with
-                | Author.NoOp -> model, NoOp
-                | Author.OpenAuthor (author, opening) ->
+                // What the page changes is the account's of its column
+                let account = model.Columns |> List.tryFind (fun shown -> shown.Id = column) |> Option.bind accountOf
+                match extMsg, account with
+                | Author.NoOp, _ -> model, NoOp
+                | Author.OpenAuthor (author, opening), _ ->
                     openColumn (placementOf column opening) (AuthorPage (Author.init author)) model |> batched
-                | Author.ShowNotes (source, opening) ->
+                | Author.ShowNotes (source, opening), _ ->
                     openColumn (placementOf column opening) (NotesPage (NoteList.init source)) model |> batched
-                | Author.FollowChanged (author, follow) -> model, ChangeFollow (author, follow)
-                | Author.MuteChanged (author, mute) -> model, ChangeMute (MuteList.author author, mute)
-                | Author.ShowFeedOf (author, opening) -> model, ViewFeedOf (author, placementOf column opening)
-                // Messages opens from the page, on the room with them
-                | Author.MessageTo (author, opening) ->
-                    let model, msgs = openPage MessagesPage (placementOf column opening) model
-                    model, batchOf (msgs @ [ MessageTo author ])
+                // Their feed, as the column's account
+                | Author.ShowFeedOf (author, opening), _ ->
+                    openColumn (placementOf column opening) (FeedPage author) model |> batched
+                | Author.FollowChanged (author, follow), Some account -> model, ChangeFollow (account, author, follow)
+                | Author.MuteChanged (author, mute), Some account -> model, ChangeMute (account, MuteList.author author, mute)
+                // The account's Messages opens from the page, on its room with them
+                | Author.MessageTo (author, opening), Some account ->
+                    let model, msgs = openPage account MessagesPage (placementOf column opening) model
+                    model, batchOf (msgs @ [ MessageTo (account, author) ])
+                | (Author.FollowChanged _ | Author.MuteChanged _ | Author.MessageTo _), None -> model, NoOp
             | _ -> model, NoOp
 
         | NotesMsg (column, subMsg) ->
@@ -807,7 +866,10 @@ module Home =
                 match extMsg with
                 | RelayPage.ShowNotesOn (relay, opening) ->
                     openColumn (placementOf column opening) (NotesPage (NoteList.init (OnRelay relay))) model |> batched
-                | RelayPage.ChangeAccountRelay (url, add) -> model, ChangeAccountRelay (url, add)
+                | RelayPage.ChangeAccountRelay (url, add) ->
+                    match model.Columns |> List.tryFind (fun shown -> shown.Id = column) |> Option.bind accountOf with
+                    | Some account -> model, ChangeAccountRelay (account, url, add)
+                    | None -> model, NoOp
                 | RelayPage.NoOp -> model, NoOp
             | _ -> model, NoOp
 
@@ -836,10 +898,6 @@ module Home =
                 | VideoPlayer.Close -> { model with Viewer = None }, NoOp
             | _ -> model, NoOp
 
-        | SetFollowed authors ->
-            let followed = authors |> List.map NostrService.authorIdToBytes |> Set.ofList
-            // The feed's cards mark the pictures of the authors followed
-            { model with FollowedAuthors = followed; Feed = { model.Feed with Followed = followed } }, NoOp
 
         | ProfileUpdated (authorBytes, profile) ->
             // Forward to Feed's profile cache
@@ -847,9 +905,11 @@ module Home =
             { model with Feed = newFeed }, NoOp
 
         // A note is signed with the account's secret key: the button is disabled without it
-        | OpenComposer when not model.Feed.CanPublish -> model, NoOp
-        | OpenComposer ->
-            { model with ComposerOpen = true }, NoOp
+        | OpenComposer account when not (Feed.canPublishAs account model.Feed) -> model, NoOp
+        | OpenComposer account ->
+            { model with ComposerOpen = true; ComposeAs = Some account }, NoOp
+
+        | ComposeAs account -> { model with ComposeAs = Some account }, NoOp
 
         | ResizeComposer height ->
             { model with ComposerHeight = height }, NoOp
@@ -878,18 +938,18 @@ module Home =
             // Without the blank lines around it, as a quote leaves above itself
             let text = model.ComposeText.Trim()
             // A file still uploading would be missing from the note
-            if text.Length > 0 && not (isUploading model) then
+            match model.ComposeAs with
+            | Some account when text.Length > 0 && not (isUploading model) && Feed.canPublishAs account model.Feed ->
                 let media = model.Uploaded |> List.filter (fun file -> text.Contains file.Url)
                 let publication =
                     match model.ReplyingTo with
-                    | Some parent -> PublishReply (parent, text, media, model.ComposerProofOfWork)
-                    | None -> PublishNote (text, media, model.ComposerProofOfWork)
+                    | Some parent -> PublishReply (account, parent, text, media, model.ComposerProofOfWork)
+                    | None -> PublishNote (account, text, media, model.ComposerProofOfWork)
                 { model with
                     ComposeText = ""; ReplyingTo = None; ComposerOpen = false; Uploads = []; Uploaded = []; Mention = None
                     ComposerProofOfWork = None },
                 publication
-            else
-                model, NoOp
+            | _ -> model, NoOp
 
         | CancelCompose ->
             // An upload still going on is forgotten: its answer finds no upload to finish
@@ -901,10 +961,10 @@ module Home =
         | CancelReply ->
             { model with ReplyingTo = None }, NoOp
 
-        | RestoreDraft (text, replyingTo, media, proofOfWork) ->
+        | RestoreDraft (account, text, replyingTo, media, proofOfWork) ->
             { model with
                 ComposeText = text; ReplyingTo = replyingTo; ComposerOpen = true; Uploaded = media
-                ComposerProofOfWork = proofOfWork },
+                ComposerProofOfWork = proofOfWork; ComposeAs = Some account },
             NoOp
 
         | SetComposerProofOfWork bits ->
@@ -934,10 +994,12 @@ module Home =
 
         | MediaAdded (what, media) ->
             let id = model.NextUploadId
+            // To the media servers of the account it writes as
             let upload, extMsg =
-                match media with
-                | Ok media -> { Id = id; Label = ClipboardMedia.describe media; Failure = None }, UploadMedia (id, media)
-                | Error reason -> { Id = id; Label = what; Failure = Some reason }, NoOp
+                match media, model.ComposeAs with
+                | Ok media, Some account -> { Id = id; Label = ClipboardMedia.describe media; Failure = None }, UploadMedia (account, id, media)
+                | Ok media, None -> { Id = id; Label = ClipboardMedia.describe media; Failure = Some "There is no account to upload it as." }, NoOp
+                | Error reason, _ -> { Id = id; Label = what; Failure = Some reason }, NoOp
             { model with Uploads = model.Uploads @ [ upload ]; NextUploadId = id + 1 }, extMsg
 
         | FilesDragged dragging ->
@@ -1019,7 +1081,7 @@ module Home =
     let private plusSign = lazy (Geometry.Parse "M 0,9 L 18,9 M 9,0 L 9,18")
 
     /// Disabled, with the reason, without the account's secret key, as every action that needs it
-    let private composeButton (canPublish: bool) dispatch =
+    let private composeButton (writer: AuthorId option) (canPublish: bool) dispatch =
         Border.create [
             Border.horizontalAlignment HorizontalAlignment.Left
             Border.verticalAlignment VerticalAlignment.Bottom
@@ -1036,8 +1098,12 @@ module Home =
                     Button.init keepColor
                     Button.horizontalContentAlignment HorizontalAlignment.Center
                     Button.verticalContentAlignment VerticalAlignment.Center
-                    yield! Common.blockedBy (Common.needsSecretKey canPublish "publish notes") "New note"
-                    Button.onClick (fun _ -> dispatch OpenComposer)
+                    // No account has its secret key here: none could sign it
+                    yield! Common.blockedBy
+                        (if writer.IsNone then Some "No account has its secret key here: none can publish notes."
+                         else Common.needsSecretKey canPublish "publish notes")
+                        "New note"
+                    Button.onClick ((fun _ -> writer |> Option.iter (OpenComposer >> dispatch)), SubPatchOptions.OnChangeOf (writer |> Option.map AuthorId.toHex |> Option.defaultValue ""))
                     Button.content (
                         Path.create [
                             Path.data plusSign.Value
@@ -1192,7 +1258,9 @@ module Home =
     let private mentionChoices (store: DomainStore) (model: Model) (writeRelaysOf: AuthorId -> string list) =
         match model.Mention with
         | Some mention when not mention.Dismissed ->
-            let isFollowed author = model.FollowedAuthors.Contains (AuthorId.toBytes author)
+            // The followed first: those of the account it writes as
+            let writer = Feed.actingAs (Feed.Actor.ofAccount model.ComposeAs) model.Feed
+            let isFollowed = Feed.follows writer
             let shown =
                 Feed.knownProfiles store model.Feed
                 |> Mentions.suggestions isFollowed mention.Typed.Query
@@ -1238,7 +1306,7 @@ module Home =
                     ReplyToAddress = None
                     RootAddress = None
                     RepostedAddress = None }
-                let row = Feed.feedRow store model.Feed draft
+                let row = Feed.feedRow store (Feed.actingAs (Feed.Actor.ofAccount (Some author)) model.Feed) draft
                 // The authors it mentions by name: the row has only those of the feed's cache,
                 // and a mention can be chosen among the store's
                 let profiles =
@@ -1351,7 +1419,7 @@ module Home =
             StackPanel.verticalAlignment VerticalAlignment.Center
             // The tooltip shows over the gap between the label and the box too
             StackPanel.background Brushes.Transparent
-            ToolTip.tip $"Proof of work (NIP-13): the note's id starts with this many zero bits. Each bit doubles the time it takes to compute. 0 gives none. The account's is {defaultBits}, in Settings > Content."
+            ToolTip.tip $"Proof of work (NIP-13): the note's id starts with this many zero bits. Each bit doubles the time it takes to compute. 0 gives none. The account's is {defaultBits}, in its Settings > Publishing."
             StackPanel.children [
                 TextBlock.create (Attrs.caption @ [
                     TextBlock.verticalAlignment VerticalAlignment.Center
@@ -1401,6 +1469,108 @@ module Home =
             ]
         ]
 
+    /// At the top of the compose box, whom it writes as: the account's picture and name, which a
+    /// click changes for another account's, while there are several. One without its secret key
+    /// is shown, disabled with the reason.
+    let private composeAsChoice (store: DomainStore) (model: Model) dispatch : IView =
+        let accounts = model.Feed.Accounts
+        let pictureOf (account: Feed.AccountView) size =
+            Feed.profilePicture size (Some account.Key) (Feed.profileOf store model.Feed account.Key) []
+        let current = model.ComposeAs |> Option.bind (fun account -> Feed.accountView account model.Feed)
+        // A component keeps what it was made with: the accounts and the one chosen are its key
+        let key =
+            let named = accounts |> List.map (fun account -> $"{AuthorId.toHex account.Key}:{account.Name}:{account.Picture}:{account.CanPublish}")
+            "compose-as:" + String.concat "," (Option.toList (current |> Option.map (_.Key >> AuthorId.toHex)) @ named)
+        Avalonia.FuncUI.Component.create (key, fun context ->
+            let isOpen = context.useState false
+            let label (account: Feed.AccountView) =
+                StackPanel.create [
+                    StackPanel.orientation Orientation.Horizontal
+                    StackPanel.spacing 8.0
+                    StackPanel.children [
+                        pictureOf account 22.0
+                        TextBlock.create (Attrs.ellipsisText @ [
+                            TextBlock.verticalAlignment VerticalAlignment.Center
+                            TextBlock.text account.Name
+                        ])
+                    ]
+                ]
+            DockPanel.create [
+                DockPanel.dock Dock.Top
+                DockPanel.margin (Spacing.bottom 8.0)
+                DockPanel.children [
+                    TextBlock.create (Attrs.caption @ [
+                        TextBlock.dock Dock.Left
+                        TextBlock.verticalAlignment VerticalAlignment.Center
+                        TextBlock.margin (Thickness(0.0, 0.0, 8.0, 0.0))
+                        TextBlock.text "As"
+                    ])
+                    Panel.create [
+                        Panel.horizontalAlignment HorizontalAlignment.Left
+                        Panel.children [
+                            Button.create [
+                                Button.padding (Thickness(6.0, 3.0))
+                                Button.isEnabled (accounts.Length > 1)
+                                ToolTip.tip "The account the note is published as. A click chooses another."
+                                Button.onClick (fun _ -> isOpen.Set true)
+                                Button.content (
+                                    StackPanel.create [
+                                        StackPanel.orientation Orientation.Horizontal
+                                        StackPanel.spacing 8.0
+                                        StackPanel.children [
+                                            match current with
+                                            | Some account -> label account
+                                            | None -> TextBlock.create [ TextBlock.text "No account" ]
+                                            TextBlock.create (Attrs.caption @ [
+                                                TextBlock.verticalAlignment VerticalAlignment.Center
+                                                TextBlock.isVisible (accounts.Length > 1)
+                                                TextBlock.text "▾"
+                                            ])
+                                        ]
+                                    ])
+                            ]
+                            Popup.create [
+                                Popup.isOpen isOpen.Current
+                                Popup.onClosed (fun _ -> isOpen.Set false)
+                                Popup.isLightDismissEnabled true
+                                // Drawn in the window, as the mentions' list: a popup window of its
+                                // own is placed by screen coordinates, which XWayland reports wrong
+                                Popup.shouldUseOverlayLayer true
+                                Popup.placement PlacementMode.BottomEdgeAlignedLeft
+                                Popup.child (
+                                    Border.create [
+                                        Border.background Colors.popupBackground
+                                        Border.borderBrush Colors.borderColor
+                                        Border.borderThickness 1.0
+                                        Border.cornerRadius Radius.medium
+                                        Border.padding 6.0
+                                        Border.child (
+                                            StackPanel.create [
+                                                StackPanel.spacing 2.0
+                                                StackPanel.minWidth 220.0
+                                                StackPanel.children [
+                                                    for account in accounts ->
+                                                        let chosen = current |> Option.exists (fun shown -> AuthorId.equals shown.Key account.Key)
+                                                        Button.create [
+                                                            Button.horizontalAlignment HorizontalAlignment.Stretch
+                                                            Button.horizontalContentAlignment HorizontalAlignment.Left
+                                                            Button.padding (Thickness(8.0, 4.0))
+                                                            Button.background (if chosen then Colors.primaryButton else Brushes.Transparent :> IBrush)
+                                                            yield! Common.blockedBy (Common.needsSecretKey account.CanPublish "publish notes") account.Name
+                                                            Button.onClick (fun _ ->
+                                                                isOpen.Set false
+                                                                dispatch (ComposeAs account.Key))
+                                                            Button.content (label account)
+                                                        ]
+                                                ]
+                                            ])
+                                    ])
+                            ]
+                        ]
+                    ]
+                ]
+            ]) :> IView
+
     let private composeAreaView (store: DomainStore) (model: Model) (canPublish: bool) (defaultProofOfWork: int) (account: AuthorId option) (writeRelaysOf: AuthorId -> string list) dispatch =
         let answer = answerName model.ReplyingTo
         let mentioned, picked = mentionChoices store model writeRelaysOf
@@ -1412,6 +1582,12 @@ module Home =
             Border.padding (Thickness(10.0, 10.0, 10.0, 0.0))
             Border.cornerRadius Radius.medium
             Border.background Colors.cardBackground
+            // In the color of the account it writes as, while there are several
+            Border.borderThickness 2.0
+            Border.borderBrush (
+                match account with
+                | Some account when model.Feed.Accounts.Length > 1 -> Feed.colorIn model.Feed.Accounts account
+                | _ -> Brushes.Transparent)
             Border.init (fun composer -> acceptFileDrops composer dispatch)
             Border.child (
                 // The compose box, and over it, while files are dragged over it, what they will do
@@ -1419,6 +1595,7 @@ module Home =
                     Panel.children [
                         DockPanel.create [
                             DockPanel.children [
+                                composeAsChoice store model dispatch
                                 resizeBar dispatch
                                 DockPanel.create [
                                     DockPanel.dock Dock.Bottom
@@ -1521,7 +1698,7 @@ module Home =
                                                     Popup.placementGravity PopupGravity.BottomRight
                                                     // Kept in the window from side to side
                                                     Popup.placementConstraintAdjustment PopupPositionerConstraintAdjustment.SlideX
-                                                    Popup.child (Mentions.listView (Feed.follows model.Feed) mentioned picked)
+                                                    Popup.child (Mentions.listView (Feed.follows (Feed.actingAs (Feed.Actor.ofAccount model.ComposeAs) model.Feed)) mentioned picked)
                                                 ]
                                             ]
                                         ])
@@ -1534,11 +1711,21 @@ module Home =
             )
         ]
 
-    /// The feed's head: a column's, without a ✕ (`frame`)
-    let private feedHeaderView (model: Model) (frame: Common.ColumnFrame) : IView =
-        Common.columnHeader $"Feed ({model.Feed.Events.Length})" [] frame
+    /// A feed's head: a column's (`frame`). Another author's feed than the column's account's
+    /// is named after them.
+    let private feedHeaderView (store: DomainStore) (model: Model) (feedOf: AuthorId) (column: Column) (frame: Common.ColumnFrame) : IView =
+        let count = Feed.feedList feedOf model.Feed |> Option.map _.Events.Length |> Option.defaultValue 0
+        let title =
+            if isAccount feedOf column then $"Feed ({count})"
+            else
+                let name =
+                    Feed.profileOf store model.Feed feedOf
+                    |> Option.bind Feed.profileName
+                    |> Option.defaultValue ((NostrService.formatAuthorId feedOf)[..15] + "...")
+                $"Feed of {name} ({count})"
+        Common.columnHeader title [] frame
 
-    /// What an author's or a relay's page shows of the account's lists, and whether they can change
+    /// What an author's or a relay's page shows of an account's lists, and whether they can change
     type AccountLists = {
         /// Why the follow list cannot change now, if it cannot: an author's page disables Follow
         FollowBlocked: string option
@@ -1605,25 +1792,45 @@ module Home =
                 Border.child content
             ] }
 
-    /// What a column's head has besides its title (`Common.ColumnFrame`): its ✕, and the button
-    /// that shows it alone, while there are others
-    let private frameOf (model: Model) dispatch (column: Column) : Common.ColumnFrame =
+    /// The account a column acts as, as its head shows it, while there are several accounts
+    let private columnAccount (store: DomainStore) (model: Model) (column: Column) : Common.ColumnAccount option =
+        match accountOf column with
+        | Some account when model.Feed.Accounts.Length > 1 ->
+            let view = Feed.accountView account model.Feed
+            let profile = Feed.profileOf store model.Feed account
+            Some {
+                Name = view |> Option.map _.Name |> Option.defaultValue ((NostrService.formatAuthorId account)[..15] + "...")
+                Color = Feed.colorIn model.Feed.Accounts account
+                Picture = Feed.profilePicture 22.0 (Some account) profile [] }
+        | _ -> None
+
+    /// What a column's head has besides its title (`Common.ColumnFrame`): its ✕, the button
+    /// that shows it alone, while there are others, and the account it acts as
+    let private frameOf (store: DomainStore) (model: Model) dispatch (column: Column) : Common.ColumnFrame =
         { OnClose = fun () -> dispatch (CloseColumn column.Id)
           CanMaximize = model.Columns.Length > 1
           Maximized = maximized model = Some column.Id
           OnMaximize = fun () -> dispatch (ToggleMaximized column.Id)
           CanGoBack = not column.Back.IsEmpty
-          OnBack = fun () -> dispatch (GoBack column.Id) }
+          OnBack = fun () -> dispatch (GoBack column.Id)
+          Account = columnAccount store model column }
 
-    let private pageView (store: DomainStore) (model: Model) (account: AuthorId option) (appRelays: RelayConfig list) (lists: AccountLists) (welcome: IView option) (menuPage: AppPage -> Common.ColumnFrame -> IView) dispatch (column: Column) : IView =
+    let private noLists : AccountLists = { FollowBlocked = None; Relays = []; RelaysBlocked = None; MuteBlocked = None }
+
+    let private pageView (store: DomainStore) (model: Model) (appRelays: RelayConfig list) (listsOf: AuthorId -> AccountLists) (welcome: IView option) (menuPage: Feed.Model -> AuthorId -> AppPage -> Common.ColumnFrame -> IView) (appSettings: Common.ColumnFrame -> IView) dispatch (column: Column) : IView =
         let feedDispatch feedMsg = dispatch (ColumnFeedMsg (column.Id, feedMsg))
-        let frame = frameOf model dispatch column
+        let frame = frameOf store model dispatch column
+        // Its cards act as its account, or as the one each is set to
+        let feed = Feed.actingAs column.Acting model.Feed
+        let account = accountOf column
+        let lists = account |> Option.map listsOf |> Option.defaultValue noLists
+        let followed = Feed.acting feed |> Option.map _.Followed |> Option.defaultValue Set.empty
         match column.Page with
-        | FeedPage _ ->
+        | FeedPage feedOf ->
             DockPanel.create [
                 DockPanel.children [
-                    feedHeaderView model frame
-                    Feed.view store model.Feed feedDispatch
+                    feedHeaderView store model feedOf column frame
+                    Feed.view store feed feedOf feedDispatch
                 ]
             ]
         | WelcomePage ->
@@ -1635,21 +1842,22 @@ module Home =
                     | None -> ()
                 ]
             ]
-        | ThreadPage thread -> Thread.view store model.Feed thread frame feedDispatch (fun msg -> dispatch (ThreadMsg (column.Id, msg)))
-        | AuthorPage page -> Author.view store model.Feed model.FollowedAuthors lists.FollowBlocked lists.MuteBlocked page frame feedDispatch (fun msg -> dispatch (AuthorMsg (column.Id, msg)))
-        | RelayPage page -> RelayPage.view store model.Feed appRelays lists.Relays lists.RelaysBlocked page frame feedDispatch (fun msg -> dispatch (RelayMsg (column.Id, msg)))
-        | NotesPage page -> NoteList.view store model.Feed page frame feedDispatch (fun msg -> dispatch (NotesMsg (column.Id, msg)))
-        | ListPage page -> ListPage.view store model.Feed model.FollowedAuthors account page frame feedDispatch (fun msg -> dispatch (ListMsg (column.Id, msg)))
+        | ThreadPage thread -> Thread.view store feed thread frame feedDispatch (fun msg -> dispatch (ThreadMsg (column.Id, msg)))
+        | AuthorPage page -> Author.view store feed followed lists.FollowBlocked lists.MuteBlocked page frame feedDispatch (fun msg -> dispatch (AuthorMsg (column.Id, msg)))
+        | RelayPage page -> RelayPage.view store feed appRelays lists.Relays lists.RelaysBlocked page frame feedDispatch (fun msg -> dispatch (RelayMsg (column.Id, msg)))
+        | NotesPage page -> NoteList.view store feed page frame feedDispatch (fun msg -> dispatch (NotesMsg (column.Id, msg)))
+        | ListPage page -> ListPage.view store feed followed account page frame feedDispatch (fun msg -> dispatch (ListMsg (column.Id, msg)))
         | InfoPage ->
-            EventInfo.view store model.Feed frame feedDispatch
+            EventInfo.view store feed frame feedDispatch
             |> Option.defaultWith (fun () -> TextBlock.create [] :> IView)
-        | MenuPage page -> menuPage page frame
+        | MenuPage (account, page) -> menuPage feed account page frame
+        | AppSettingsPage -> appSettings frame
 
     /// The columns, side by side, the feed's among them when it is open (the welcome screen takes
     /// its place while there is no account). They share the width, and each moves when dragged
     /// by its header. The column shown alone (`Maximized`) takes all of it, the others hidden.
     /// Without any, a line says how to open one.
-    let private columnsView (store: DomainStore) (model: Model) (account: AuthorId option) (appRelays: RelayConfig list) (lists: AccountLists) (welcome: IView option) menuPage dispatch : IView =
+    let private columnsView (store: DomainStore) (model: Model) (appRelays: RelayConfig list) (listsOf: AuthorId -> AccountLists) (welcome: IView option) menuPage appSettings dispatch : IView =
         let revealOf (column: int) = if snd model.Revealed = column then fst model.Revealed else 0
         // A column's page on the pages of its Back, which keep their controls, hidden, so that
         // Back shows them as they were, scrolled where they were. Each page has controls of its
@@ -1668,7 +1876,7 @@ module Home =
                 let shown = index = pages.Length - 1
                 let draw () =
                     let drawn = if shown then column else { column with Page = page }
-                    pageView store model account appRelays lists welcome menuPage dispatch drawn
+                    pageView store model appRelays listsOf welcome menuPage appSettings dispatch drawn
                 ({ Key = key; Shown = shown; View = draw }: VirtualList.Layer))
         let rows =
             [ for column in model.Columns ->
@@ -1693,15 +1901,20 @@ module Home =
             ]
         ]
 
-    /// Home. `appRelays` are the shared relays, from Settings, which a relay's page tells about.
-    /// `account` is the account shown, which notes are published as. `writeRelaysOf` gives the
-    /// relays an author writes to, which a mention of them names. `defaultProofOfWork` is the
-    /// account's (Settings > Content), which a note gets unless the compose box changes it, and
-    /// `mining` the events whose proof of work is being computed. `lists` is what the author and
-    /// relay pages show of the account's follow list and relay list. `welcome` is shown in the
-    /// welcome column (`WelcomePage`) while there is no account. `menuPage` draws a page of the
-    /// sidebar's menu in its column, with what its head has besides its title.
-    let view (store: DomainStore) (model: Model) (canPublish: bool) (defaultProofOfWork: int) (mining: Mining list) (account: AuthorId option) (appRelays: RelayConfig list) (writeRelaysOf: AuthorId -> string list) (lists: AccountLists) (welcome: IView option) (menuPage: AppPage -> Common.ColumnFrame -> IView) dispatch : IView =
+    /// Home. `appRelays` are the shared relays, from the app's settings, which a relay's page
+    /// tells about. `writeRelaysOf` gives the relays an author writes to, which a mention of them
+    /// names. `proofOfWorkOf` gives an account's proof of work (its Settings), which a note
+    /// written as it gets unless the compose box changes it, and `mining` the events whose proof
+    /// of work is being computed. `listsOf` is what the author and relay pages of a column show
+    /// of its account's follow list and relay list. `welcome` is shown in the welcome column
+    /// (`WelcomePage`) while there is no account. `menuPage` draws an account's page of the
+    /// sidebar in its column, with what its head has besides its title, and `appSettings` the
+    /// app's settings.
+    let view (store: DomainStore) (model: Model) (proofOfWorkOf: AuthorId -> int) (mining: Mining list) (appRelays: RelayConfig list) (writeRelaysOf: AuthorId -> string list) (listsOf: AuthorId -> AccountLists) (welcome: IView option) (menuPage: Feed.Model -> AuthorId -> AppPage -> Common.ColumnFrame -> IView) (appSettings: Common.ColumnFrame -> IView) dispatch : IView =
+        // The account the compose box writes as, or the one it would open with
+        let writer = if model.ComposerOpen then model.ComposeAs else composeAccount model
+        let canPublish = writer |> Option.exists (fun account -> Feed.canPublishAs account model.Feed)
+        let defaultProofOfWork = writer |> Option.map proofOfWorkOf |> Option.defaultValue 0
         Panel.create [
             Panel.children [
                 Grid.create [
@@ -1716,7 +1929,7 @@ module Home =
                         Border.create [
                             Grid.row 2
                             Border.isVisible model.Viewer.IsNone
-                            Border.child (columnsView store model account appRelays lists welcome menuPage dispatch)
+                            Border.child (columnsView store model appRelays listsOf welcome menuPage appSettings dispatch)
                         ]
                         // A picture or a video, over the columns. Always there, so the compose box
                         // after it keeps its place among the children.
@@ -1730,7 +1943,7 @@ module Home =
                                 | None -> None)
                         ]
                         if model.ComposerOpen then
-                            composeAreaView store model canPublish defaultProofOfWork account writeRelaysOf dispatch
+                            composeAreaView store model canPublish defaultProofOfWork writer writeRelaysOf dispatch
                         if not mining.IsEmpty then
                             miningView mining dispatch
                     ]
@@ -1739,6 +1952,6 @@ module Home =
                 // Over the feed, unless the compose box is open, a picture or a video covers it,
                 // or there is no account to write as
                 if not model.ComposerOpen && model.Viewer.IsNone && welcome.IsNone then
-                    composeButton canPublish dispatch
+                    composeButton writer canPublish dispatch
             ]
         ]

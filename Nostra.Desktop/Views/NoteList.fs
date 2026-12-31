@@ -133,7 +133,7 @@ module NoteList =
         // What the mute list hides is left out, but for an author's own page their notes
         let feed =
             match model.Source with
-            | ByAuthor author | ArticlesBy author -> { feed with Mutes = Mutes.except author feed.Mutes }
+            | ByAuthor author | ArticlesBy author -> Feed.exceptMuted author feed
             | WithHashtag _ | OnRelay _ | FollowedArticles -> feed
         [ for note in notes do
               if not (Feed.isMuted feed note) then

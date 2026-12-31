@@ -77,6 +77,29 @@ module Styles =
             else
                 SolidColorBrush(Color.FromRgb(100uy, 100uy, 200uy)) :> IBrush
 
+        /// A color of an account's, from its public key: a hue of its own, as bright as the
+        /// others, so that it reads on the dark background. An avatar's color (`avatarFromBytes`)
+        /// can be nearly black. Two keys can get hues close together: `accountColorAt` tells the
+        /// first accounts apart.
+        let accountColor =
+            let cache = System.Collections.Concurrent.ConcurrentDictionary<string, IBrush>()
+            fun (key: byte array) ->
+                cache.GetOrAdd(System.Convert.ToHexString key, fun _ ->
+                    let hue = if key.Length >= 2 then float ((int key.[0] <<< 8) ||| int key.[1]) / 65536.0 * 360.0 else 240.0
+                    SolidColorBrush(HslColor(1.0, hue, 0.62, 0.62).ToRgb()) :> IBrush)
+
+        // Hues far apart, in the order the accounts get them: blue, orange, green, pink, yellow,
+        // violet, teal, red
+        let private accountPalette =
+            [| 210.0; 30.0; 140.0; 330.0; 55.0; 270.0; 180.0; 0.0 |]
+            |> Array.map (fun hue -> SolidColorBrush(HslColor(1.0, hue, 0.62, 0.62).ToRgb()) :> IBrush)
+
+        /// The color that marks what is done as an account (its columns' heads, the cards set to
+        /// act as it, the compose box writing as it, its row in the sidebar), by its place among
+        /// the accounts: the first eight have hues far apart, the others one from their key
+        let accountColorAt (index: int) (key: byte array) =
+            if index >= 0 && index < accountPalette.Length then accountPalette.[index] else accountColor key
+
     // Font sizes
     module FontSizes =
         let tiny = 11.0

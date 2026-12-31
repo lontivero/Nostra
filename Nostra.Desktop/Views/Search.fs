@@ -212,7 +212,7 @@ module Search =
 
     /// The people shown that the account's mute list does not hide
     let private unmutedPeople (feed: Feed.Model) (found: Found) =
-        peopleShown found |> List.filter (fun author -> not (Mutes.hidesAuthor author feed.Mutes))
+        peopleShown found |> List.filter (fun author -> not (Mutes.hidesAuthor author (Feed.mutes feed)))
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
