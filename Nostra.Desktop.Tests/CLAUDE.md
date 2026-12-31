@@ -1,0 +1,16 @@
+# Nostra.Desktop.Tests
+
+xUnit + FsUnit tests of the desktop app's pure update functions: a model, messages, the model
+and the messages for App that come out. Run with `dotnet test Nostra.Desktop.Tests` (about 2 s
+once built); the pre-commit hook runs them with the others.
+
+- `Fixtures.fs`: people (`person ()`), their notes and replies as the feed gets them (`note`,
+  `reply`, through `NostrService.toFeedEvent`), and `run update msgs model`.
+- `FeedTests.fs`: `Feed.update`: what a feed lists, caches and holds while scrolled down.
+- `ColumnTests.fs`: `Home.update`: opening pages here and right, Back, moving, maximizing and
+  closing columns, and what App is asked to watch.
+- Prefer a test here to an `.fsx` check (see `Nostra.Desktop/docs/scripted-checks.md`) when what
+  changed is decided by an update: it runs in milliseconds and stays. Private functions are out
+  of reach: test through `update` and the public helpers (`Feed.feedList`, `Home.withNewAccount`).
+- `App.update` needs an Ndk (`NdkClient.createWith` in a temp folder, with an offline connector)
+  and an accounts file in a temp folder: `App.init` uses the user's real one.
