@@ -18,6 +18,7 @@ yet, read it before changing that project.
 | `Nostra.Relay` | sqlite relay | Nostra | |
 | `Nostra.Client` | CLI client | Nostra | |
 | `Nostra.Tests` | xUnit + FsUnit | Nostra, Nostra.Ndk, Nostra.Relay (not Desktop) | `Nostra.Tests/CLAUDE.md` |
+| `Nostra.Desktop.Tests` | xUnit + FsUnit: the desktop app's pure update functions | Nostra.Desktop | `Nostra.Desktop.Tests/CLAUDE.md` |
 
 Releases: `.github/CLAUDE.md` (the tags of each part, the workflows) and
 `Nostra.Desktop/Packaging/CLAUDE.md` (the desktop app's packages).
@@ -28,11 +29,13 @@ F# compiles files in `.fsproj` order. A new file must be listed after everything
 
 - Build: `dotnet build Nostra.Desktop` (or the whole `Nostra.sln`). NostrService.fs has some
   FS3261 nullness warnings that are already there.
-- Test: `dotnet test Nostra.Tests`, filter with `--filter "FullyQualifiedName~Ndk"`.
+- Test: `dotnet test` (every test project), or one: `dotnet test Nostra.Tests`, filter with
+  `--filter "FullyQualifiedName~Ndk"`.
 - Running the desktop app, and checking it with `.fsx` scripts: `Nostra.Desktop/CLAUDE.md`.
 - There is no `python3` in the devshell. Use the Edit tool, sed or `git apply`.
 - The pre-commit hook (`Contrib/trailing-spaces.nix`) strips trailing whitespace, refuses empty
-  commits and runs `dotnet test` on the staged change.
+  commits and runs `dotnet test` on the staged change, showing build errors and the tests' results
+  only. The devshell links it: a change to it takes effect when the devshell is entered again.
 
 ## Keeping these notes current
 

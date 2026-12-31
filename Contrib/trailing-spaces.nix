@@ -28,12 +28,13 @@ writeShellScriptBin "pre-commit" ''
     fi
 
     TEMP_DIRECTORY=$(mktemp -d)
-    SRC_DIRECTORY=$(pwd)
+    # Removed whether the tests pass or not
+    trap 'rm -rf "$TEMP_DIRECTORY"' EXIT
 
-    ${git}/bin/git clone .git $TEMP_DIRECTORY
-    ${git}/bin/git diff -P --cached | patch -p1 -d $TEMP_DIRECTORY
-    pushd $TEMP_DIRECTORY
-    ${dotnet-sdk_10}/bin/dotnet test
-    popd
-    rm -rf $TEMP_DIRECTORY
+    # Quiet: the build's warnings (60 KB of them) and a line for each patched file buried the
+    # tests' result. Build errors and the tests' results, a failure's message included, still show
+    ${git}/bin/git clone -q .git $TEMP_DIRECTORY
+    ${git}/bin/git diff -P --cached | patch -s -p1 -d $TEMP_DIRECTORY
+    cd $TEMP_DIRECTORY
+    ${dotnet-sdk_10}/bin/dotnet test --nologo -clp:ErrorsOnly
 ''

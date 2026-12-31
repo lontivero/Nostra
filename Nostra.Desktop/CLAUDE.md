@@ -1,7 +1,8 @@
 # Nostra.Desktop
 
 Elmish MVU. `App.fs` holds the composed `Model` and `Msg`, `update`, the view and the startup
-wiring in `MainWindow`.
+wiring: `AppProgram` (the Elmish program with its subscriptions, which checks run too) and
+`MainWindow`.
 
 ## Files
 
@@ -17,6 +18,7 @@ wiring in `MainWindow`.
 - `docs/`: one doc per feature (below). `multi-account-gaps.md`: what multi-account still lacks,
   in suggested order.
 - `Packaging/`: the packages of each system, described in `Packaging/CLAUDE.md`.
+- `Checks/`: the harness of `.fsx` checks, its runner and its self-test (see Scripted checks).
 
 ## Running
 
@@ -25,8 +27,8 @@ wiring in `MainWindow`.
   `LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$(ls -d /nix/store/*-libICE-*/lib | grep -v -- -dev/ | head -1):$(ls -d /nix/store/*-libSM-*/lib | grep -v -- -dev/ | head -1)" timeout 25 dotnet run --no-build --project Nostra.Desktop`
   Videos need libvlc, which the devshell has. A shell started before it was added lacks it: add
   the lib folder of `nix build --inputs-from . nixpkgs#libvlc --no-link --print-out-paths` too.
-- Checks with `.fsx` scripts (driving `App.update`, showing views, rendering them to PNG, input):
-  `docs/scripted-checks.md`.
+- Checks with `.fsx` scripts (the app against Nostra.Relay run in the script, with a window or
+  without, input, renders to PNG): `Checks/run.sh <script>`, described in `docs/scripted-checks.md`.
 
 ## Features
 
@@ -64,13 +66,15 @@ names the doc of X.
 - `search.md`: Search: codes, NIP-05 addresses, words (NIP-50).
 - `notifications.md`: what others did that concerns an account.
 - `messages.md`: private messages (NIP-17): rooms, reading, sending.
-- `scripted-checks.md`: checks with `.fsx` scripts.
+- `scripted-checks.md`: checks with `.fsx` scripts: the harness in `Checks/`, what it covers and
+  what it does not.
 
 ## Child module pattern
 
 Each view module has `Model`, `Msg`, `ExternalMsg`, `init` and
 `update : Msg -> Model -> Model * ExternalMsg` (`Messages.update` gives a list of them). App wraps child messages (`HomeMsg`, ...) and reacts
-to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App does.
+to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App does. Their
+updates are pure, and tested in `Nostra.Desktop.Tests` (see its CLAUDE.md).
 
 ## Event flow
 
@@ -85,7 +89,7 @@ to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App 
    messages). A profile, follow list
    or relay list older than the one Ndk keeps for its author is dropped (`NdkClient.isNewestOf`):
    Ndk passes it on all the same, as a new event.
-3. `MainWindow` posts every dispatch to the UI thread with `Dispatcher.UIThread.Post`.
+3. `AppProgram.subscriptions` posts every dispatch to the UI thread with `Dispatcher.UIThread.Post`.
 
 ## Gotchas
 

@@ -3490,6 +3490,44 @@ module App =
         }
         NdkClient.watch (TimeSpan.FromSeconds 1.0) (NdkStateChanged >> dispatch) ndk
 
+/// The app's Elmish program, without its host: MainWindow runs it, and so do the scripts that
+/// check the app (Nostra.Desktop/Checks/Harness.fsx), with an init and update of their own.
+module AppProgram =
+    /// What the app hears besides its views: Ndk's events, the notes on screen and the relay traffic
+    let subscriptions (model: App.Model) =
+        let sub dispatch =
+            let wrappedDispatch msg =
+                Dispatcher.UIThread.Post(fun () -> dispatch msg)
+            let watcher = App.initializeNostrClient model.Ndk wrappedDispatch
+            wrappedDispatch App.StartSession
+            watcher
+        // The notes on screen, whose counts the app asks for: heard on the UI thread
+        let watchedNotes dispatch = WatchedNotes.listen (App.NotesWatched >> dispatch)
+        // The relay traffic, read while its panel is open and not paused: the recorder is
+        // looked at a few times a second, on the UI thread, and read when it changed
+        let relayTraffic dispatch =
+            let read = ref -1L
+            let readAgain () =
+                if RelayTraffic.version model.Ndk.Traffic <> read.Value then
+                    let version, entries = RelayTraffic.read model.Ndk.Traffic
+                    read.Value <- version
+                    dispatch (App.TrafficMsg (TrafficPanel.Read (version, entries)))
+            let timer = DispatcherTimer(Interval = TimeSpan.FromMilliseconds 300.0)
+            timer.Tick.Add(fun _ -> readAgain ())
+            timer.Start()
+            // Not while Elmish starts the subscription
+            Dispatcher.UIThread.Post(fun () -> if timer.IsEnabled then readAgain ())
+            { new IDisposable with
+                member _.Dispose () = timer.Stop() }
+        [ ["nostr"], sub
+          ["watched-notes"], watchedNotes
+          if TrafficPanel.isReading model.Traffic then
+              ["relay-traffic"], relayTraffic ]
+
+    let make (init: unit -> App.Model * Elmish.Cmd<App.Msg>) (update: App.Msg -> App.Model -> App.Model * Elmish.Cmd<App.Msg>) =
+        Elmish.Program.mkProgram init update App.view
+        |> Elmish.Program.withSubscription subscriptions
+
 type MainWindow() as this =
     inherit Avalonia.FuncUI.Hosts.HostWindow()
 
@@ -3506,39 +3544,6 @@ type MainWindow() as this =
             use stream = stream
             base.Icon <- WindowIcon(stream)
 
-        let init () = App.init()
-
-        let nostrSubscription (model: App.Model) =
-            let sub dispatch =
-                let wrappedDispatch msg =
-                    Dispatcher.UIThread.Post(fun () -> dispatch msg)
-                let watcher = App.initializeNostrClient model.Ndk wrappedDispatch
-                wrappedDispatch App.StartSession
-                watcher
-            // The notes on screen, whose counts the app asks for: heard on the UI thread
-            let watchedNotes dispatch = WatchedNotes.listen (App.NotesWatched >> dispatch)
-            // The relay traffic, read while its panel is open and not paused: the recorder is
-            // looked at a few times a second, on the UI thread, and read when it changed
-            let relayTraffic dispatch =
-                let read = ref -1L
-                let readAgain () =
-                    if RelayTraffic.version model.Ndk.Traffic <> read.Value then
-                        let version, entries = RelayTraffic.read model.Ndk.Traffic
-                        read.Value <- version
-                        dispatch (App.TrafficMsg (TrafficPanel.Read (version, entries)))
-                let timer = DispatcherTimer(Interval = TimeSpan.FromMilliseconds 300.0)
-                timer.Tick.Add(fun _ -> readAgain ())
-                timer.Start()
-                // Not while Elmish starts the subscription
-                Dispatcher.UIThread.Post(fun () -> if timer.IsEnabled then readAgain ())
-                { new IDisposable with
-                    member _.Dispose () = timer.Stop() }
-            [ ["nostr"], sub
-              ["watched-notes"], watchedNotes
-              if TrafficPanel.isReading model.Traffic then
-                  ["relay-traffic"], relayTraffic ]
-
-        Elmish.Program.mkProgram init App.update App.view
-        |> Elmish.Program.withSubscription nostrSubscription
+        AppProgram.make App.init App.update
         |> UICmd.withBatchedHost this
         |> Elmish.Program.run
