@@ -50,7 +50,7 @@ module AppView =
         match accountOf account model, sessionOf account model with
         | None, _ | _, None -> Some "Add an account to send private messages."
         // Messages are sealed and signed with it
-        | Some { SecretKey = None }, _ -> Some (Common.noSecretKey "send private messages")
+        | Some ({ SecretKey = None } as account), _ -> Common.needsSecretKey (Account.signing account) "send private messages"
         | Some _, Some session ->
             match RelayTagList.known session.Settings.MessageRelays with
             | None -> Some "Looking for your relays for private messages on your relays…"
@@ -83,7 +83,7 @@ module AppView =
                 (fun msg -> dispatch (FromArticles (account, msg))) (fun msg -> dispatch (ArticlesMsg (account, msg)))
 
         | BookmarksPage ->
-            Bookmarks.view model.Store feed (Some account) (Feed.canPublishAs account model.Home.Feed) session.Bookmarks frame
+            Bookmarks.view model.Store feed (Some account) (Feed.signingAs account model.Home.Feed) session.Bookmarks frame
                 (fun msg -> dispatch (FromBookmarks (account, msg))) (fun msg -> dispatch (BookmarksMsg (account, msg)))
 
         | SearchPage ->
@@ -106,11 +106,11 @@ module AppView =
     let private listsOf (model: Model) (account: AuthorId) : HomeView.AccountLists =
         match sessionOf account model with
         | Some session ->
-            let canPublish = Feed.canPublishAs account model.Home.Feed
-            { FollowBlocked = Follows.whyNotEditable canPublish session.Settings.Follows
+            let signing = Feed.signingAs account model.Home.Feed
+            { FollowBlocked = Follows.whyNotEditable signing session.Settings.Follows
               Relays = AccountRelays.relays session.Settings.AccountRelays
-              RelaysBlocked = AccountRelays.whyNotEditable canPublish session.Settings.AccountRelays
-              MuteBlocked = MuteEditor.whyNotEditable canPublish session.Settings.Mutes }
+              RelaysBlocked = AccountRelays.whyNotEditable signing session.Settings.AccountRelays
+              MuteBlocked = MuteEditor.whyNotEditable signing session.Settings.Mutes }
         | None ->
             { FollowBlocked = Some "This is not one of your accounts."; Relays = []; RelaysBlocked = Some "This is not one of your accounts."; MuteBlocked = Some "This is not one of your accounts." }
 
@@ -140,17 +140,17 @@ module AppView =
                 Navigation.view model.Navigation model.Stats (model.AppSettings.Pictures.ProfilePictures <> DoNotDisplay) unreadOf model.Traffic.Open
                     (fun account page -> Home.showsPage account page model.Home) (Home.columnOfAppSettings model.Home).IsSome compact (NavigationMsg >> dispatch)
 
-                // Main content area, over the relay traffic panel. The panel's place is there,
-                // empty while closed.
+                // Main content area, under the prompt that unlocks the locked accounts and over
+                // the relay traffic panel. Their places are there, empty while they are closed.
                 Grid.create [
-                    Grid.rowDefinitions "*,Auto"
+                    Grid.rowDefinitions "Auto,*,Auto"
                     Grid.children [
                         Border.create [
-                            Grid.row 0
+                            Grid.row 1
                             Border.child (contentView model dispatch)
                         ]
                         Border.create [
-                            Grid.row 1
+                            Grid.row 2
                             if model.Traffic.Open then
                                 // Whom a subscription the app made is for
                                 let ownerOf (subscription: SubscriptionId) =
@@ -159,6 +159,11 @@ module AppView =
                                     | true, None -> Some "For the app"
                                     | _ -> None
                                 Border.child (TrafficPanel.view model.Store model.RelayStatuses ownerOf model.Traffic (TrafficMsg >> dispatch))
+                        ]
+                        // Last, so the controls before it keep their places (FuncUI matches by position)
+                        Border.create [
+                            Grid.row 0
+                            Border.child (Unlock.view (model.Navigation.Accounts |> List.filter Account.isLocked) model.Unlock (UnlockMsg >> dispatch))
                         ]
                     ]
                 ]

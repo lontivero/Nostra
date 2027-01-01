@@ -6,6 +6,8 @@
     <PackageVersion Include="AsyncImageLoader.Avalonia" Version="3.8.0" />
     <PackageVersion Include="FSharp.Core" Version="10.0.102" />
     <PackageVersion Include="LibChaCha20" Version="1.0.1" />
+    <!-- scrypt and ChaCha20-Poly1305: NIP-49 encrypted secret keys (Nostra's EncryptedSecretKey) -->
+    <PackageVersion Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <PackageVersion Include="NBitcoin.Secp256k1" Version="3.1.0" />
     <PackageVersion Include="Thoth.Json.Net" Version="12.0.0" />
     <!-- CEL, the Common Expression Language: the spam rules (Nostra.Ndk's SpamRules) -->

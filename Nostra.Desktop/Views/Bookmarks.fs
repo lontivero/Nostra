@@ -73,8 +73,8 @@ module Bookmarks =
         Broadcast = None }
 
     /// Why the list cannot change now, if it cannot: the notes' menus say it
-    let whyNotEditable (canPublish: bool) (model: Model) =
-        PrivateList.whyNotEditable canPublish texts.Name model.List
+    let whyNotEditable (signing: Signing) (model: Model) =
+        PrivateList.whyNotEditable signing texts.Name model.List
 
     let private wanted (model: Model) =
         match items model with
@@ -183,9 +183,9 @@ module Bookmarks =
             TextBlock.isVisible text.IsSome
         ])
 
-    /// The page, for the account shown (None: no account). `canPublish`: it has its secret key
+    /// The page, for the account shown (None: no account). `signing`: whether it can sign
     /// here. The note cards send the feed's messages to `feedDispatch`.
-    let view (store: DomainStore) (feed: Feed.Model) (account: AuthorId option) (canPublish: bool) (model: Model) (frame: Common.ColumnFrame) feedDispatch dispatch : IView =
+    let view (store: DomainStore) (feed: Feed.Model) (account: AuthorId option) (signing: Signing) (model: Model) (frame: Common.ColumnFrame) feedDispatch dispatch : IView =
         let list = model.List
         let count = (items model).Length
         DockPanel.create [
@@ -196,8 +196,8 @@ module Bookmarks =
                     frame
                 // As Settings' lists say it (`PublishedList`)
                 line Colors.warning (
-                    match account, whyNotEditable canPublish model with
-                    | Some _, Some reason when not canPublish || list.Status = AccountList.Searched -> Some reason
+                    match account, whyNotEditable signing model with
+                    | Some _, Some reason when not (Signing.isReady signing) || list.Status = AccountList.Searched -> Some reason
                     | _ -> None)
                 line Colors.muted (
                     // Empty while the list holds nothing

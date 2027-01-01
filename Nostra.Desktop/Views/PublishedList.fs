@@ -47,16 +47,16 @@ module PublishedList =
     /// published would replace it, losing what another client changed there
     let isEditable (model: Model) = model.Status = AccountList.Searched
 
-    /// Why one of the account's lists cannot change now, if it cannot: the account has no secret
-    /// key here, or its relays have not answered for the list yet. `name` says what the list is
-    /// ("follow list").
-    let whyBlocked (canPublish: bool) (name: string) (status: AccountList.Status) =
-        if not canPublish then Some (Common.noSecretKey $"change its {name}")
+    /// Why one of the account's lists cannot change now, if it cannot: the account cannot sign
+    /// here (no secret key, or locked), or its relays have not answered for the list yet. `name`
+    /// says what the list is ("follow list").
+    let whyBlocked (signing: Signing) (name: string) (status: AccountList.Status) =
+        if not (Signing.isReady signing) then Common.needsSecretKey signing $"change its {name}"
         elif status = AccountList.Searching then Some $"Looking for your {name} on your relays: it can be changed once they answer."
         else None
 
-    let whyNotEditable (canPublish: bool) (name: string) (model: Model) =
-        whyBlocked canPublish name model.Status
+    let whyNotEditable (signing: Signing) (name: string) (model: Model) =
+        whyBlocked signing name model.Status
 
     /// The list with these tags and content, and the date it is published at: taken as published
     /// at once, so the next change is dated after it. None when it cannot change, or nothing changes.
@@ -141,8 +141,8 @@ module PublishedList =
 
     /// Why the list cannot change (`blocked`), in a line, unless the status line says it already:
     /// that the relays have not answered yet
-    let blockedNote (blocked: string option) (canPublish: bool) (status: AccountList.Status) : IView =
-        Common.note Colors.warning (if canPublish && status = AccountList.Searching then None else blocked)
+    let blockedNote (blocked: string option) (signing: Signing) (status: AccountList.Status) : IView =
+        Common.note Colors.warning (if Signing.isReady signing && status = AccountList.Searching then None else blocked)
 
     /// What the app knows of the list: whether its relays answered, and when it was published or
     /// that they have none

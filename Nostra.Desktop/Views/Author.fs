@@ -210,8 +210,8 @@ module Author =
     /// current account, and under them the buttons to view their notes and their feed, and to
     /// follow them, which wrap in a narrow column. `followBlocked`: why the account's follow list
     /// cannot change now, if it cannot. `own`: what Settings > Account adds to the account's own
-    /// page. `canPublish`: the account has its secret key here, which a message needs.
-    let private head (model: Model) (profile: UserProfile option) (isFollowed: bool) (followBlocked: string option) (isMuted: bool) (muteBlocked: string option) (canPublish: bool) (own: Own option) dispatch : IView =
+    /// page. `signing`: whether the account can sign here, which a message needs.
+    let private head (model: Model) (profile: UserProfile option) (isFollowed: bool) (followBlocked: string option) (isMuted: bool) (muteBlocked: string option) (signing: Signing) (own: Own option) dispatch : IView =
         let details = model.Details
         let isYou = details |> Option.exists _.IsYou
         let isEditing = own |> Option.exists _.Editing.IsSome
@@ -306,7 +306,7 @@ module Author =
                             Button.create (Attrs.secondaryButton @ [
                                 Button.padding (Thickness(14.0, 6.0))
                                 Button.content "Message"
-                                yield! Common.blockedBy (Common.needsSecretKey canPublish "send private messages")
+                                yield! Common.blockedBy (Common.needsSecretKey signing "send private messages")
                                     "Send them a private message (NIP-17): only they can read it, and no one else can tell you wrote to them."
                                 yield! Common.buttonOpens "message" (WriteMessage >> dispatch)
                             ])
@@ -519,7 +519,7 @@ module Author =
             StackPanel.contextMenu (OpenWith.openWithMenu feed.Applications (Shareable.encodeNpub model.Author))
             StackPanel.children [
                 banner model.Author feed.Pictures.ProfilePictures bannerUrl
-                head model profile isFollowed followBlocked (Mutes.hidesAuthor model.Author (Feed.mutes feed)) muteBlocked (Feed.canPublish feed) own dispatch
+                head model profile isFollowed followBlocked (Mutes.hidesAuthor model.Author (Feed.mutes feed)) muteBlocked (Feed.signing feed) own dispatch
                 // Always there, so the cards after it keep their controls
                 StackPanel.create [
                     StackPanel.orientation Orientation.Vertical

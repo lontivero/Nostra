@@ -167,11 +167,11 @@ module RelayTagList =
                 | Some (DocumentLoaded (document, _)) -> not (document.SupportedNips |> List.contains nip)
                 | _ -> false)
 
-    /// The list and the box to add a relay, laid out as "Your relays" is. `canPublish`: the account
+    /// The list and the box to add a relay, laid out as "Your relays" is. `signing`: whether the account
     /// has its secret key here. `documentOf` gives a relay's information document (NIP-11), and
     /// `statusOf` how Ndk gets on with it.
-    let view (texts: Texts) (model: Model) (canPublish: bool) (documentOf: string -> RelayDocument option) (statusOf: string -> RelayStatus) dispatch : IView =
-        let blocked = PublishedList.whyNotEditable canPublish texts.List.Name model.List
+    let view (texts: Texts) (model: Model) (signing: Signing) (documentOf: string -> RelayDocument option) (statusOf: string -> RelayStatus) dispatch : IView =
+        let blocked = PublishedList.whyNotEditable signing texts.List.Name model.List
         let relays = relays model
         StackPanel.create [
             StackPanel.orientation Orientation.Vertical
@@ -183,7 +183,7 @@ module RelayTagList =
                 PublishedList.addBox texts.List "Add" $"Add a relay: {texts.Example}" model.NewRelay blocked
                     (UpdateNewRelay >> dispatch) (fun () -> dispatch AddTyped)
                 Common.note Colors.error model.Refusal
-                PublishedList.blockedNote blocked canPublish model.List.Status
+                PublishedList.blockedNote blocked signing model.List.Status
                 PublishedList.statusNote texts.List relays.IsEmpty model.List
                 Common.note Colors.warning (texts.Advice relays.Length)
                 Common.note Colors.warning (

@@ -217,7 +217,7 @@ module NoteCard =
                     | _ -> Brushes.Transparent)
             Border.contextMenu (
                 eventContextMenu row.Applications row.Accounts row.ColumnAccount row.Acting (row.Bookmarked.Contains (bookmarkItem note)) row.MuteBlocked row.BookmarksBlocked
-                    (isActing row note.Author) row.CanPublish note dispatch)
+                    (isActing row note.Author) row.Signing note dispatch)
             Border.child (
                 DockPanel.create [
                     DockPanel.children [

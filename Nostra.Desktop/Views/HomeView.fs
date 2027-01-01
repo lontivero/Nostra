@@ -223,7 +223,12 @@ module HomeView =
     let view (store: DomainStore) (model: Model) (proofOfWorkOf: AuthorId -> int) (mining: Mining list) (appRelays: RelayConfig list) (writeRelaysOf: AuthorId -> string list) (listsOf: AuthorId -> AccountLists) (welcome: IView option) (menuPage: Feed.Model -> AuthorId -> AppPage -> Common.ColumnFrame -> IView) (appSettings: Common.ColumnFrame -> IView) dispatch : IView =
         // The account the compose box writes as, or the one it would open with
         let writer = if model.Compose.Open then model.Compose.Account else Compose.openingAccount model.Feed model.Compose
-        let canPublish = writer |> Option.exists (fun account -> Feed.canPublishAs account model.Feed)
+        // Without one, whether an account is locked: the compose button says so
+        let signing =
+            match writer with
+            | Some account -> Feed.signingAs account model.Feed
+            | None when model.Feed.Accounts |> List.exists (fun account -> account.Signing = Signing.Locked) -> Signing.Locked
+            | None -> Signing.NoKey
         let defaultProofOfWork = writer |> Option.map proofOfWorkOf |> Option.defaultValue 0
         Panel.create [
             Panel.children [
@@ -253,7 +258,7 @@ module HomeView =
                                 | None -> None)
                         ]
                         if model.Compose.Open then
-                            composeAreaView store model.Feed (FeedMsg >> dispatch) model.Compose canPublish defaultProofOfWork writer writeRelaysOf (ComposeMsg >> dispatch)
+                            composeAreaView store model.Feed (FeedMsg >> dispatch) model.Compose signing defaultProofOfWork writer writeRelaysOf (ComposeMsg >> dispatch)
                         if not mining.IsEmpty then
                             miningView mining (ComposeMsg >> dispatch)
                     ]
@@ -262,6 +267,6 @@ module HomeView =
                 // Over the feed, unless the compose box is open, a picture or a video covers it,
                 // or there is no account to write as
                 if not model.Compose.Open && model.Viewer.IsNone && welcome.IsNone then
-                    composeButton writer canPublish (ComposeMsg >> dispatch)
+                    composeButton writer signing (ComposeMsg >> dispatch)
             ]
         ]

@@ -15,6 +15,7 @@
         <Compile Include="Bolt12Tests.fs" />
         <Compile Include="ZapTests.fs" />
         <Compile Include="PayloadEncryptionTests.fs" />
+        <Compile Include="EncryptedSecretKeyTests.fs" />
         <Compile Include="QueryBuildingTests.fs" />
         <Compile Include="ContentTests.fs" />
         <Compile Include="MarkdownTests.fs" />

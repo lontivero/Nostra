@@ -1,11 +1,15 @@
 # Nostra.Desktop/Infrastructure
 
 - `Infrastructure/Types.fs`: `TypedKey`, what is typed where a key is wanted, read the same by every
-  box (`TypedKey.read`: an npub, an nprofile with its relays, an nsec or a hex key, after "nostr:" or
-  not, in lowercase or uppercase, as QR codes hold bech32; text holding an nsec that does not read
+  box (`TypedKey.read`: an npub, an nprofile with its relays, an nsec, an ncryptsec (`Encrypted`)
+  or a hex key, after "nostr:" or
+  not, in lowercase or uppercase, as QR codes hold bech32; text holding an nsec or ncryptsec that does not read
   is a secret too). A box that wants someone's public key refuses a secret key with
   `TypedKey.secretRefusal` and clears it (`holdsSecret`, which also hides it as it is typed in the
-  account form). `Account` (with `Account.parseKey` for nsec, npub, nprofile or hex public key, through `TypedKey.read`),
+  account form). `Account` (with `Account.parseKey` for nsec, npub, nprofile or hex public key, through `TypedKey.read`;
+  `Encrypted`, the ncryptsec of a key saved with a password, and `Account.locked`, `signing`,
+  `isLocked`: see Key passwords), `Signing` (`Ready`, `Locked`, `NoKey`: what an account can
+  sign),
   `FeedEvent` (with `Media`, what its "imeta" tags say of the files it links to: `Content.mediaOf`, and `Emoji`, the pictures of its custom emoji: `CustomEmoji.ofTags`, and `Hashtags` and `Root`, its "t" tags and its thread, which a mute list can hide, and `Article`, what an article's tags say, see Articles, and `ReplyToAddress` and `RootAddress`, the addresses a comment's "a" and "A" tags name, and `RepostedAddress`, the address a repost's "a" tag names; `FeedEvent.address` an article's own, `threadAddress` its thread's, `listKey` what a list shows once), `AppPage`, `NoteSource` (what a list of notes shows), the relay and stats types, `AccountList` (what Settings' lists of the account share: their search `Status`, `isNewer`), and what others did with a note:
   `Reaction`, `Zap`, `NoteRepost` (each names its note by its id, `Note`, its "a" address, `Address`,
   or both: some name an article by its address alone, 3 of 4 reactions to one), collected per note in
@@ -15,9 +19,15 @@
   told of: `Notification` (its `NotificationAction`), and when it last looked (`NotificationsSeen`);
   a private message of the account's (`ChatMessage`, `ChatMessage.ofRumor`) and what it read of
   them (`MessagesRead`); and what the account's mute list hides (`Mutes`: `hides` an event, `hidesNotification`, see Mute list and bookmarks).
+- `Infrastructure/KeyPasswords.fs`: what a box that takes a secret key does with its passwords
+  (`wanted`, `submission`, `newPassword`), and the work scrypt makes slow, off the UI thread:
+  `encrypt`, `resolve` (a submission to a key, and its ncryptsec when it has a password),
+  `unlock` (one password tried on every locked account). See Key passwords.
 - `Infrastructure/AccountStore.fs`: the accounts file (`~/.local/share/nostra/accounts.json` on
-  Linux, next to Ndk's `events.jsonl`): each account's public key and nsec, and the account the
-  compose box wrote as last (`Current`, `Compose.Model.Account`).
+  Linux, next to Ndk's `events.jsonl`): each account's public key and its nsec, or its ncryptsec
+  (`encryptedSecretKey`) when it has a password, never both, and the account the
+  compose box wrote as last (`Current`, `Compose.Model.Account`). An account read with an ncryptsec
+  starts locked.
   Names and pictures come from the stored profiles. Written whole through a temporary file created
   with mode 0600; a file that cannot be read is moved aside (`setAside`) rather than overwritten.
 - `Infrastructure/SettingsStore.fs`: the settings file, `settings.json` next to the accounts file

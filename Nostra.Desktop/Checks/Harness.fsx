@@ -14,6 +14,7 @@
 
 #r "../bin/Debug/net10.0/Newtonsoft.Json.dll"
 #r "../bin/Debug/net10.0/NBitcoin.Secp256k1.dll"
+#r "../bin/Debug/net10.0/BouncyCastle.Cryptography.dll"
 #r "../bin/Debug/net10.0/Thoth.Json.Net.dll"
 #r "../bin/Debug/net10.0/Avalonia.Base.dll"
 #r "../bin/Debug/net10.0/Avalonia.Controls.dll"
@@ -487,7 +488,10 @@ type AccountSetup =
     { Name: string
       Key: KeyPair
       /// Without it the account is read-only
-      WithSecret: bool }
+      WithSecret: bool
+      /// A password its secret key is saved encrypted with (NIP-49, at a low cost, so the
+      /// check runs fast): it starts locked
+      Password: string option }
 
 type Setup =
     { Accounts: AccountSetup list
@@ -500,8 +504,10 @@ type Setup =
 
 module Setup =
     let empty = { Accounts = []; Relays = []; Stored = []; Window = None }
-    let account (name: string) (key: KeyPair) = { Name = name; Key = key; WithSecret = true }
-    let readOnly (name: string) (key: KeyPair) = { Name = name; Key = key; WithSecret = false }
+    let account (name: string) (key: KeyPair) = { Name = name; Key = key; WithSecret = true; Password = None }
+    let readOnly (name: string) (key: KeyPair) = { Name = name; Key = key; WithSecret = false; Password = None }
+    /// An account whose secret key is saved encrypted with `password`: locked until it is typed
+    let locked (name: string) (key: KeyPair) (password: string) = { Name = name; Key = key; WithSecret = true; Password = Some password }
 
 /// The app, running in a folder of its own (accounts, settings, config.json, Ndk's store) as
 /// MainWindow runs it: the same program, subscriptions and drawing (`AppProgram`). Its messages
@@ -516,8 +522,14 @@ type Running(setup: Setup) =
         File.WriteAllText(AppConfig.pathNextTo accountsFile, $"""{{ "sharedRelays": [{quoted setup.Relays}], "searchRelays": [{quoted setup.Relays}], "applications": [] }}""")
         let accounts =
             [ for account in setup.Accounts ->
-                { Name = account.Name; PublicKey = account.Key.Public; SecretKey = (if account.WithSecret then Some account.Key.Secret else None)
-                  Picture = None; Relays = []; Following = [] } : Account ]
+                let encrypted =
+                    account.Password
+                    |> Option.map (fun password ->
+                        match EncryptedSecretKey.encrypt password 8uy KeySecurity.Untracked account.Key.Secret with
+                        | Ok encrypted -> encrypted
+                        | Error error -> failwithf "could not encrypt the key of %s: %A" account.Name error)
+                { Name = account.Name; PublicKey = account.Key.Public; SecretKey = (if account.WithSecret && encrypted.IsNone then Some account.Key.Secret else None)
+                  Encrypted = encrypted; Picture = None; Relays = []; Following = [] } : Account ]
         match AccountStore.save accountsFile { Accounts = accounts; Current = accounts |> List.tryHead |> Option.map _.PublicKey } with
         | Ok () -> ()
         | Error error -> failwithf "could not save the accounts: %s" error

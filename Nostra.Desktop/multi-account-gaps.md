@@ -2,8 +2,8 @@
 
 Written 2026-12-22, against commit 029a42b (branch `desktop-on-ndk`), and updated the same day
 when adding and switching accounts was done, on 2026-12-23 when accounts were saved, and on
-2026-12-31 when every account became live at once. Line numbers are left out: they change too
-often.
+2026-12-31 when every account became live at once, and on 2027-01-01 when secret keys could be
+saved with a password. Line numbers are left out: they change too often.
 
 **Goal:** Nostra.Desktop must be a multi-account Nostr client. The user can have more than one
 account, see their feeds side by side, and what is done in a column is done as its account.
@@ -11,13 +11,14 @@ account, see their feeds side by side, and what is done in a column is done as i
 **Verdict:** usable. Every saved account is live at once, with its own session: its feed,
 notifications, messages, bookmarks, articles, search and Settings. Nothing switches. Columns
 act as an account, a card can be set to act as another ("On behalf of"), and the compose box
-names the account it writes as. Removing accounts and protecting saved keys are still missing
-(see below).
+names the account it writes as. Secret keys can be saved with a password (NIP-49). Removing
+accounts is still missing (see below).
 
 ## What works
 
 - `Account` holds its own `SecretKey`, `Relays` and `Following` (`Infrastructure/Types.fs`).
-  `Account.parseKey` reads an nsec (the account can publish), an npub, an nprofile or a
+  `Account.parseKey` reads an nsec (the account can publish), an ncryptsec (with its password),
+  an npub, an nprofile or a
   64-character hex public key (read only), also as a `nostr:` link. An account is named after
   its npub until its profile arrives; `receiveProfile` then gives it its profile's name and picture.
 - The sidebar lists every account, each with its color, its count of new notifications and
@@ -38,17 +39,18 @@ names the account it writes as. Removing accounts and protecting saved keys are 
 - The compose box writes as `Compose.Model.Account`, chosen in the box; Reply and Quote set it to the card's
   account. It is saved as the accounts file's `Current`.
 - Read-only accounts (no secret key) show every action that needs the key disabled, with the
-  reason on hover.
+  reason on hover; so do locked ones (key saved with a password not typed yet), with theirs.
 - The accounts are saved whenever they change (`AppUpdate.saveAccounts`), and loaded at startup.
+- Each account's secret key can be saved with a password of its own (NIP-49 ncryptsec): the
+  prompt at startup tries one password on every locked account (see `docs/key-passwords.md`).
 
 ## Gaps
 
-### 1. Accounts are saved, but not protected
+### 1. Accounts can't be removed
 
-- Secret keys are saved as nsec without encryption, in a file only the user can read. The user
-  chose this for now; encrypting them with a password (NIP-49 ncryptsec: scrypt and
-  XChaCha20-Poly1305) was considered and put off. .NET has ChaCha20-Poly1305 but neither scrypt
-  nor XChaCha20, so it needs a package or an implementation checked against the NIP's test vector.
+- Secret keys are saved as nsec without encryption unless the user gives the account a password
+  (done: NIP-49, with BouncyCastle's scrypt and XChaCha20-Poly1305). No password is asked for
+  by default.
 - Accounts can't be removed, and a new key can't be generated. Removing one now means closing its
   session (its subscriptions, Ndk's account and signer), its columns or their acting as it, and
   cards set to act as it.
@@ -94,5 +96,5 @@ left.
 
 ## Suggested order
 
-1. Removing accounts and generating keys; encrypting saved secret keys (NIP-49) when wanted.
+1. Removing accounts and generating keys.
 2. One source for follow state (3), and removing `DomainStore.CurrentUser`.

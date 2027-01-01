@@ -16,12 +16,12 @@ module FeedRows =
         Key: AuthorId
         Name: string
         Picture: string option
-        CanPublish: bool
+        Signing: Signing
         Color: IBrush
     }
 
     let private sameChoice (a: AccountChoice) (b: AccountChoice) =
-        AuthorId.toBytes a.Key = AuthorId.toBytes b.Key && a.Name = b.Name && a.Picture = b.Picture && a.CanPublish = b.CanPublish
+        AuthorId.toBytes a.Key = AuthorId.toBytes b.Key && a.Name = b.Name && a.Picture = b.Picture && a.Signing = b.Signing
         && obj.ReferenceEquals(a.Color, b.Color)
 
     let sameKey (a: AuthorId option) (b: AuthorId option) =
@@ -54,9 +54,9 @@ module FeedRows =
         YourReactions: Map<string, Reaction>
         // What was done with each of them, by the same key, which their buttons count (`countsFor`)
         Counts: Map<string, NoteCounts>
-        // Whether the account has its secret key here, which a reply, a repost, a quote and a
-        // reaction need: without it, their buttons and menu items are disabled with the reason
-        CanPublish: bool
+        // Whether the account can sign here, which a reply, a repost, a quote and a reaction
+        // need: when it cannot, their buttons and menu items are disabled with the reason
+        Signing: Signing
         // The notes and articles the row draws (it and those it quotes) that the account
         // bookmarked, which their menus and bookmark buttons say
         Bookmarked: Set<BookmarkList.Item>
@@ -93,7 +93,7 @@ module FeedRows =
 
     /// The accounts a card can act as, as its menu lists them
     let private choices (model: Model) =
-        model.Accounts |> List.map (fun view -> ({ Key = view.Key; Name = view.Name; Picture = view.Picture; CanPublish = view.CanPublish; Color = view.Color } : AccountChoice))
+        model.Accounts |> List.map (fun view -> ({ Key = view.Key; Name = view.Name; Picture = view.Picture; Signing = view.Signing; Color = view.Color } : AccountChoice))
 
     /// What was done with a note that the feed knows of: its thread counts the same
     let countsOf (model: Model) (note: FeedEvent) =
@@ -182,7 +182,7 @@ module FeedRows =
           ColumnAccount = model.Acting.Account
           OnBehalfOf = not (sameKey (acting |> Option.map _.Key) model.Acting.Account)
           Accounts = choices model
-          CanPublish = acting |> Option.exists _.CanPublish
+          Signing = acting |> Option.map _.Signing |> Option.defaultValue Signing.NoKey
           Bookmarked =
             match acting with
             | Some view when not view.Bookmarked.IsEmpty ->
@@ -240,7 +240,7 @@ module FeedRows =
         && a.OnBehalfOf = b.OnBehalfOf
         && a.Accounts.Length = b.Accounts.Length
         && List.forall2 sameChoice a.Accounts b.Accounts
-        && a.CanPublish = b.CanPublish
+        && a.Signing = b.Signing
         && a.Bookmarked = b.Bookmarked
         && a.MuteBlocked = b.MuteBlocked
         && a.BookmarksBlocked = b.BookmarksBlocked

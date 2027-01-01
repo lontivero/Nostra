@@ -256,7 +256,7 @@ module Messages =
         match TypedKey.read word with
         | TypedKey.Public (author, _) -> Ok (Key author)
         // Before the refusal that repeats the word: a secret key is never shown
-        | TypedKey.Secret _ -> Error (TypedKey.secretRefusal "write to someone")
+        | TypedKey.Secret _ | TypedKey.Encrypted _ -> Error (TypedKey.secretRefusal "write to someone")
         | TypedKey.Blank | TypedKey.OtherCode -> Error notSomeone
         | TypedKey.NotAKey ->
             let word = if word.StartsWith("nostr:", StringComparison.OrdinalIgnoreCase) then word.Substring "nostr:".Length else word
@@ -1045,7 +1045,7 @@ module Messages =
         let suggested = suggestionsFor store feed follows model
         let chosen = if suggested.IsEmpty then 0 else ((model.Suggested % suggested.Length) + suggested.Length) % suggested.Length
         let choices = { Authors = suggested |> List.map _.AuthorId; Chosen = chosen }
-        let blocked = Common.needsSecretKey (Feed.canPublish feed) "send private messages"
+        let blocked = Common.needsSecretKey (Feed.signing feed) "send private messages"
         StackPanel.create [
             StackPanel.spacing 4.0
             StackPanel.children [
@@ -1178,7 +1178,7 @@ module Messages =
                                                 Button.margin (Thickness(12.0, 0.0, 0.0, 0.0))
                                                 Button.content "Set up message relays"
                                                 // Settings cannot change the list without the key
-                                                yield! Common.blockedBy (Common.needsSecretKey (Feed.canPublish feed) "change its message relays") "Add them in Settings > Relays"
+                                                yield! Common.blockedBy (Common.needsSecretKey (Feed.signing feed) "change its message relays") "Add them in Settings > Relays"
                                                 yield! Common.buttonOpens "set-up-relays" (SetUpRelays >> dispatch)
                                             ])
                                             TextBlock.create (Attrs.wrappedText @ [

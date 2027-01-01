@@ -53,10 +53,21 @@ module Settings =
         Mutes: MuteEditor.Model
         // The account's profile, published as its kind 0 event, edited on the Account tab
         ProfileEditor: ProfileEditor.Model
-        // The nsec being typed. It is cleared as soon as it is submitted.
+        // The nsec or ncryptsec being typed. An nsec is cleared as soon as it is submitted, an
+        // ncryptsec once its password opened it.
         SecretKeyInput: string
-        // Why the last key submitted was not taken. Whether the account has a key is the
-        // account's, not the tab's.
+        // The passwords typed in the secret key's card: beside the key typed (`KeyPasswords.wanted`),
+        // a new one twice (Protect with a password, Change password), or the one that unlocks it.
+        // Cleared as soon as they are submitted.
+        KeyPassword: string
+        KeyPasswordAgain: string
+        // Whether the boxes for a new password show (Protect with a password, Change password)
+        SettingPassword: bool
+        // What App is doing with the key, off the UI thread ("Encrypting the key…"): its buttons
+        // wait for the answer (`SecretKeyAccepted`, `SecretKeyRefused`)
+        KeyWork: string option
+        // Why the last key or password submitted was not taken. Whether the account has a key is
+        // the account's, not the tab's.
         KeyRefusal: string option
         // Whether the secret key is shown. It is hidden again when the tab or the account changes.
         ShowSecretKey: bool
@@ -88,10 +99,20 @@ module Settings =
         | MutesMsg of MuteEditor.Msg
         | ProfileEditorMsg of ProfileEditor.Msg
         | UpdateSecretKeyInput of string
+        | UpdateKeyPassword of string
+        | UpdateKeyPasswordAgain of string
         | SubmitSecretKey
         | ForgetSecretKey
         | ToggleSecretKey
-        // The app's answer to a submitted key
+        // The boxes for a new password show, or no longer
+        | TogglePasswordForm
+        // The new password, typed twice, is to encrypt the key with
+        | SavePassword
+        // The key is to be saved as it is, without its password
+        | RemovePassword
+        // The password typed is to unlock the key
+        | UnlockSecretKey
+        // The app's answer to a submitted key or password
         | SecretKeyAccepted
         | SecretKeyRefused of reason: string
         | ChoosePicture of PictureKind * PictureChoice
@@ -109,7 +130,15 @@ module Settings =
         | DisconnectFromRelay of string
         // A relay was clicked: its page is wanted, in Home, where `Opening` says
         | OpenRelay of string * Opening
-        | SecretKeyEntered of SecretKey
+        // A secret key typed for the account: App resolves it (an nsec to encrypt with its
+        // password, an ncryptsec to open with its) and answers `SecretKeyAccepted` or `SecretKeyRefused`
+        | SecretKeySubmitted of KeyPasswords.Submission
+        // The account's key is to be saved encrypted with this password (NIP-49), as App answers
+        | ProtectSecretKey of password: string
+        // The account's key is to be saved as it is, without its password
+        | RemoveKeyPassword
+        // The account's key, saved encrypted, is to be opened with this password, as App answers
+        | UnlockSecretKeyWith of password: string
         | SecretKeyForgotten
         | PicturesChanged of PictureSettings
         // The applications events open with changed: App saves them in config.json
@@ -167,6 +196,10 @@ module Settings =
         Mutes = MuteEditor.init ()
         ProfileEditor = ProfileEditor.init ()
         SecretKeyInput = ""
+        KeyPassword = ""
+        KeyPasswordAgain = ""
+        SettingPassword = false
+        KeyWork = None
         KeyRefusal = None
         ShowSecretKey = false
         Pictures = pictures
@@ -182,6 +215,10 @@ module Settings =
     let forAnotherAccount (model: Model) =
         { model with
             SecretKeyInput = ""
+            KeyPassword = ""
+            KeyPasswordAgain = ""
+            SettingPassword = false
+            KeyWork = None
             KeyRefusal = None
             ShowSecretKey = false
             MediaServers = MediaServers.init ()
@@ -197,8 +234,9 @@ module Settings =
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
+        // The passwords typed are not left in a tab that is not shown
         | SwitchTab tab ->
-            { model with CurrentTab = tab; ShowSecretKey = false }, NoOp
+            { model with CurrentTab = tab; ShowSecretKey = false; KeyPassword = ""; KeyPasswordAgain = ""; SettingPassword = false }, NoOp
 
         | ToggleSecretKey ->
             { model with ShowSecretKey = not model.ShowSecretKey }, NoOp
@@ -206,16 +244,51 @@ module Settings =
         | UpdateSecretKeyInput text ->
             { model with SecretKeyInput = text }, NoOp
 
+        | UpdateKeyPassword text ->
+            { model with KeyPassword = text }, NoOp
+
+        | UpdateKeyPasswordAgain text ->
+            { model with KeyPasswordAgain = text }, NoOp
+
+        | SubmitSecretKey when model.KeyWork.IsSome -> model, NoOp
         | SubmitSecretKey ->
-            match TypedKey.read model.SecretKeyInput with
-            | TypedKey.Secret (Some secret) -> { model with SecretKeyInput = "" }, SecretKeyEntered secret
-            | _ -> { model with SecretKeyInput = ""; KeyRefusal = Some "That is not a valid nsec key." }, NoOp
+            let typed = TypedKey.read model.SecretKeyInput
+            // An nsec does not stay on screen; an ncryptsec stays until its password opens it
+            let input = match typed with TypedKey.Encrypted (Ok _) -> model.SecretKeyInput | _ -> ""
+            let cleared = { model with SecretKeyInput = input; KeyPassword = ""; KeyPasswordAgain = "" }
+            match KeyPasswords.submission typed model.KeyPassword model.KeyPasswordAgain with
+            | Ok submission ->
+                let work =
+                    match submission with
+                    | KeyPasswords.Plain _ -> None
+                    | KeyPasswords.ToEncrypt _ -> Some "Encrypting the key…"
+                    | KeyPasswords.ToOpen _ -> Some "Opening the key…"
+                { cleared with KeyRefusal = None; KeyWork = work }, SecretKeySubmitted submission
+            | Error reason -> { cleared with KeyRefusal = Some reason }, NoOp
+
+        | TogglePasswordForm ->
+            { model with SettingPassword = not model.SettingPassword; KeyPassword = ""; KeyPasswordAgain = ""; KeyRefusal = None }, NoOp
+
+        | SavePassword when model.KeyWork.IsSome -> model, NoOp
+        | SavePassword ->
+            let cleared = { model with KeyPassword = ""; KeyPasswordAgain = "" }
+            match KeyPasswords.newPassword model.KeyPassword model.KeyPasswordAgain with
+            | Ok password -> { cleared with KeyRefusal = None; KeyWork = Some "Encrypting the key…" }, ProtectSecretKey password
+            | Error reason -> { cleared with KeyRefusal = Some reason }, NoOp
+
+        | RemovePassword when model.KeyWork.IsSome -> model, NoOp
+        | RemovePassword ->
+            { model with KeyRefusal = None; SettingPassword = false }, RemoveKeyPassword
+
+        | UnlockSecretKey when model.KeyWork.IsSome || model.KeyPassword = "" -> model, NoOp
+        | UnlockSecretKey ->
+            { model with KeyPassword = ""; KeyRefusal = None; KeyWork = Some "Opening the key…" }, UnlockSecretKeyWith model.KeyPassword
 
         | ForgetSecretKey ->
-            { model with KeyRefusal = None; ShowSecretKey = false }, SecretKeyForgotten
+            { model with KeyRefusal = None; ShowSecretKey = false; SettingPassword = false }, SecretKeyForgotten
 
         | SecretKeyAccepted ->
-            { model with KeyRefusal = None }, NoOp
+            { model with KeyRefusal = None; KeyWork = None; SecretKeyInput = ""; SettingPassword = false }, NoOp
 
         | ChoosePicture (kind, choice) ->
             let pictures = PictureSettings.withChoice kind choice model.Pictures
@@ -249,7 +322,7 @@ module Settings =
             { model with SpamRules = rules }, externalMsg
 
         | SecretKeyRefused reason ->
-            { model with KeyRefusal = Some reason }, NoOp
+            { model with KeyRefusal = Some reason; KeyWork = None }, NoOp
 
         | RelaysMsg subMsg ->
             let newRelays, extMsg = Relays.update subMsg model.Relays
@@ -377,8 +450,58 @@ module Settings =
             )
         ]
 
-    /// The account's secret key: nsec and hex, hidden until asked for, in the style of the cards
-    /// of its page. A read-only account gets a box to enter it. Under it, why a key was refused.
+    /// How a key saved encrypted was handled before (NIP-49's key security byte, which its
+    /// ncryptsec carries), as its card says it
+    let private keySecurityText = function
+        | KeySecurity.Insecure -> "Before it was encrypted, it was saved or pasted without encryption: a copy may remain, in a backup or on the disk."
+        | KeySecurity.NotKnownInsecure -> "It is not known to have been saved or pasted without encryption."
+        | KeySecurity.Untracked -> "The app that encrypted it did not say whether it was saved or pasted without encryption before."
+
+    /// The buttons that open the boxes for a new password (`openers`), or those boxes, typed
+    /// twice, with Save and Cancel (Protect with a password, Change password). Both are always
+    /// there, one hidden: FuncUI matches controls by position.
+    let private newPasswordForm (model: Model) (openers: IView list) dispatch : IView list =
+        let busy = model.KeyWork.IsSome
+        [ StackPanel.create [
+              StackPanel.orientation Orientation.Horizontal
+              StackPanel.spacing 8.0
+              StackPanel.isVisible (not model.SettingPassword)
+              StackPanel.children openers
+          ]
+          StackPanel.create [
+              StackPanel.spacing 6.0
+              StackPanel.isVisible model.SettingPassword
+              StackPanel.children [
+                  passwordBox true "New password" model.KeyPassword (UpdateKeyPassword >> dispatch) (fun () -> dispatch SavePassword)
+                  passwordBox true "The password again" model.KeyPasswordAgain (UpdateKeyPasswordAgain >> dispatch) (fun () -> dispatch SavePassword)
+                  StackPanel.create [
+                      StackPanel.orientation Orientation.Horizontal
+                      StackPanel.spacing 8.0
+                      StackPanel.children [
+                          Button.create (Attrs.primaryButton @ [
+                              Button.content (model.KeyWork |> Option.defaultValue "Save encrypted")
+                              Button.isEnabled (not busy && model.KeyPassword <> "")
+                              Button.onClick (fun _ -> dispatch SavePassword)
+                          ])
+                          Button.create [
+                              Button.content "Cancel"
+                              Button.isEnabled (not busy)
+                              Button.onClick (fun _ -> dispatch TogglePasswordForm)
+                          ]
+                      ]
+                  ]
+              ]
+          ] ]
+
+    /// The account's secret key, in the style of the cards of its page, by what the account has:
+    /// - its key, saved as it is: nsec and hex, hidden until asked for, and "Protect with a
+    ///   password", which saves it encrypted (NIP-49) instead;
+    /// - its key, saved encrypted: the same, its ncryptsec, how the key was handled before, and
+    ///   "Change password" and "Remove password";
+    /// - locked (saved encrypted, its password not typed yet): a box for the password;
+    /// - read only: a box for its key, an nsec (with a password to save it encrypted, or none) or
+    ///   an ncryptsec and its password.
+    /// Under it, why a key or password was refused.
     let private secretKeyCard (model: Model) (account: Account) (accountsFile: string) dispatch : IView =
         let refusal : IView list =
             match model.KeyRefusal with
@@ -388,45 +511,105 @@ module Settings =
                       TextBlock.text reason
                   ]) ]
             | None -> []
-        match account.SecretKey with
-        | Some secret ->
+        let busy = model.KeyWork.IsSome
+        let forgetButton =
+            Button.create (Attrs.dangerButton @ [
+                Button.content "Forget key"
+                Button.isEnabled (not busy)
+                Button.onClick (fun _ -> dispatch ForgetSecretKey)
+            ])
+        match account.SecretKey, account.Encrypted with
+        | Some secret, encrypted ->
             let nsec = Shareable.encodeNsec secret
             let hidden = not model.ShowSecretKey
+            let saved =
+                match encrypted with
+                | Some _ -> $"It is saved encrypted with a password (NIP-49) in {accountsFile}, and never as it is: the app asks for the password when it starts."
+                | None -> $"It is saved without encryption in {accountsFile}, which only your user can read. Protect it with a password to save it encrypted (NIP-49) instead: the app then asks for the password when it starts."
             infoCard "Secret key"
                 [ Button.create [
                       Button.content (if hidden then "Show" else "Hide")
                       Button.onClick (fun _ -> dispatch ToggleSecretKey)
                   ]
-                  Button.create (Attrs.dangerButton @ [
-                      Button.content "Forget key"
-                      Button.onClick (fun _ -> dispatch ForgetSecretKey)
-                  ]) ]
-                $"Anyone who has it can publish as this account: never share it. It is saved without encryption in {accountsFile}, which only your user can read. Forget key removes it from this computer and leaves the account read only."
+                  forgetButton ]
+                $"Anyone who has it can publish as this account: never share it. {saved} Forget key removes it from this computer and leaves the account read only."
                 [ besideFields
                       (if hidden then hiddenQrCode dispatch else qrCode nsec qrCodeSize)
                       [ copyableField "nsec (bech32)" nsec hidden
-                        copyableField "Hex" (SecretKey.toHex secret) hidden ]
+                        copyableField "Hex" (SecretKey.toHex secret) hidden
+                        match encrypted with
+                        | Some encrypted ->
+                            copyableField "ncryptsec (NIP-49)" (EncryptedSecretKey.toString encrypted) hidden
+                        | None -> () ]
+                  match encrypted with
+                  | Some encrypted ->
+                      // Published, anyone could try passwords on it
+                      TextBlock.create (Attrs.tinyText @ Attrs.wrappedText @ [
+                          TextBlock.text $"The ncryptsec is the key encrypted with its password: keep it as a backup, but do not publish it. {keySecurityText encrypted.KeySecurity}"
+                      ])
+                      yield! newPasswordForm model
+                          [ Button.create [
+                                Button.content "Change password"
+                                Button.isEnabled (not busy)
+                                Button.onClick (fun _ -> dispatch TogglePasswordForm)
+                            ]
+                            Button.create [
+                                Button.content "Remove password"
+                                Button.isEnabled (not busy)
+                                ToolTip.tip "Save the key as it is, without encryption: the app then no longer asks for the password."
+                                Button.onClick (fun _ -> dispatch RemovePassword)
+                            ] ]
+                          dispatch
+                  | None ->
+                      yield! newPasswordForm model
+                          [ Button.create (Attrs.primaryButton @ [
+                                Button.content "Protect with a password"
+                                Button.isEnabled (not busy)
+                                Button.onClick (fun _ -> dispatch TogglePasswordForm)
+                            ]) ]
+                          dispatch
                   yield! refusal ]
-        | None ->
-            infoCard "Secret key" []
-                "This account is read only. Publishing notes, replies, reposts, reactions, its profile and its lists needs its secret key (nsec)."
+        | None, Some _ ->
+            infoCard "Secret key" [ forgetButton ]
+                $"Locked: its secret key is saved encrypted with a password (NIP-49) in {accountsFile}. Type the password to publish as this account. Forget key removes it from this computer and leaves the account read only."
                 [ DockPanel.create [
                       DockPanel.children [
                           Button.create (Attrs.primaryButton @ [
                               Button.dock Dock.Right
-                              Button.content "Use key"
-                              Button.isEnabled (model.SecretKeyInput.Trim().Length > 0)
+                              Button.content (model.KeyWork |> Option.defaultValue "Unlock")
+                              Button.isEnabled (model.KeyPassword <> "" && not busy)
+                              Button.onClick (fun _ -> dispatch UnlockSecretKey)
+                          ])
+                          Border.create [
+                              Border.margin (Thickness(0.0, 0.0, 10.0, 0.0))
+                              Border.child (passwordBox true "Password" model.KeyPassword (UpdateKeyPassword >> dispatch) (fun () -> dispatch UnlockSecretKey))
+                          ]
+                      ]
+                  ]
+                  yield! refusal ]
+        | None, None ->
+            let wanted = KeyPasswords.wanted (TypedKey.read model.SecretKeyInput)
+            infoCard "Secret key" []
+                "This account is read only. Publishing notes, replies, reposts, reactions, its profile and its lists needs its secret key: an nsec, or an ncryptsec (NIP-49) and its password. An nsec can be given a password, to save it encrypted."
+                [ DockPanel.create [
+                      DockPanel.children [
+                          Button.create (Attrs.primaryButton @ [
+                              Button.dock Dock.Right
+                              Button.content (model.KeyWork |> Option.defaultValue "Use key")
+                              Button.isEnabled (model.SecretKeyInput.Trim().Length > 0 && not busy)
                               Button.onClick (fun _ -> dispatch SubmitSecretKey)
                           ])
                           TextBox.create [
                               TextBox.margin (Thickness(0.0, 0.0, 10.0, 0.0))
                               TextBox.passwordChar '•'
-                              TextBox.placeHolderText "nsec1..."
+                              TextBox.placeHolderText "nsec1... or ncryptsec1..."
                               TextBox.text model.SecretKeyInput
                               TextBox.onTextChanged (UpdateSecretKeyInput >> dispatch)
                           ]
                       ]
                   ]
+                  yield! keyPasswordBoxes wanted model.KeyPassword model.KeyPasswordAgain
+                      (UpdateKeyPassword >> dispatch) (UpdateKeyPasswordAgain >> dispatch) (fun () -> dispatch SubmitSecretKey)
                   yield! refusal ]
 
     /// The account shown, as its author page shows it (Author.content: its banner, name, keys,
@@ -437,7 +620,7 @@ module Settings =
         match account, model.Profile with
         | Some account, Some profile ->
             let own =
-                ProfileEditor.own model.ProfileEditor account.SecretKey.IsSome account.PublicKey
+                ProfileEditor.own model.ProfileEditor (Account.signing account) account.PublicKey
                     (Feed.profileOf store feed account.PublicKey) feed.Pictures.ProfilePictures (ProfileEditorMsg >> dispatch)
             ScrollViewer.create [
                 ScrollViewer.verticalScrollBarVisibility Primitives.ScrollBarVisibility.Auto
@@ -552,19 +735,19 @@ module Settings =
 
     /// The bits of proof of work (NIP-13) the events of the account shown get. Each account has its own.
     let private proofOfWorkCard (model: Model) (account: Account option) dispatch : IView =
-        let canPublish = account |> Option.exists _.SecretKey.IsSome
+        let signing = account |> Option.map Account.signing |> Option.defaultValue Signing.NoKey
         let description =
             "Each event the account publishes (notes, replies, reposts, reactions, its profile and its lists) gets an id that "
             + "starts with this many zero bits (NIP-13). Some relays only take events with some, and some clients "
             + "rank them higher. Each bit doubles the time it takes to compute: 20 bits take a moment, 30 take "
             + "minutes. 0 gives none. The compose box can give a note another number."
         let status =
-            match account with
-            | None -> "There is no account yet."
-            | Some _ when not canPublish -> Common.noSecretKey "publish events"
-            | Some account when model.ProofOfWork = 0 -> $"{account.Name} publishes its events without proof of work."
-            | Some account -> $"{account.Name} gives its events {model.ProofOfWork} bits of proof of work."
-        infoCard "Proof of work" [ proofOfWorkInput model.ProofOfWork canPublish (SetProofOfWork >> dispatch) ] description [
+            match account, Common.needsSecretKey signing "publish events" with
+            | None, _ -> "There is no account yet."
+            | Some _, Some reason -> reason
+            | Some account, None when model.ProofOfWork = 0 -> $"{account.Name} publishes its events without proof of work."
+            | Some account, None -> $"{account.Name} gives its events {model.ProofOfWork} bits of proof of work."
+        infoCard "Proof of work" [ proofOfWorkInput model.ProofOfWork (Signing.isReady signing) (SetProofOfWork >> dispatch) ] description [
             TextBlock.create (Attrs.tinyText @ Attrs.wrappedText @ [ TextBlock.text status ])
         ]
 
@@ -572,22 +755,22 @@ module Settings =
     /// "client" tag). Each account has its own.
     let private clientTagCard (model: Model) (account: Account option) dispatch : IView =
         let app = NostrService.clientName
-        let canPublish = account |> Option.exists _.SecretKey.IsSome
+        let signing = account |> Option.map Account.signing |> Option.defaultValue Signing.NoKey
         let description =
             $"Each event the account publishes (notes, replies, reposts, reactions, its profile and its lists) says it was "
             + $"published with {app}, in a \"client\" tag (NIP-89), which other apps may show: Event Info shows it as \"via {app}\". "
             + "It also tells everyone which app the account uses, which an account may want to keep to itself. Private "
             + "messages never say it. A list published again loses the tag of the app that published it before."
         let status =
-            match account with
-            | None -> "There is no account yet."
-            | Some _ when not canPublish -> Common.noSecretKey "publish events"
-            | Some account when model.NamesClient -> $"{account.Name}'s events say they were published with {app}."
-            | Some account -> $"{account.Name}'s events do not say which app published them."
+            match account, Common.needsSecretKey signing "publish events" with
+            | None, _ -> "There is no account yet."
+            | Some _, Some reason -> reason
+            | Some account, None when model.NamesClient -> $"{account.Name}'s events say they were published with {app}."
+            | Some account, None -> $"{account.Name}'s events do not say which app published them."
         let positions = [
             { Label = $"Name {app}"; Tip = $"Its events say they were published with {app}"; Chosen = model.NamesClient; Choose = SetNamesClient true }
             { Label = "Leave it out"; Tip = "Its events do not say which app published them"; Chosen = not model.NamesClient; Choose = SetNamesClient false } ]
-        infoCard "Client tag" [ switch positions (Common.needsSecretKey canPublish "publish events") dispatch ] description [
+        infoCard "Client tag" [ switch positions (Common.needsSecretKey signing "publish events") dispatch ] description [
             TextBlock.create (Attrs.tinyText @ Attrs.wrappedText @ [ TextBlock.text status ])
         ]
 
@@ -704,9 +887,9 @@ module Settings =
                                         StackPanel.children [
                                             match account with
                                             | Some account ->
-                                                AccountRelays.view model.AccountRelays account.SecretKey.IsSome relayDocumentOf relayStatusOf (AccountRelaysMsg >> dispatch)
-                                                RelayTagList.view RelayTagList.messageRelays model.MessageRelays account.SecretKey.IsSome relayDocumentOf relayStatusOf (MessageRelaysMsg >> dispatch)
-                                                RelayTagList.view RelayTagList.searchRelays model.SearchRelays account.SecretKey.IsSome relayDocumentOf relayStatusOf (SearchRelaysMsg >> dispatch)
+                                                AccountRelays.view model.AccountRelays (Account.signing account) relayDocumentOf relayStatusOf (AccountRelaysMsg >> dispatch)
+                                                RelayTagList.view RelayTagList.messageRelays model.MessageRelays (Account.signing account) relayDocumentOf relayStatusOf (MessageRelaysMsg >> dispatch)
+                                                RelayTagList.view RelayTagList.searchRelays model.SearchRelays (Account.signing account) relayDocumentOf relayStatusOf (SearchRelaysMsg >> dispatch)
                                             | None ->
                                                 noAccount "Your relays" "Add an account to see its relays here: its relay list (NIP-65)."
                                         ]
@@ -715,20 +898,20 @@ module Settings =
 
                         | FollowsTab ->
                             match account with
-                            | Some account -> Follows.view model.Follows account.SecretKey.IsSome profileOf (Feed.follows feed) (FollowsMsg >> dispatch)
+                            | Some account -> Follows.view model.Follows (Account.signing account) profileOf (Feed.follows feed) (FollowsMsg >> dispatch)
                             | None -> noAccount "Following" "Add an account to see whom it follows here: its follow list (NIP-02)."
 
                         | MutesTab ->
                             match account with
-                            | Some account -> MuteEditor.view model.Mutes account.SecretKey.IsSome profileOf (Feed.follows feed) (MutesMsg >> dispatch)
+                            | Some account -> MuteEditor.view model.Mutes (Account.signing account) profileOf (Feed.follows feed) (MutesMsg >> dispatch)
                             | None -> noAccount "Muted" "Add an account to see what it muted here: its mute list (NIP-51)."
 
                         | SpamTab ->
                             SpamRulesEditor.view model.SpamRules (SpamRulesMsg >> dispatch)
 
                         | MediaTab ->
-                            let canPublish = account |> Option.exists _.SecretKey.IsSome
-                            MediaServers.view model.MediaServers canPublish (MediaServersMsg >> dispatch)
+                            let signing = account |> Option.map Account.signing |> Option.defaultValue Signing.NoKey
+                            MediaServers.view model.MediaServers signing (MediaServersMsg >> dispatch)
 
                         | PublishingTab ->
                             publishingTabView model account dispatch

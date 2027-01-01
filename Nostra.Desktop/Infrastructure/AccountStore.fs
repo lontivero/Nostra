@@ -7,8 +7,9 @@ open Thoth.Json.Net
 
 /// The accounts file: the keys of each account, and the account the app showed last. Names and
 /// pictures are not saved: they come from the accounts' profiles, which Ndk stores.
-/// Secret keys are saved as nsec, without encryption. The file is created readable and
-/// writable by its owner only.
+/// A secret key is saved as nsec, without encryption, unless its account protects it with a
+/// password: then it is saved as its ncryptsec (NIP-49), and its nsec is not saved at all. The
+/// file is created readable and writable by its owner only.
 module AccountStore =
 
     type Saved = {
@@ -26,7 +27,11 @@ module AccountStore =
     /// What is saved, as text, so two `Saved` can be compared
     let private keysOf (saved: Saved) =
         saved.Current |> Option.map AuthorId.toHex,
-        saved.Accounts |> List.map (fun account -> AuthorId.toHex account.PublicKey, account.SecretKey |> Option.map SecretKey.toHex)
+        saved.Accounts
+        |> List.map (fun account ->
+            AuthorId.toHex account.PublicKey,
+            account.SecretKey |> Option.map SecretKey.toHex,
+            account.Encrypted |> Option.map EncryptedSecretKey.toString)
 
     /// Whether saving `next` would change the file written for `previous`
     let differ (previous: Saved) (next: Saved) =
@@ -35,9 +40,11 @@ module AccountStore =
     let private encodeAccount (account: Account) =
         Encode.object [
             "publicKey", Encode.string (AuthorId.toHex account.PublicKey)
-            match account.SecretKey with
-            | Some secret -> "secretKey", Encode.string (Shareable.encodeNsec secret)
-            | None -> ()
+            match account.Encrypted, account.SecretKey with
+            // Its nsec is not saved beside it, even while the account is unlocked
+            | Some encrypted, _ -> "encryptedSecretKey", Encode.string (EncryptedSecretKey.toString encrypted)
+            | None, Some secret -> "secretKey", Encode.string (Shareable.encodeNsec secret)
+            | None, None -> ()
         ]
 
     let encode (saved: Saved) =
@@ -58,11 +65,17 @@ module AccountStore =
     let private accountDecoder : Decoder<Account> =
         Decode.object (fun get ->
             get.Required.Field "publicKey" publicKeyDecoder,
-            get.Optional.Field "secretKey" Decode.string)
-        |> Decode.andThen (fun (publicKey, nsec) ->
-            match nsec with
-            | None -> Decode.succeed (Account.create publicKey None)
-            | Some nsec ->
+            get.Optional.Field "secretKey" Decode.string,
+            get.Optional.Field "encryptedSecretKey" Decode.string)
+        |> Decode.andThen (fun (publicKey, nsec, ncryptsec) ->
+            match ncryptsec, nsec with
+            // Locked until its password is typed. An nsec beside it is left out: the next save drops it.
+            | Some ncryptsec, _ ->
+                match EncryptedSecretKey.parse ncryptsec with
+                | Ok encrypted -> Decode.succeed (Account.locked publicKey encrypted)
+                | Error reason -> Decode.fail $"the encrypted secret key of {AuthorId.toHex publicKey} does not read: {reason}"
+            | None, None -> Decode.succeed (Account.create publicKey None)
+            | None, Some nsec ->
                 // Bech32 decoding throws on some malformed input
                 match (try Shareable.decodeNsec nsec with _ -> None) with
                 | Some secret when AuthorId.equals (SecretKey.getPubKey secret) publicKey ->

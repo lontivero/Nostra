@@ -73,7 +73,7 @@ module ComposeBox =
     let private plusSign = lazy (Geometry.Parse "M 0,9 L 18,9 M 9,0 L 9,18")
 
     /// Disabled, with the reason, without the account's secret key, as every action that needs it
-    let composeButton (writer: AuthorId option) (canPublish: bool) dispatch =
+    let composeButton (writer: AuthorId option) (signing: Signing) dispatch =
         Border.create [
             Border.horizontalAlignment HorizontalAlignment.Left
             Border.verticalAlignment VerticalAlignment.Bottom
@@ -90,10 +90,12 @@ module ComposeBox =
                     Button.init keepColor
                     Button.horizontalContentAlignment HorizontalAlignment.Center
                     Button.verticalContentAlignment VerticalAlignment.Center
-                    // No account has its secret key here: none could sign it
+                    // No account can sign here: `signing` says whether some are locked
                     yield! Common.blockedBy
-                        (if writer.IsNone then Some "No account has its secret key here: none can publish notes."
-                         else Common.needsSecretKey canPublish "publish notes")
+                        (match writer, signing with
+                         | None, Signing.Locked -> Some "Every account that has its secret key here is locked: unlock one with its password to publish notes."
+                         | None, _ -> Some "No account has its secret key here: none can publish notes."
+                         | Some _, signing -> Common.needsSecretKey signing "publish notes")
                         "New note"
                     Button.onClick ((fun _ -> writer |> Option.iter (OpenComposer >> dispatch)), SubPatchOptions.OnChangeOf (writer |> Option.map AuthorId.toHex |> Option.defaultValue ""))
                     Button.content (
@@ -384,12 +386,12 @@ module ComposeBox =
 
     /// The button that chooses pictures or videos to upload in a file dialog (the desktop's own,
     /// through its file chooser portal on Linux). Uploads are signed with the account's secret key.
-    let private attachButton (canPublish: bool) dispatch : IView =
+    let private attachButton (signing: Signing) dispatch : IView =
         Button.create [
             Button.dock Dock.Left
             Button.margin (Thickness(0.0, 0.0, 8.0, 0.0))
             Button.content "Attach"
-            yield! Common.blockedBy (Common.needsSecretKey canPublish "upload files")
+            yield! Common.blockedBy (Common.needsSecretKey signing "upload files")
                 "Upload pictures or videos from your disk. You can also paste them, or drop them on the compose box."
             Button.onClick (fun e ->
                 match e.Source with
@@ -402,7 +404,7 @@ module ComposeBox =
 
     /// The bits of proof of work (NIP-13) the note being written gets: the account's, from
     /// Settings > Content, unless changed here for this note
-    let private proofOfWorkChoice (model: Model) (defaultBits: int) (canPublish: bool) dispatch : IView =
+    let private proofOfWorkChoice (model: Model) (defaultBits: int) (signing: Signing) dispatch : IView =
         StackPanel.create [
             StackPanel.dock Dock.Left
             StackPanel.orientation Orientation.Horizontal
@@ -419,7 +421,7 @@ module ComposeBox =
                 ])
                 Common.proofOfWorkInput
                     (model.ProofOfWork |> Option.defaultValue defaultBits)
-                    canPublish
+                    (Signing.isReady signing)
                     (SetComposerProofOfWork >> dispatch)
             ]
         ]
@@ -471,7 +473,7 @@ module ComposeBox =
         let current = model.Account |> Option.bind (fun account -> Feed.accountView account feed)
         // A component keeps what it was made with: the accounts and the one chosen are its key
         let key =
-            let named = accounts |> List.map (fun account -> $"{AuthorId.toHex account.Key}:{account.Name}:{account.Picture}:{account.CanPublish}")
+            let named = accounts |> List.map (fun account -> $"{AuthorId.toHex account.Key}:{account.Name}:{account.Picture}:{account.Signing}")
             "compose-as:" + String.concat "," (Option.toList (current |> Option.map (_.Key >> AuthorId.toHex)) @ named)
         Avalonia.FuncUI.Component.create (key, fun context ->
             let isOpen = context.useState false
@@ -548,7 +550,7 @@ module ComposeBox =
                                                             Button.horizontalContentAlignment HorizontalAlignment.Left
                                                             Button.padding (Thickness(8.0, 4.0))
                                                             Button.background (if chosen then Colors.primaryButton else Brushes.Transparent :> IBrush)
-                                                            yield! Common.blockedBy (Common.needsSecretKey account.CanPublish "publish notes") account.Name
+                                                            yield! Common.blockedBy (Common.needsSecretKey account.Signing "publish notes") account.Name
                                                             Button.onClick (fun _ ->
                                                                 isOpen.Set false
                                                                 dispatch (ComposeAs account.Key))
@@ -565,7 +567,7 @@ module ComposeBox =
 
     /// The compose box, writing as `account`. `feed` gives the profiles, the accounts and the
     /// notes it quotes, and draws the preview's card, whose messages go to `feedDispatch`.
-    let composeAreaView (store: DomainStore) (feed: Feed.Model) (feedDispatch: Feed.Msg -> unit) (model: Model) (canPublish: bool) (defaultProofOfWork: int) (account: AuthorId option) (writeRelaysOf: AuthorId -> string list) dispatch =
+    let composeAreaView (store: DomainStore) (feed: Feed.Model) (feedDispatch: Feed.Msg -> unit) (model: Model) (signing: Signing) (defaultProofOfWork: int) (account: AuthorId option) (writeRelaysOf: AuthorId -> string list) dispatch =
         let answer = answerName model.ReplyingTo
         let mentioned, picked = mentionChoices store feed model writeRelaysOf
         Border.create [
@@ -595,14 +597,14 @@ module ComposeBox =
                                     DockPanel.dock Dock.Bottom
                                     DockPanel.margin (Thickness(0.0, 10.0, 0.0, 0.0))
                                     DockPanel.children [
-                                        attachButton canPublish dispatch
+                                        attachButton signing dispatch
                                         Button.create [
                                             Button.dock Dock.Left
                                             Button.content (if model.Preview then "Hide preview" else "Preview")
                                             ToolTip.tip "How the note will look, as you type it"
                                             Button.onClick (fun _ -> dispatch ToggleComposerPreview)
                                         ]
-                                        proofOfWorkChoice model defaultProofOfWork canPublish dispatch
+                                        proofOfWorkChoice model defaultProofOfWork signing dispatch
                                         StackPanel.create [
                                             StackPanel.orientation Orientation.Horizontal
                                             StackPanel.horizontalAlignment HorizontalAlignment.Right
@@ -615,7 +617,7 @@ module ComposeBox =
                                                 Button.create (Attrs.primaryButton @ [
                                                     Button.content $"Send {answer}"
                                                     // A file still uploading would be missing from the note
-                                                    yield! Common.blockedUntil (Common.needsSecretKey canPublish "publish notes")
+                                                    yield! Common.blockedUntil (Common.needsSecretKey signing "publish notes")
                                                         (model.Text.Trim().Length > 0 && not (isUploading model))
                                                         "Sign it and publish it on your relays"
                                                     Button.onClick (fun _ -> dispatch SendNote)

@@ -169,8 +169,8 @@ module ProfileEditor =
     let isEditable (model: Model) = PublishedList.isEditable model.Profile
 
     /// Why the profile cannot be changed now, if it cannot
-    let whyNotEditable (canPublish: bool) (model: Model) =
-        PublishedList.whyNotEditable canPublish "profile" model.Profile
+    let whyNotEditable (signing: Signing) (model: Model) =
+        PublishedList.whyNotEditable signing "profile" model.Profile
 
     /// The text of a field in the form
     let valueOf (field: Field) (draft: Draft) =
@@ -199,8 +199,8 @@ module ProfileEditor =
         model.Uploads |> Map.exists (fun _ upload -> upload.IsUploading)
 
     /// Why the form cannot be saved now, if it cannot
-    let whyNotSaved (canPublish: bool) (model: Model) (draft: Draft) =
-        match whyNotEditable canPublish model with
+    let whyNotSaved (signing: Signing) (model: Model) (draft: Draft) =
+        match whyNotEditable signing model with
         | Some reason -> Some reason
         | None when isUploading model -> Some "A picture is being uploaded: it can be saved once its address is in."
         | None when not (List.isEmpty (problems draft)) -> Some "Correct the fields marked in red first."
@@ -394,14 +394,14 @@ module ProfileEditor =
     /// What the account's own page gets (Author.content): Edit profile and Broadcast, or while the
     /// profile is edited, Cancel and Save, the form, and the profile as it will be. `shown` is the
     /// account's profile as the app draws it, `pictures` the choice for profile pictures (Settings
-    /// > Content) and `canPublish` whether the account has its secret key here.
-    let own (model: Model) (canPublish: bool) (author: AuthorId) (shown: UserProfile option) (pictures: PictureChoice) dispatch : Author.Own =
+    /// > Content) and `signing` whether the account can sign here.
+    let own (model: Model) (signing: Signing) (author: AuthorId) (shown: UserProfile option) (pictures: PictureChoice) dispatch : Author.Own =
         let lines =
             model.Profile.Delivery |> Option.map (line Colors.muted) |> Option.toList
         match model.Draft with
         | None ->
             { Buttons = [
-                headButton "edit-profile" false "Edit profile" (whyNotEditable canPublish model)
+                headButton "edit-profile" false "Edit profile" (whyNotEditable signing model)
                     "Change your name, picture, banner, about and addresses. Save publishes your profile on your relays."
                     (fun () -> dispatch Edit)
                 headButton "broadcast-profile" false "Broadcast"
@@ -429,7 +429,7 @@ module ProfileEditor =
                 |> Feed.withPictureShown pictures
             { Buttons = [
                 headButton "cancel-profile" false "Cancel" None "Close the form: your profile stays as it was." (fun () -> dispatch Cancel)
-                headButton "save-profile" true "Save" (whyNotSaved canPublish model draft)
+                headButton "save-profile" true "Save" (whyNotSaved signing model draft)
                     "Publish your profile with these changes on your relays and the app's."
                     (fun () -> dispatch Save) ]
               Lines = lines

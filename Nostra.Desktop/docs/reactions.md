@@ -24,7 +24,7 @@ emoji (`typedReaction`: one text element, not a letter, digit or mark) and, once
 - A row acts as its column's account, or the one its card is set to (see Acting as an account):
   `Feed.Model.Accounts` holds each account's view, set after every update (App's
   `withAccounts`). A row carries `YourReactions` (that account's, by note: its own and those it quotes) and
-  `CanPublish`; without the key the react button is disabled with the reason, as are Reply,
+  `Signing`; without the key (or with it locked) the react button is disabled with the reason, as are Reply,
   Repost and Quote (buttons and menu items), the thread's counts and its emoji chips, and
   `Feed.update` ignores them.
 - Emoji alone (the button, the picker, the chips) use `Common.emojiFont`, the color emoji fonts

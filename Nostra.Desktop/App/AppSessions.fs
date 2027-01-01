@@ -108,10 +108,36 @@ module AppSessions =
             UICmd.ofAsyncPerform (storedNotifications account) model.Ndk (fun found -> StoredNotificationsFound (account, found))
         ]
 
+    /// The accounts whose secret keys are saved with a password not typed yet, with their keys
+    let lockedKeys (model: Model) =
+        model.Navigation.Accounts
+        |> List.choose (fun account ->
+            match account.SecretKey, account.Encrypted with
+            | None, Some encrypted -> Some (account.PublicKey, encrypted)
+            | _ -> None)
+
+    /// Tries a password on locked accounts (`locked`), off the UI thread: App answers
+    /// `AccountsUnlocked`, for the unlock prompt or for an account's Settings (`fromSettingsOf`)
+    let unlockWith (fromSettingsOf: AuthorId option) (password: string) (locked: (AuthorId * EncryptedSecretKey) list) =
+        UICmd.ofAsyncEither (KeyPasswords.unlock password) locked
+            (fun opened -> AccountsUnlocked (fromSettingsOf, opened))
+            (fun error -> AccountsUnlocked (fromSettingsOf, locked |> List.map (fun (account, _) -> account, Error error.Message)))
+
+    /// What an account that may have gone is called
+    let private nameOf (account: AuthorId) (model: Model) =
+        accountOf account model |> Option.map _.Name |> Option.defaultValue (formatAuthorId account)
+
     let private handleNavigationExternal (extMsg: Navigation.ExternalMsg) (model: Model) =
         match extMsg with
         | Navigation.NoOp -> model, Cmd.none
         | Navigation.RelayTrafficToggled -> model, Cmd.ofMsg (TrafficMsg TrafficPanel.Toggle)
+        | Navigation.UnlockWanted -> model, Cmd.ofMsg (UnlockMsg Unlock.Show)
+        // An nsec to encrypt, or an ncryptsec to open, to add its account
+        | Navigation.ResolveAccountKey submission ->
+            model,
+            UICmd.ofAsyncEither KeyPasswords.resolve submission
+                (Navigation.AccountKeyResolved >> NavigationMsg)
+                (fun error -> NavigationMsg (Navigation.AccountKeyResolved (Error error.Message)))
         | Navigation.LookUpAccount address ->
             model,
             UICmd.ofAsyncPerform lookupNip05 address (fun found -> NavigationMsg (Navigation.AccountAddressResolved (address, found)))
@@ -148,6 +174,12 @@ module AppSessions =
         | NavigationMsg subMsg ->
             let newNav, extMsg = Navigation.update subMsg model.Navigation
             handleNavigationExternal extMsg { model with Navigation = newNav }
+        | UnlockMsg subMsg ->
+            let unlock, extMsg = Unlock.update subMsg model.Unlock
+            let model = { model with Unlock = unlock }
+            match extMsg with
+            | Unlock.NoOp -> model, Cmd.none
+            | Unlock.UnlockWith password -> model, unlockWith None password (lockedKeys model)
         | NostrRelayListReceived (author, relays) ->
             // Update DomainStore with relay list
             let newStore =
@@ -219,8 +251,46 @@ module AppSessions =
                 do! Async.Sleep (TimeSpan.FromHours 1.0)
             }
             model, UICmd.ofAsyncPerform remove () (fun () -> RemoveExpiredPictures)
-        | SetAccountSecretKey (account, secret) ->
+        // `followSecretKey` tells Ndk, and opens the account's messages and private lists, when
+        // the key it signs with changes; `saveAccounts` writes the file
+        | SetAccountKey (account, secret, encrypted) ->
             { model with
-                Navigation = model.Navigation |> Navigation.updateAccount account (fun account -> { account with SecretKey = secret }) },
+                Navigation =
+                    model.Navigation
+                    |> Navigation.updateAccount account (fun account -> { account with SecretKey = secret; Encrypted = encrypted }) },
             Cmd.none
+        | AccountKeyResolved (account, Ok (secret, encrypted)) ->
+            let keyOwner = SecretKey.getPubKey secret
+            let refused reason = model, Cmd.ofMsg (SettingsMsg (account, Settings.SecretKeyRefused reason))
+            match accountOf account model with
+            | Some shown when AuthorId.equals keyOwner shown.PublicKey ->
+                model,
+                Cmd.batch [
+                    Cmd.ofMsg (SetAccountKey (account, Some secret, encrypted))
+                    Cmd.ofMsg (SettingsMsg (account, Settings.SecretKeyAccepted))
+                    Cmd.ofMsg (SetStatusMessage (if encrypted.IsSome then "Secret key saved encrypted with its password" else "Secret key loaded: you can publish"))
+                ]
+            | Some shown -> refused $"This key belongs to {formatAuthorId keyOwner}, not to this account ({formatAuthorId shown.PublicKey})."
+            | None -> refused "There is no account to use the key with yet."
+        | AccountKeyResolved (account, Error reason) ->
+            model, Cmd.ofMsg (SettingsMsg (account, Settings.SecretKeyRefused reason))
+        | AccountsUnlocked (fromSettingsOf, results) ->
+            let opened = results |> List.choose (fun (account, opened) -> opened |> Result.toOption |> Option.map (fun secret -> account, secret))
+            // Each account opened gets its key; one given its key meanwhile keeps it
+            let model =
+                opened
+                |> List.fold (fun (model: Model) (account, secret) ->
+                    { model with
+                        Navigation =
+                            model.Navigation
+                            |> Navigation.updateAccount account (fun account ->
+                                if account.SecretKey.IsNone then { account with SecretKey = Some secret } else account) }) model
+            match fromSettingsOf with
+            | None ->
+                let failed = results |> List.choose (fun (account, opened) -> match opened with Error reason -> Some (nameOf account model, reason) | Ok _ -> None)
+                model, Cmd.ofMsg (UnlockMsg (Unlock.Tried (opened |> List.map (fun (account, _) -> nameOf account model), failed)))
+            | Some account ->
+                match results |> List.tryFind (fun (opened, _) -> AuthorId.equals opened account) with
+                | Some (_, Error reason) -> model, Cmd.ofMsg (SettingsMsg (account, Settings.SecretKeyRefused reason))
+                | Some (_, Ok _) | None -> model, Cmd.ofMsg (SettingsMsg (account, Settings.SecretKeyAccepted))
         | _ -> model, Cmd.none

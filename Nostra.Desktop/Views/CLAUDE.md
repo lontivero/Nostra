@@ -2,12 +2,13 @@
 
 One module per screen. `Navigation` is the sidebar and owns the account list (see
 Multiple accounts). It lists every account (`accountRow`: picture, name, "Read only" without
-its key, and while collapsed its new notifications and unread messages in one count), each
+its key, "Locked" and a 🔒 that shows the unlock prompt while its key waits for its password,
+and while collapsed its new notifications and unread messages in one count), each
 with a line in its color on its left (`Colors.accountColorAt`) while there are several. A click
 on an account opens its feed (`Choose (account, HomePage)`), its chevron shows or hides its
 pages under it (`ToggleExpanded`, `Expanded`; the first account starts expanded): Articles,
 Notifications, Messages, Bookmarks, Search and Settings, its own (`accountPages`). "+ Add
-account" shows the form to add one (`addAccountForm`). At the bottom, "App settings"
+account" shows the form to add one (`addAccountForm`, with the key's passwords: see Key passwords). At the bottom, "App settings"
 (`ChooseAppSettings`, see Settings), then the summary of the relays (events, relays,
 subscriptions), a button that opens and closes the relay traffic panel (`ToggleRelayTraffic`),
 lit while it is open.
@@ -41,7 +42,8 @@ sidebar's menu (`MenuPage`, drawn by App's `menuPageView`), threads
 (`Thread.fs`), authors' pages (`Author.fs`), lists of notes (`NoteList.fs`: an author's, or a
 hashtag's), relays' pages (`RelayPage.fs`), lists' pages (`ListPage.fs`) and Event Info
 (`EventInfo.fs`); and over them the image viewer (`ImageViewer.fs`) and the video player
-(`VideoPlayer.fs`).
+(`VideoPlayer.fs`). Above the columns, the prompt that unlocks the accounts whose key is saved
+with a password (`Unlock.fs`), while one is locked and it was not put off.
 
 ## Shared pieces
 
@@ -58,7 +60,10 @@ hashtag's), relays' pages (`RelayPage.fs`), lists' pages (`ListPage.fs`) and Eve
   (`ShowOnDisabled`); a control given it takes no other `isEnabled` or tip. `iconButton` fades
   a disabled icon button (Fluent gave it a box that looked pressed). `noSecretKey action` is the
   reason of everything that needs the secret key ("This account has no secret key here: it
-  cannot ..."), and `needsSecretKey canPublish action` gives it only without the key.
+  cannot ..."), `lockedKey action` a locked account's ("This account is locked: ..."), and
+  `needsSecretKey signing action` gives the one that applies (none while it can sign).
+  `passwordBox` and `keyPasswordBoxes` are the boxes that take a password, and those beside a
+  box that takes a secret key (see Key passwords).
   What opens a page does it where the click says (`Opening`, in `Types.fs`): a left click in
   place of what its column shows (`Here`), a middle click in a new column right of it
   (`Right`), and a right click shows a menu that starts with "Open here" and "Open right"
@@ -134,6 +139,7 @@ The features' docs are in `Nostra.Desktop/docs/` (listed in `Nostra.Desktop/CLAU
 - `Thread.fs`: `threads.md`. `Author.fs`: `author-page.md`. `ListPage.fs`: `list-pages.md`.
 - `NoteList.fs`: `note-lists.md`, `articles.md`. `EventInfo.fs`: `event-info.md`.
 - `ImageViewer.fs`: `image-viewer.md`. `VideoPlayer.fs`: `video-player.md`.
+- `Unlock.fs`: `key-passwords.md`.
 - `Settings.fs`: `settings.md`. `AccountRelays.fs`, `Relays.fs`, `RelayTagList.fs`: `relays.md`.
   `Follows.fs`, `PublishedList.fs`: `follows.md`. `MediaServers.fs`: `media-servers.md`.
   `ProfileEditor.fs`: `profile.md`. `PrivateList.fs`, `MuteEditor.fs`, `Bookmarks.fs`:

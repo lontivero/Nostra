@@ -38,7 +38,8 @@ module AppUpdate =
         | MessageRelaysListed _ | MessageRelaysSearched _ | FromMessages _ | WriteTo _ ->
             AppMessages.update msg model
         | NavigationMsg _ | NostrRelayListReceived _ | NostrListReceived _ | AccountMetadataEnded _
-        | AccountListsSearchEnded _ | StartSession | RemoveExpiredPictures | SetAccountSecretKey _ ->
+        | AccountListsSearchEnded _ | StartSession | RemoveExpiredPictures | SetAccountKey _
+        | AccountKeyResolved _ | AccountsUnlocked _ | UnlockMsg _ ->
             AppSessions.update msg model
         | ArticlesMsg _ | FromArticles _ | ArticlesWanted _ | NotesWanted _ | ListedNoteReceived _
         | NotesLoadEnded _ | NotesClosed _ ->
@@ -107,7 +108,7 @@ module AppUpdate =
     let private followedOfList = System.Runtime.CompilerServices.ConditionalWeakTable<AuthorId list, Set<byte[]>>()
 
     /// Wraps `updateModel`: the cards know every account they can act as (`Feed.AccountView`), in
-    /// the sidebar's order: whether it has its secret key here, what its mute list hides
+    /// the sidebar's order: whether it can sign here, what its mute list hides
     /// (NIP-51), the notes and articles it bookmarked, why its lists cannot change, if they
     /// cannot, and whom it follows. The profiles of the authors an account mutes are asked for
     /// once for each version of its list: its Settings > Muted draws their pictures and names.
@@ -118,7 +119,7 @@ module AppUpdate =
             |> List.choose (fun (index, account) ->
                 sessionOf account.PublicKey model
                 |> Option.map (fun session ->
-                    let canPublish = account.SecretKey.IsSome
+                    let signing = Account.signing account
                     let mutesList = session.Settings.Mutes.List
                     let seenBefore, _ = mutesOfList.TryGetValue mutesList
                     let profilesCmd =
@@ -131,11 +132,11 @@ module AppUpdate =
                         { Key = account.PublicKey
                           Name = account.Name
                           Picture = account.Picture
-                          CanPublish = canPublish
+                          Signing = signing
                           Mutes = mutesOfList.GetValue(mutesList, fun _ -> MuteEditor.mutes session.Settings.Mutes)
                           Bookmarked = bookmarkedOfList.GetValue(session.Bookmarks.List, fun _ -> Bookmarks.bookmarked session.Bookmarks)
-                          MuteBlocked = MuteEditor.whyNotEditable canPublish session.Settings.Mutes
-                          BookmarksBlocked = Bookmarks.whyNotEditable canPublish session.Bookmarks
+                          MuteBlocked = MuteEditor.whyNotEditable signing session.Settings.Mutes
+                          BookmarksBlocked = Bookmarks.whyNotEditable signing session.Bookmarks
                           Followed = followedOfList.GetValue(account.Following, fun follows -> follows |> List.map AuthorId.toBytes |> Set.ofList)
                           // By its place in the sidebar, as its row there has it
                           Color = Colors.accountColorAt index (AuthorId.toBytes account.PublicKey) }

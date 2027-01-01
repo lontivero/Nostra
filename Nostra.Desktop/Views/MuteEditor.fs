@@ -73,8 +73,8 @@ module MuteEditor =
         |> List.choose (AuthorId.parse >> Result.toOption)
 
     /// Why the list cannot change now, if it cannot: an author's page says it on its Mute button
-    let whyNotEditable (canPublish: bool) (model: Model) =
-        PrivateList.whyNotEditable canPublish "mute list" model.List
+    let whyNotEditable (signing: Signing) (model: Model) =
+        PrivateList.whyNotEditable signing "mute list" model.List
 
     let private changed (model: Model) (list: PrivateList.Model, change: PrivateList.Change option) =
         match change with
@@ -86,7 +86,7 @@ module MuteEditor =
         let text = text.Trim()
         match TypedKey.read text with
         | TypedKey.Blank -> Ok None
-        | TypedKey.Secret _ -> Error (TypedKey.secretRefusal "mute someone")
+        | TypedKey.Secret _ | TypedKey.Encrypted _ -> Error (TypedKey.secretRefusal "mute someone")
         | TypedKey.Public (author, _) -> Ok (Some (MuteList.author author))
         | TypedKey.OtherCode | TypedKey.NotAKey ->
             if text.StartsWith "#" then
@@ -284,12 +284,12 @@ module MuteEditor =
         Broadcast = None }
 
     /// The list, by section, newest first, with a box to mute a word, a hashtag or someone.
-    /// `canPublish`: the account has its secret key here. `profileOf` gives the profile an author
+    /// `signing`: whether the account can sign here. `profileOf` gives the profile an author
     /// is drawn with, and `followed` whether their picture has the badge (`Feed.follows`): one can
     /// mute someone one follows.
-    let view (model: Model) (canPublish: bool) (profileOf: AuthorId -> UserProfile option) (followed: AuthorId -> bool) dispatch : IView =
+    let view (model: Model) (signing: Signing) (profileOf: AuthorId -> UserProfile option) (followed: AuthorId -> bool) dispatch : IView =
         let list = model.List
-        let blocked = whyNotEditable canPublish model
+        let blocked = whyNotEditable signing model
         let items = MuteList.itemsOf (PrivateList.tags list)
         let rows = rows model blocked.IsNone profileOf followed
         // How many items are private, and how many public: anyone reads those
@@ -315,7 +315,7 @@ module MuteEditor =
                         PublishedList.addBox texts "Mute" "Mute a word, a #hashtag, or someone by their npub or public key" model.NewItem blocked
                             (UpdateNewItem >> dispatch) (fun () -> dispatch AddTyped)
                         Common.note Colors.error model.Refusal
-                        PublishedList.blockedNote blocked canPublish list.Status
+                        PublishedList.blockedNote blocked signing list.Status
                         // `held` is empty while the list holds nothing
                         Common.note Colors.muted (Some (
                             PublishedList.statusText texts items.IsEmpty list.Status list.PublishedAt

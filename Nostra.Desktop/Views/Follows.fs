@@ -84,8 +84,8 @@ module Follows =
             Some "Send your list again, as it was published, to the app's relays and to those of your relay list: the relays that lost it or never had it get it." }
 
     /// Why the list cannot be changed now, if it cannot: an author's page says it on its Follow button
-    let whyNotEditable (canPublish: bool) (model: Model) =
-        PublishedList.whyNotEditable canPublish texts.Name model.List
+    let whyNotEditable (signing: Signing) (model: Model) =
+        PublishedList.whyNotEditable signing texts.Name model.List
 
     let follows (model: Model) = FollowList.follows model.List.Tags
 
@@ -118,7 +118,7 @@ module Follows =
         | AddFollow ->
             match TypedKey.read model.NewFollow with
             | TypedKey.Blank -> model, NoOp
-            | TypedKey.Secret _ ->
+            | TypedKey.Secret _ | TypedKey.Encrypted _ ->
                 // Not kept on screen: it gives whoever sees it the account
                 { model with NewFollow = ""; Refusal = Some (TypedKey.secretRefusal "follow someone") }, NoOp
             | TypedKey.OtherCode | TypedKey.NotAKey ->
@@ -163,11 +163,11 @@ module Follows =
     // ---- View ----
 
     /// The list, newest follows first, with a box to follow a key, a filter, Info and Broadcast.
-    /// Its rows are those of a list's own page (`EventLists`), with Unfollow. `canPublish`: the
+    /// Its rows are those of a list's own page (`EventLists`), with Unfollow. `signing`: whether the
     /// account has its secret key here. `profileOf` gives the profile an author is drawn with, and
     /// `followed` whether their picture has the badge (`Feed.follows`).
-    let view (model: Model) (canPublish: bool) (profileOf: AuthorId -> UserProfile option) (followed: AuthorId -> bool) dispatch : IView =
-        let blocked = whyNotEditable canPublish model
+    let view (model: Model) (signing: Signing) (profileOf: AuthorId -> UserProfile option) (followed: AuthorId -> bool) dispatch : IView =
+        let blocked = whyNotEditable signing model
         let editable = blocked.IsNone
         let follows = follows model
         let rows = EventLists.followRows follows profileOf model.Filter editable (fun _ -> false) followed
@@ -187,7 +187,7 @@ module Follows =
                         PublishedList.addBox texts "Follow" "Follow someone: their npub, nprofile or public key in hex" model.NewFollow blocked
                             (UpdateNewFollow >> dispatch) (fun () -> dispatch AddFollow)
                         Common.note Colors.error model.Refusal
-                        PublishedList.blockedNote blocked canPublish model.List.Status
+                        PublishedList.blockedNote blocked signing model.List.Status
                         PublishedList.statusNote texts follows.IsEmpty model.List
                         // The author last unfollowed, until they are followed again or the page changes
                         PublishedList.undoLine

@@ -169,6 +169,8 @@ module App =
         Store: DomainStore                      // Centralized domain state
         Ndk: NdkClient.NdkClient                // Relays, subscriptions, publishing and stored events
         Navigation: Navigation.Model
+        // The prompt that unlocks the accounts whose secret keys are saved with a password
+        Unlock: Unlock.Model
         Home: Home.Model
         // Each account's session, by the hex of its key
         Sessions: Map<string, Session>
@@ -246,6 +248,7 @@ module App =
     type Msg =
         // The messages of an account's pages name the account: each has its own session
         | NavigationMsg of Navigation.Msg
+        | UnlockMsg of Unlock.Msg
         | HomeMsg of Home.Msg
         | NotificationsMsg of AuthorId * Notifications.Msg
         | MessagesMsg of AuthorId * Messages.Msg
@@ -367,7 +370,15 @@ module App =
         // Every relay answered the list of notes, or some took too long
         | NotesLoadEnded of SubscriptionId
         | ConnectToAllRelays
-        | SetAccountSecretKey of AuthorId * SecretKey option
+        // An account's secret key, and how it is saved: encrypted with a password (NIP-49), or
+        // as it is. None and None: read only.
+        | SetAccountKey of AuthorId * SecretKey option * EncryptedSecretKey option
+        // What a key typed in an account's Settings, or a new password for its key, gave, off the
+        // UI thread: the key and how it is saved, or why not
+        | AccountKeyResolved of AuthorId * Result<SecretKey * EncryptedSecretKey option, string>
+        // What a password opened of the locked accounts it was tried on: the unlock prompt's
+        // password (None), or one account's in its Settings
+        | AccountsUnlocked of fromSettingsOf: AuthorId option * (AuthorId * Result<SecretKey, string>) list
         // Publishing
         | EventSent of EventId * Delivery
         | PublishResult of relayUrl: string * EventId * accepted: bool * reason: string
@@ -451,6 +462,7 @@ module App =
         { Store = DomainStore.empty
           Ndk = ndk
           Navigation = navigation
+          Unlock = Unlock.init (saved.Accounts |> List.exists Account.isLocked)
           Home = home
           Sessions = Map.empty
           AppSettings =
