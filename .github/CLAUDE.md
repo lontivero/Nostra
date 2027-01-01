@@ -1,5 +1,11 @@
 # Releases (`.github/workflows/`)
 
+- Every PR and push to master runs `nix build` (`Build-Flake.yml`, `Contrib/default.nix`): the
+  relay, the CLI client and Nostra.Tests, restored offline from `Contrib/deps.json`. A package
+  they use (Nostra's, Ndk's, theirs), added or moved to a new version, needs its entry there too,
+  or the build fails with NU1101: its pname, version and the SRI hash of its nupkg
+  (`nix store prefetch-file --hash-type sha256 --json https://www.nuget.org/api/v2/package/<id>/<version>`),
+  and one for each package it depends on that is missing.
 - Each part of the repository is released by tags of its own, at the version the tag names, so
   the parts' versions and releases are independent:
   - `lib-v1.2.3`: the libraries' NuGet packages, Nostra and Nostra.CSharp (`nuget-publish.yml`).
