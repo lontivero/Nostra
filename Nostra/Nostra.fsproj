@@ -30,6 +30,7 @@
         <Compile Include="Article.fs" />
         <Compile Include="Client.fs" />
         <Compile Include="Nip05.fs" />
+        <Compile Include="Lnurl.fs" />
         <Compile Include="Relay.fs" />
         <Compile Include="RelayInformation.fs" />
         <Compile Include="RelayList.fs" />

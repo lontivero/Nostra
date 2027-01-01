@@ -38,6 +38,5 @@ Each zap, repost and reaction has an Info button (`Feed.InspectEvent`, see Event
 - The thread reuses the feed's cards: `FeedRows.feedRow` and `NoteCard.noteCard` (its `bar` replaces the
   buttons). Its counts row has the replies and reposts beside the feed's icons for them
   (`NoteActions.replyIcon`, `NoteActions.repostIcon`), which act as its buttons, the feed's Quote (no count:
-  quotes are not counted), the react button, and a click on
-  an emoji's chip reacts with it (see Reactions). There is no
-  zapping yet.
+  quotes are not counted), the react button, the zap button (see Zaps), and a click on
+  an emoji's chip reacts with it (see Reactions).

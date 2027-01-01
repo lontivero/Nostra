@@ -50,6 +50,44 @@ module Common =
     let blockedBy<'t when 't :> Control> (blocked: string option) (tip: string) : IAttr<'t> list =
         blockedUntil blocked true tip
 
+    /// A position of a switch: its label, what it means (on hover), whether it is chosen, and
+    /// what choosing it does
+    type SwitchPosition = { Label: string; Tip: string; Chosen: bool; Choose: unit -> unit }
+
+    /// A switch with a position for each choice: buttons side by side, the one chosen colored.
+    /// `blocked` disables it, with the reason: faded, the choice still shown.
+    let switch (positions: SwitchPosition list) (blocked: string option) : IView =
+        let last = positions.Length - 1
+        StackPanel.create [
+            StackPanel.orientation Orientation.Horizontal
+            StackPanel.opacity (if blocked.IsSome then 0.5 else 1.0)
+            StackPanel.children [
+                for index, position in List.indexed positions do
+                    let background = if position.Chosen then Colors.primaryButton else Colors.cardBackground
+                    let foreground = if position.Chosen then Colors.buttonText else Colors.normalText
+                    Button.create [
+                        Button.content position.Label
+                        Button.padding (Thickness(12.0, 6.0))
+                        // Rounded at the ends of the switch only
+                        Button.cornerRadius (
+                            if index = 0 then CornerRadius(6.0, 0.0, 0.0, 6.0)
+                            elif index = last then CornerRadius(0.0, 6.0, 6.0, 0.0)
+                            else CornerRadius 0.0)
+                        Button.background background
+                        Button.foreground foreground
+                        // Fluent draws every disabled button alike, which hid the choice
+                        Button.init (fun button ->
+                            button.Resources["ButtonBackgroundDisabled"] <- background
+                            button.Resources["ButtonForegroundDisabled"] <- foreground)
+                        Button.onClick (fun _ -> position.Choose ())
+                        yield! blockedBy blocked position.Tip
+                    ]
+            ]
+        ]
+        // Made again when the choice changes, as `init` gives each button its colors once
+        |> View.withKey (positions |> List.map (fun position -> if position.Chosen then "1" else "0") |> String.concat "")
+        :> IView
+
     /// An icon button (no background, an icon for its content), faded while blocked: Fluent
     /// gives a disabled button a box, which on these looked pressed rather than disabled. With
     /// `blockedBy` for its state and tip.

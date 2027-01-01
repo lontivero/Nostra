@@ -12,6 +12,8 @@ once built); the pre-commit hook runs them with the others.
 - `ColumnTests.fs`: `Home.update`: opening pages here and right, Back, moving, maximizing and
   closing columns, and what App is asked to watch.
 - `FeedLoadTests.fs`: `App.FeedLoad.notesSince`: which authors a feed asks the notes of, since when.
+- `ZapTests.fs`: through `Home.update`, a zap of a note or a profile, public or private, from the
+  amount chosen or typed to the invoice, paid (by the payee's server alone), failed or expired; App settings > Zaps (`Settings.update`) and its amounts in settings.json.
 - Prefer a test here to an `.fsx` check (see `Nostra.Desktop/docs/scripted-checks.md`) when what
   changed is decided by an update: it runs in milliseconds and stays. Private functions are out
   of reach: test through `update` and the public helpers (`Feed.feedList`, `Home.withNewAccount`).

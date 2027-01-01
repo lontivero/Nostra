@@ -264,9 +264,24 @@ module HomeView =
                     ]
                 ]
 
+                // A zap being paid, over the columns and the compose box. Always there, so the
+                // compose button after it keeps its place among the children.
+                Border.create [
+                    Border.isVisible model.Zap.IsSome
+                    Border.child (
+                        match model.Zap with
+                        | Some zap ->
+                            // Who zaps, when it could be another account
+                            let sender =
+                                if model.Feed.Accounts.Length < 2 then None
+                                else model.Feed.Accounts |> List.tryFind (fun account -> AuthorId.equals account.Key zap.Account) |> Option.map _.Name
+                            Some (ZapDialog.view zap (Feed.profileOf store model.Feed (ZapTarget.payee zap.Target)) sender (ZapMsg >> dispatch))
+                        | None -> None)
+                ]
+
                 // Over the feed, unless the compose box is open, a picture or a video covers it,
-                // or there is no account to write as
-                if not model.Compose.Open && model.Viewer.IsNone && welcome.IsNone then
+                // a zap is being paid, or there is no account to write as
+                if not model.Compose.Open && model.Viewer.IsNone && model.Zap.IsNone && welcome.IsNone then
                     composeButton writer signing (ComposeMsg >> dispatch)
             ]
         ]

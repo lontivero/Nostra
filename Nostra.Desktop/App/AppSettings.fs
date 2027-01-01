@@ -26,6 +26,13 @@ module AppSettings =
             eprintfn "%s" status
             Cmd.ofMsg (SetStatusMessage status)
 
+    /// What the settings file holds, as the app has it now
+    let private savedOf (model: Model) : SettingsStore.Saved =
+        { Pictures = model.AppSettings.Pictures
+          ProofOfWork = model.ProofOfWork
+          WithoutClientTag = model.WithoutClientTag
+          ZapAmounts = model.AppSettings.ZapAmounts }
+
     /// What the app's settings ask: the shared relays connected or not, the pictures shown, a
     /// relay's page. Their other changes are kept by the AppSettingsMsg branch of update.
     let private handleAppSettingsExternal (model: Model) (extMsg: Settings.ExternalMsg) =
@@ -52,7 +59,7 @@ module AppSettings =
             Cmd.ofMsg (HomeMsg (Home.feedMsgAt placement (Feed.placed opening (Feed.ViewRelay url))))
         | Settings.PicturesChanged pictures ->
             NdkClient.setProfilePictureDownloads (pictures.ProfilePictures = DisplayAndCache) model.Ndk
-            let saved = saveSettings model.SettingsFile { Pictures = pictures; ProofOfWork = model.ProofOfWork; WithoutClientTag = model.WithoutClientTag }
+            let saved = saveSettings model.SettingsFile { savedOf model with Pictures = pictures }
             // The feed's copy draws the notes
             Cmd.batch [ saved; Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.PicturesChanged pictures))) ]
         // The app's settings change nothing of an account's
@@ -108,7 +115,8 @@ module AppSettings =
                 Cmd.ofMsg (SetStatusMessage "Secret key forgotten")
             ]
         // The SettingsMsg branch of update keeps it, as it changes the model
-        | Settings.ProofOfWorkChanged _ | Settings.NamesClientChanged _ | Settings.ApplicationsChanged _ | Settings.SaveSpamRules _ | Settings.ReloadSpamRules -> Cmd.none
+        | Settings.ProofOfWorkChanged _ | Settings.NamesClientChanged _ | Settings.ApplicationsChanged _ | Settings.SaveSpamRules _ | Settings.ReloadSpamRules
+        | Settings.ZapAmountsChanged _ -> Cmd.none
         | Settings.MediaServersChanged (tags, content, publishedAt) ->
             match accountOf account model with
             | Some { SecretKey = Some _ } ->
@@ -294,11 +302,11 @@ module AppSettings =
                 | Settings.ProofOfWorkChanged bits ->
                     let proofOfWork = ProofOfWork.withAccount account bits model.ProofOfWork
                     { withSettings model with ProofOfWork = proofOfWork },
-                    saveSettings model.SettingsFile { Pictures = model.AppSettings.Pictures; ProofOfWork = proofOfWork; WithoutClientTag = model.WithoutClientTag }
+                    saveSettings model.SettingsFile { savedOf model with ProofOfWork = proofOfWork }
                 | Settings.NamesClientChanged withClient ->
                     let withoutClientTag = ClientTagChoice.withAccount account withClient model.WithoutClientTag
                     { withSettings model with WithoutClientTag = withoutClientTag },
-                    saveSettings model.SettingsFile { Pictures = model.AppSettings.Pictures; ProofOfWork = model.ProofOfWork; WithoutClientTag = withoutClientTag }
+                    saveSettings model.SettingsFile { savedOf model with WithoutClientTag = withoutClientTag }
                 | _ ->
                     let cmd = handleSettingsExternal account model extMsg
                     let model = withSettings model
@@ -340,5 +348,11 @@ module AppSettings =
                 NdkClient.setSpamRules loaded.Rules model.Ndk
                 model,
                 Cmd.ofMsg (AppSettingsMsg (Settings.SpamRulesMsg (SpamRulesEditor.Loaded (loaded.Text, loaded.Problems, loaded.Applied, loaded.Failure))))
+            // Saved, and the feed's copy draws the zap buttons
+            | Settings.ZapAmountsChanged amounts ->
+                model,
+                Cmd.batch [
+                    saveSettings model.SettingsFile (savedOf model)
+                    Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ZapAmountsChanged amounts))) ]
             | _ -> model, handleAppSettingsExternal model extMsg
         | _ -> model, Cmd.none

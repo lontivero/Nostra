@@ -19,8 +19,8 @@ open Nostra.Desktop.Styles
 /// to scan. The app pays nothing itself.
 module LightningInvoice =
 
-    // A bolt, as the zaps' ⚡, drawn so that it takes the color
-    let private boltIcon = lazy (Geometry.Parse "M 9.5,1 L 3,9 H 7.5 L 6.5,15 L 13,7 H 8.5 Z")
+    /// A bolt, as the zaps' ⚡, drawn so that it takes the color: an invoice's card, a note's zap button
+    let boltIcon = lazy (Geometry.Parse "M 9.5,1 L 3,9 H 7.5 L 6.5,15 L 13,7 H 8.5 Z")
 
     // How large the QR code is: an invoice is a few hundred letters
     let private qrSize = 240.0
@@ -130,9 +130,10 @@ module LightningInvoice =
             ]
         ]
 
-    // When the card must say that it expired, or None when that is too far ahead for a timer,
-    // which counts milliseconds in an int (24 days): the card is drawn again before then
-    let private untilExpiry (expiresAt: DateTime) =
+    /// When an invoice shown must say that it expired, or None when that is too far ahead for a
+    /// timer, which counts milliseconds in an int (24 days): it is drawn again before then. The
+    /// cards and the zap dialog.
+    let untilExpiry (expiresAt: DateTime) =
         let left = expiresAt - DateTime.UtcNow
         if left <= TimeSpan.Zero || left.TotalMilliseconds >= float Int32.MaxValue then None else Some left
 

@@ -11,7 +11,8 @@
   `isLocked`: see Key passwords), `Signing` (`Ready`, `Locked`, `NoKey`: what an account can
   sign),
   `FeedEvent` (with `Media`, what its "imeta" tags say of the files it links to: `Content.mediaOf`, and `Emoji`, the pictures of its custom emoji: `CustomEmoji.ofTags`, and `Hashtags` and `Root`, its "t" tags and its thread, which a mute list can hide, and `Article`, what an article's tags say, see Articles, and `ReplyToAddress` and `RootAddress`, the addresses a comment's "a" and "A" tags name, and `RepostedAddress`, the address a repost's "a" tag names; `FeedEvent.address` an article's own, `threadAddress` its thread's, `listKey` what a list shows once), `AppPage`, `NoteSource` (what a list of notes shows), the relay and stats types, `AccountList` (what Settings' lists of the account share: their search `Status`, `isNewer`), and what others did with a note:
-  `Reaction`, `Zap`, `NoteRepost` (each names its note by its id, `Note`, its "a" address, `Address`,
+  `Reaction`, `Zap` (with the invoice it paid and who signed its receipt; a zap of a profile names
+  no note, and counts for none), `NoteRepost` (each names its note by its id, `Note`, its "a" address, `Address`,
   or both: some name an article by its address alone, 3 of 4 reactions to one), collected per note in
   `NoteInteractions` (by the id they name, and by the address when they name one: `ofEvent` gives
   what was done with an article in any of its versions; `reactionsBy` an author,
@@ -19,6 +20,8 @@
   told of: `Notification` (its `NotificationAction`), and when it last looked (`NotificationsSeen`);
   a private message of the account's (`ChatMessage`, `ChatMessage.ofRumor`) and what it read of
   them (`MessagesRead`); and what the account's mute list hides (`Mutes`: `hides` an event, `hidesNotification`, see Mute list and bookmarks).
+  `ZapAmounts`: what the zap button offers, its defaults and bounds; `ZapTarget`: a note or a
+  profile (see Zaps).
 - `Infrastructure/KeyPasswords.fs`: what a box that takes a secret key does with its passwords
   (`wanted`, `submission`, `newPassword`), and the work scrypt makes slow, off the UI thread:
   `encrypt`, `resolve` (a submission to a key, and its ncryptsec when it has a password),
@@ -33,7 +36,8 @@
 - `Infrastructure/SettingsStore.fs`: the settings file, `settings.json` next to the accounts file
   (`pathNextTo`): App settings > Content's choice for each kind of picture, and each account's proof
   of work ("proofOfWork": bits by the hex of its public key, left out at 0) and whether its events
-  name the app ("clientTag": false by the hex of its public key, left out when they do). Written
+  name the app ("clientTag": false by the hex of its public key, left out when they do), and the
+  amounts the zap button offers ("zapAmounts", see Zaps). Written
   when a choice changes; a setting it lacks, or a value the app does not know, keeps its default.
 - `Infrastructure/AppConfig.fs`: the relays the app uses, which the code never names:
   "sharedRelays" (App settings > Relays' shared relays) and "searchRelays" (what Search looks on while
@@ -128,7 +132,7 @@
   `subscriptionPurpose` (what one of the app's subscriptions is for, in words, by its id's prefix:
   a new kind of subscription needs a line there),
   `classifyEvent` (a follow list read with `FollowList.follows`, a relay list with `RelayList.relays`), `notificationOf` (with `mayNotify`, its cheap check), reactions, reposts and zap receipts
-  (`zapOf`, from `Zap.ofReceipt`), signing `Publication`s (with proof of work), NIP-05 (`lookupNip05`, `Nip05.lookup` with a client of its own), relay information documents
+  (`zapOf`, from `Zap.ofReceipt`), zap invoices (`zapInvoice`, `Lnurl.zapInvoice` with a client of its own, and `subscribeZapReceipts`, see Zaps), signing `Publication`s (with proof of work), NIP-05 (`lookupNip05`, `Nip05.lookup` with a client of its own), relay information documents
   (`fetchRelayDocument`, NIP-11: `RelayInformation.fetch`, its JSON indented), URL previews and full-size pictures
   for the image viewer (`downloadPicture`), uploads to the account's media servers (`uploadMedia`),
   and the NIP-19 code other apps know an event of the feed by (`codeOf`, see Open with).

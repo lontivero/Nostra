@@ -35,6 +35,7 @@
         <Compile Include="ListTests.fs" />
         <Compile Include="RelayInformationTests.fs" />
         <Compile Include="Nip05Tests.fs" />
+        <Compile Include="LnurlTests.fs" />
         <Compile Include="BlossomTests.fs" />
         <Compile Include="EventIndexTests.fs" />
         <Compile Include="NdkTests.fs" />

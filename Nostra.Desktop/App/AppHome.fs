@@ -176,6 +176,35 @@ module AppHome =
         | Home.UnwatchEventInfo -> Cmd.ofMsg EventInfoClosed
         | Home.LoadNotes (column, source, until) -> Cmd.ofMsg (NotesWanted (column, source, until))
         | Home.UnwatchNotes column -> Cmd.ofMsg (NotesClosed column)
+        // Signed as the account. Its receipt is asked for where the author, the account, the
+        // note's relays and the app's see it: the note's counts and its thread ask there, and
+        // the dialog learns from it that it was paid. The answer names the dialog's id.
+        | Home.AskZapInvoice zap ->
+            let answer result = HomeMsg (Home.ZapMsg (ZapDialog.InvoiceReceived (zap.Id, result)))
+            let payee = ZapTarget.payee zap.Target
+            let target =
+                match zap.Target with
+                | ZapNote note -> NdkClient.tryEvent note.Id model.Ndk |> Option.map Nostra.Zap.ZappedEvent
+                | ZapProfile author -> Some (Nostra.Zap.ZappedProfile author)
+            match secretOf zap.Account model, target with
+            | None, _ -> Cmd.ofMsg (answer (Error "the account cannot sign the zap here"))
+            | _, None -> Cmd.ofMsg (answer (Error "the note is not available anymore"))
+            | Some secret, Some target ->
+                // Where the payee's server publishes the receipt: where the payee and the account
+                // read, where the note was seen, the shared relays
+                let relays =
+                    readRelaysOf payee model @ readRelaysOf zap.Account model
+                    @ (match zap.Target with ZapNote note -> note.Relays | ZapProfile _ -> [])
+                    @ (model.AppSettings.Relays.Relays |> List.map _.Url)
+                    |> List.filter (fun url -> url.StartsWith "wss://" || url.StartsWith "ws://")
+                    |> List.distinctBy RelayInformation.normalizeUrl
+                    |> List.truncate 10
+                // From a minute before, as clocks differ
+                subscribeZapReceipts model.Ndk zap.Account zap.Id relays payee (DateTime.UtcNow.AddMinutes -1.0)
+                UICmd.ofAsyncEither (fun () -> zapInvoice secret zap.Privacy zap.Lightning target zap.Sats relays) () answer (fun error -> answer (Error error.Message))
+        | Home.ZapClosed id ->
+            NdkClient.unsubscribe (zapReceiptsSubscription id) model.Ndk
+            Cmd.none
         | Home.LoadPicture url ->
             UICmd.ofAsyncPerform (loadViewerPicture model.AppSettings.Pictures) url (fun picture ->
                 HomeMsg (Home.ImageMsg (ImageViewer.PictureLoaded (url, picture))))

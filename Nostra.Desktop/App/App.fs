@@ -451,6 +451,7 @@ module App =
             Home.init ()
             |> Home.update (Home.FeedMsg (Feed.PicturesChanged settings.Pictures)) |> fst
             |> Home.update (Home.FeedMsg (Feed.ApplicationsChanged config.Applications)) |> fst
+            |> Home.update (Home.FeedMsg (Feed.ZapAmountsChanged settings.ZapAmounts)) |> fst
         // The feed of the first account, or the welcome screen without one; the compose box
         // writes as the account it wrote as last
         let home =
@@ -467,7 +468,7 @@ module App =
           Sessions = Map.empty
           AppSettings =
             { Settings.init settings.Pictures config.SharedRelays config.Applications (SpamRulesEditor.init spamRulesFile shippedSpamRules spamRules)
-                with CurrentTab = Settings.RelaysTab }
+                with CurrentTab = Settings.RelaysTab; ZapAmounts = settings.ZapAmounts }
           Stats = { EventsReceived = 0; EventsStored = 0; RelaysConnected = 0; ActiveSubscriptions = 0 }
           StatusMessage = status
           Feeds = Map.empty
@@ -539,6 +540,7 @@ module App =
         Picture = profile.Picture
         PictureData = pictureData
         Nip05 = profile.Nip05
+        Lightning = profile.Lightning
     }
 
     /// The relays an author writes to, as far as Ndk knows their relay list: where their notes are
@@ -551,6 +553,13 @@ module App =
         author
         |> Option.bind (fun author -> NdkClient.tryUser author model.Ndk)
         |> Option.map (fun user -> user.Relays |> List.choose (function uri, (ReadWrite | WriteOnly) -> Some uri.OriginalString | _ -> None))
+        |> Option.defaultValue []
+
+    /// The relays an author reads from, as far as Ndk knows their relay list: where what is for
+    /// them reaches them
+    let readRelaysOf (author: AuthorId) (model: Model) =
+        NdkClient.tryUser author model.Ndk
+        |> Option.map (fun user -> user.Relays |> List.choose (function uri, (ReadWrite | ReadOnly) -> Some uri.OriginalString | _ -> None))
         |> Option.defaultValue []
 
     /// What a feed message from an account's page of the sidebar opens: in the page's column, or

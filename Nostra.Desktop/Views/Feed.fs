@@ -91,6 +91,8 @@ module Feed =
         Pictures: PictureSettings
         // What every event's menu opens it with ("Open with"): Settings > Content's, which App sets
         Applications: ExternalApp list
+        // The amounts a zap button offers, in sats: App settings > Zaps', which App sets
+        ZapAmounts: int64 list
         // The reactions held, by id bytes: the note each is for, to take it out of Interactions
         // when its author deletes it
         ReactionsById: Map<byte[], Reaction>
@@ -172,6 +174,8 @@ module Feed =
         | PicturesChanged of PictureSettings
         // Settings > Content's applications changed
         | ApplicationsChanged of ExternalApp list
+        // App settings > Zaps' amounts changed
+        | ZapAmountsChanged of int64 list
         // The profiles of these authors are wanted, as for a note's author: once each
         | ProfilesWanted of AuthorId list
         // Their author asked to delete these events (NIP-09): the reactions among them stop counting
@@ -186,6 +190,9 @@ module Feed =
         | BookmarkRequested of AuthorId * FeedEvent * bookmarked: bool
         // "Mute author" or "Mute thread" in a note's menu: they are added to the mute list
         | MuteRequested of AuthorId * MuteList.Item
+        // An amount in a zap button's picker, a note's or an author page's: the account zaps
+        // the payee, paid where their profile says (`UserProfile.Lightning`), privately or not
+        | ZapRequested of AuthorId * ZapTarget * lightning: string * sats: int64 * Nostra.Zap.Privacy
         // "On behalf of" in a note's menu: its card acts as that account in its column, until
         // set back to the column's (None). Home keeps it, by column (`Column.OnBehalfOf`).
         | ActAs of FeedEvent * AuthorId option
@@ -247,6 +254,9 @@ module Feed =
         | BookmarkChanged of AuthorId * BookmarkList.Item * bookmarked: bool
         // The account mutes an author or a thread: its mute list changes
         | MuteWanted of AuthorId * MuteList.Item
+        // The account zaps a note or a profile: App asks the payee's Lightning server for the
+        // invoice, which the zap dialog shows
+        | Zap of AuthorId * ZapTarget * lightning: string * sats: int64 * Nostra.Zap.Privacy
         // A card is to act as another account in its column, or as the column's again (None)
         | ActingChanged of FeedEvent * AuthorId option
         | Batch of ExternalMsg list
@@ -262,6 +272,7 @@ module Feed =
         Interactions = Map.empty
         Pictures = PictureSettings.defaults
         Applications = []
+        ZapAmounts = ZapAmounts.defaults
         ReactionsById = Map.empty
         DeletedReactions = Map.empty
         Accounts = []
@@ -778,6 +789,9 @@ module Feed =
         | ApplicationsChanged apps ->
             { model with Applications = apps }, NoOp
 
+        | ZapAmountsChanged amounts ->
+            { model with ZapAmounts = amounts }, NoOp
+
         | ProfilesWanted authors ->
             let model, requests = askProfiles authors model
             model, batch requests
@@ -813,6 +827,13 @@ module Feed =
             match accountView account model with
             | Some view when view.MuteBlocked.IsNone -> model, MuteWanted (account, item)
             | _ -> model, NoOp
+
+        // A zap request is signed with the account's secret key: the zap button is disabled
+        // without it
+        | ZapRequested (account, target, lightning, sats, privacy) ->
+            // The picker's box takes any amount `ZapAmounts.parse` reads
+            if canPublishAs account model && sats >= 1L && sats <= ZapAmounts.maxSats then model, Zap (account, target, lightning, sats, privacy)
+            else model, NoOp
 
         | ActAs (note, account) ->
             model, ActingChanged (note, account)
@@ -900,7 +921,8 @@ module Feed =
               About = cached.Profile.About
               Picture = cached.Profile.Picture
               PictureData = cached.PictureData
-              Nip05 = cached.Profile.Nip05 })
+              Nip05 = cached.Profile.Nip05
+              Lightning = cached.Profile.Lightning })
         |> Option.orElse (model.ProfileCache |> Map.tryFind (NostrService.authorIdToBytes author))
         |> Option.map (withPictureShown model.Pictures.ProfilePictures)
 
@@ -930,7 +952,8 @@ module Feed =
                   About = cached.Profile.About
                   Picture = cached.Profile.Picture
                   PictureData = cached.PictureData
-                  Nip05 = cached.Profile.Nip05 })
+                  Nip05 = cached.Profile.Nip05
+                  Lightning = cached.Profile.Lightning })
         let fromFeed =
             model.ProfileCache
             |> Map.toSeq

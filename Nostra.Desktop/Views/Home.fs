@@ -89,6 +89,10 @@ module Home =
         // The column shown alone, in the whole width, the others hidden: its button left of
         // its ✕ (`Common.ColumnFrame`). Opening or showing another column shows them all again.
         Maximized: int option
+        // A zap of a note's being paid, over the columns: its invoice, and then that it was paid
+        Zap: ZapDialog.Model option
+        // The id of the next zap, which its invoice's answer names
+        NextZapId: int
     }
 
     type Msg =
@@ -123,6 +127,7 @@ module Home =
         | VideoMsg of VideoPlayer.Msg
         | ProfileUpdated of byte[] * UserProfile
         | ComposeMsg of Compose.Msg
+        | ZapMsg of ZapDialog.Msg
 
     type ExternalMsg =
         | NoOp
@@ -187,6 +192,12 @@ module Home =
         | LoadPicture of string
         // The column of a list of notes was closed
         | UnwatchNotes of column: int
+        // The invoice of the zap dialog's zap is wanted: App asks the payee's Lightning server,
+        // answers `ZapDialog.InvoiceReceived` with the dialog's id, and waits for the receipt
+        | AskZapInvoice of ZapDialog.Model
+        // The zap dialog with this id closed, or another replaced it: App no longer waits for
+        // its receipt
+        | ZapClosed of id: int
         | Batch of ExternalMsg list
 
     /// Where a page asked for from a column opens (`Opening`): in it, or right of it
@@ -223,7 +234,7 @@ module Home =
         | Feed.ListWanted eventId -> ShowList (placement, eventId)
         | Feed.EventInfoClosed -> UnwatchEventInfo
         | Feed.StartQuote _ | Feed.ActingChanged _ | Feed.OpenLinked _ | Feed.OpenThread _ | Feed.OpenAuthor _ | Feed.OpenImages _
-        | Feed.OpenVideo _ | Feed.OpenHashtag _ | Feed.OpenNotes _ | Feed.OpenRelay _ | Feed.OpenList _ -> NoOp
+        | Feed.OpenVideo _ | Feed.OpenHashtag _ | Feed.OpenNotes _ | Feed.OpenRelay _ | Feed.OpenList _ | Feed.Zap _ -> NoOp
         | Feed.Batch feedMsgs -> Batch (List.map (fromFeed placement) feedMsgs)
 
     /// Home with the welcome screen alone: App gives it the accounts, the first of which then
@@ -237,6 +248,8 @@ module Home =
         LinkPlacement = None
         Revealed = 0, 0
         Maximized = None
+        Zap = None
+        NextZapId = 0
     }
 
     /// The threads the columns show, each with its column's id: App keeps them up to date
@@ -576,6 +589,12 @@ module Home =
             { model with Viewer = Some (PictureViewer page) },
             (match extMsg with ImageViewer.Load url -> [ LoadPicture url ] | _ -> [])
         | Feed.OpenVideo url -> { model with Viewer = Some (VideoViewer (VideoPlayer.init url)) }, []
+        // The zap dialog opens, in place of one open before, while App asks for the invoice
+        | Feed.Zap (account, target, lightning, sats, privacy) ->
+            let zap = ZapDialog.init model.NextZapId account target lightning sats privacy
+            { model with Zap = Some zap; NextZapId = model.NextZapId + 1 },
+            [ yield! model.Zap |> Option.map (fun replaced -> ZapClosed replaced.Id) |> Option.toList
+              AskZapInvoice zap ]
         // One at most: a column that shows another note's info goes back to what it showed
         // before, or closes, unless the new one shows in it
         | Feed.EventInfoShown _ ->
@@ -625,6 +644,9 @@ module Home =
                 match feedMsg with
                 // The note a link names opens where the link was clicked, once it arrives
                 | Feed.LinkOpened _ -> { model with Feed = feed; LinkPlacement = Some placement }
+                // It may be the receipt of the zap being paid
+                | Feed.ZapReceived zap ->
+                    { model with Feed = feed; Zap = model.Zap |> Option.map (ZapDialog.update (ZapDialog.ReceiptReceived zap) >> fst) }
                 | _ -> { model with Feed = feed }
             afterFeed placement extMsg model |> batched
 
@@ -783,6 +805,15 @@ module Home =
             // Forward to Feed's profile cache
             let newFeed, _ = Feed.update (Feed.ProfileUpdated (authorBytes, profile)) model.Feed
             { model with Feed = newFeed }, NoOp
+
+        | ZapMsg subMsg ->
+            match model.Zap with
+            | Some zap ->
+                match ZapDialog.update subMsg zap with
+                | zap, ZapDialog.Closed -> { model with Zap = None }, ZapClosed zap.Id
+                | zap, ZapDialog.AskInvoice -> { model with Zap = Some zap }, AskZapInvoice zap
+                | zap, ZapDialog.NoOp -> { model with Zap = Some zap }, NoOp
+            | None -> model, NoOp
 
         | ComposeMsg composeMsg ->
             let compose, extMsg = Compose.update (fun account -> Feed.canPublishAs account model.Feed) composeMsg model.Compose

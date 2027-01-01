@@ -90,6 +90,11 @@ module AppEvents =
                 | NoteEvent note
                 | RepostEvent (note, _) -> toFeed (Feed.ThreadNotesReceived [ note ])
                 | _ -> ()
+            // The receipt the zap dialog waits for, which counts for its note too, if it has one
+            | update when isZapReceiptsSubscription subscriptionId ->
+                match update with
+                | ZapEvent zap -> toFeed (Feed.ZapReceived zap)
+                | _ -> ()
             // A thread's notes are kept for it, not shown in the feed
             | update when isThreadSubscription subscriptionId -> threadFeedMsg update |> Option.iter toFeed
             // What was done with the notes on screen, which their cards count
