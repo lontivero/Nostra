@@ -6,8 +6,8 @@
   and an article's `Content` is its Markdown without HTML (`Article.text`, `Markdown.withoutHtml`:
   tags out, their text kept, `<br>` and block tags a line break, `<img>` a Markdown picture,
   comments, scripts and styles out whole, code untouched; NIP-23 allows no HTML, and 50 of 511
-  articles from three relays had some, mostly `<br>`). Its card (`Feed.articleHead`, from
-  `renderContent`) starts with the title at 28, the summary, then the picture (`Feed.coverImage`;
+  articles from three relays had some, mostly `<br>`). Its card (`NoteBody.articleHead`, from
+  `renderContent`) starts with the title at 28, the summary, then the picture (`NoteMedia.coverImage`;
   a click opens it in the image viewer, first of the article's pictures). The picture is a
   `CoverPicture` (an `Image` that sizes itself, `CoverPicture.Frame`): as wide as the text and as
   tall as its shape makes it, as njump.me draws it, in a frame no taller than 3/4 of its width

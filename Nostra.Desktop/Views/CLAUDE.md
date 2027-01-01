@@ -66,8 +66,8 @@ hashtag's), relays' pages (`RelayPage.fs`), lists' pages (`ListPage.fs`) and Eve
   gives a control the three (the press marked handled), `buttonOpens key opens` a button:
   every profile picture (`Feed.ViewAuthor`, except the sidebar's accounts'), hashtag, mention,
   NIP-19 link, relay row, follow row, list's Info, an author page's buttons, a thread's parent
-  and its Infos. A note card's menu starts with them too (`Feed.eventContextMenu`), and
-  `Feed.openingMenu` puts them before "Open with". `opensOnClick` makes a control act on a left
+  and its Infos. A note card's menu starts with them too (`NoteActions.eventContextMenu`), and
+  `OpenWith.openingMenu` puts them before "Open with". `opensOnClick` makes a control act on a left
   click and marks the press handled, for what opens no page (a picture, a video, a NIP's text,
   an emoji chip).
   `ageText` is a TextBlock's text saying how old a note is (`age`: now, 1m, 17h, 2d, 3w, 9mo, 1y),
@@ -90,8 +90,8 @@ hashtag's), relays' pages (`RelayPage.fs`), lists' pages (`ListPage.fs`) and Eve
   `avatar` is the round profile picture. A follow row leaves `rowRoom` on its right for the
   scroll bar; its list's ScrollViewer reaches that far past the controls above it, so the rows
   end where they do.
-- Every profile picture is drawn by `Feed.profilePicture` (from a profile as shown, `profileOf`)
-  or `Feed.profilePictureOf` (from a name and the picture's bytes or URL, as the sidebar's
+- Every profile picture is drawn by `Pictures.profilePicture` (from a profile as shown, `profileOf`)
+  or `Pictures.profilePictureOf` (from a name and the picture's bytes or URL, as the sidebar's
   accounts have them): round, the picture over the author's own color (`Colors.avatarFromBytes`),
   which shows while it loads or if it fails, or without one the first letter of the name (a text
   element: a name that starts with an emoji shows it whole), "?" without a name. The image is
@@ -114,8 +114,23 @@ hashtag's), relays' pages (`RelayPage.fs`), lists' pages (`ListPage.fs`) and Eve
 The features' docs are in `Nostra.Desktop/docs/` (listed in `Nostra.Desktop/CLAUDE.md`).
 
 - `Navigation.fs`, `Common.fs`, `EventLists.fs`: this file.
-- `Home.fs`: `columns.md`, `compose.md` (with `Mentions.fs`).
-- `Feed.fs`: `note-cards.md` (with `LightningInvoice.fs`), `reactions.md`, `counts.md`, `threads.md`.
+- Home: `Home.fs` (its model and update), `HomeView.fs` (the columns drawn): `columns.md`.
+  The compose box: `Compose.fs` (its state, messages and update, which Home holds), `ComposeBox.fs`
+  (drawn), with `Mentions.fs`: `compose.md`.
+- The feed and its note cards: `note-cards.md` (with `LightningInvoice.fs`), `reactions.md`,
+  `counts.md`, `threads.md`. In compile order:
+  - `Pictures.fs`: profile pictures (see above), `CoverPicture`, pictures loaded from a URL.
+  - `OpenWith.fs`: the browser, and "Open with" (`open-with.md`).
+  - `NoteContent.fs`: a content's parts, parsed once (`contentParts`, `quoteKey`, `kindName`),
+    link previews' state (`UrlPreview`), what clicks in it do (`ContentClicks`).
+  - `NoteMedia.fs`: pictures, galleries, videos and link preview cards of a note.
+  - `NoteBody.fs`: a content drawn: Markdown blocks, inline links, mentions, quotes, articles' heads.
+  - `Feed.fs`: the feed's model, messages and `update`: its lists, caches, held notes, the accounts
+    the cards act as (`AccountView`, `Actor`), `profileOf`, `follows`, `replyTree`.
+  - `FeedRows.fs`: what a card draws (`FeedRow`, `feedRow`) and the rows' comparers (`sameRow`...).
+  - `NoteActions.fs`: a card's buttons, with their counts, the react picker, the card's menu.
+  - `NoteCard.fs`: the card (`noteCard`), and a content drawn outside a card (`contentView`).
+  - `FeedView.fs`: a feed's column, with its banner of new notes.
 - `Thread.fs`: `threads.md`. `Author.fs`: `author-page.md`. `ListPage.fs`: `list-pages.md`.
 - `NoteList.fs`: `note-lists.md`, `articles.md`. `EventInfo.fs`: `event-info.md`.
 - `ImageViewer.fs`: `image-viewer.md`. `VideoPlayer.fs`: `video-player.md`.

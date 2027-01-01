@@ -495,7 +495,7 @@ type Setup =
       Relays: string list
       /// Events in Ndk's store when the app starts
       Stored: Event list
-      /// A window of that size, where the app is drawn; None: App.update alone, without views
+      /// A window of that size, where the app is drawn; None: AppUpdate.update alone, without views
       Window: (int * int) option }
 
 module Setup =
@@ -532,7 +532,7 @@ type Running(setup: Setup) =
             model <- initial
             initial, cmd @ [ fun d -> dispatch <- d ]
         let update msg current =
-            let next, cmd = App.update msg current
+            let next, cmd = AppUpdate.update msg current
             model <- next
             next, cmd
         let program = AppProgram.make init update

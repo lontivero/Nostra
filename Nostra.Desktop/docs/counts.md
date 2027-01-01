@@ -3,7 +3,7 @@
 A note card with buttons shows, beside them, its replies (beside Reply), reposts
 (beside Repost), reactions (after React) and the sats it was zapped (`⚡ 2,100`), each hidden at zero
 (`FeedRow.Counts`, by the id of each note the row draws, as a quoted note has buttons of its own:
-`Feed.countsFor`; `Feed.countsOf`: the same counts as its thread's, replies at every depth,
+`FeedRows.countsFor`; `FeedRows.countsOf`: the same counts as its thread's, replies at every depth,
 `Feed.replyTree`, muted ones left out). A repost's card counts its note. An article, which takes no
 Repost here, shows its reposts beside the repost icon, without a button, as its thread does. Asked only for the notes on
 screen, as Amethyst does: asking for every note shown would cost about 11 KB a note, and fill the store.

@@ -10,6 +10,7 @@
         <Compile Include="FeedTests.fs" />
         <Compile Include="ColumnTests.fs" />
         <Compile Include="FeedLoadTests.fs" />
+        <Compile Include="ComposeTests.fs" />
     </ItemGroup>
 
     <ItemGroup>

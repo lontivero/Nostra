@@ -6,7 +6,7 @@
   (see Event Info). Reply, Repost, Quote and React are icons, drawn as paths (React shows the
 account's emoji once it reacted, see Reactions), with what was done with the note beside them (see
 Counts), and so is the bookmark at its bottom right
-(`Feed.bookmarkButton`, filled once bookmarked; also on the right of a thread's counts row; see
+(`NoteActions.bookmarkButton`, filled once bookmarked; also on the right of a thread's counts row; see
 Mute list and bookmarks).
 - A repost (kind 6, or a generic repost of an article, kind 16: `Repost.isKind`) is one
   card with the note it shares (`Feed.repostedNote`), as Amethyst
@@ -15,7 +15,7 @@ Mute list and bookmarks).
   (`repostPictures`). The column stays as wide as a note's, so the text lines up. The header has
   two lines: the reposter's name, "reposted" in green and the repost's age, then the author's
   name and the note's age. Then come the note's content and buttons. Its menu, a click and
-  its reaction and counts (`Feed.yourReactionTo`, `countsFor`) are the note's. Until the note arrives, the reposter's line says it is
+  its reaction and counts (`FeedRows.yourReactionTo`, `countsFor`) are the note's. Until the note arrives, the reposter's line says it is
   on its way. The note a repost holds in its content (NIP-18: a kind 6 does as a rule), when
   it is the one the repost names and its signature holds (`NostrService.heldByRepost`), is
   cached by the feed as the repost arrives (`Feed.withHeldNote`, from `EventReceived` and
@@ -76,7 +76,7 @@ Mute list and bookmarks).
 - Custom emoji (NIP-30): a ":shortcode:" the note's "emoji" tags name is drawn as its picture,
   20 high, in the line (`Feed.inlineEmoji`, cut out of the text runs by `CustomEmoji.split` as
   they are drawn, not parsed: the parse is cached by content alone). Notes, comments, quotes and
-  private messages (`ChatMessage.Emoji`, given to `Feed.contentView`) draw them. They follow the
+  private messages (`ChatMessage.Emoji`, given to `NoteCard.contentView`) draw them. They follow the
   note pictures' choice (folder `PictureCache.emoji`): not displayed, a shortcode stays text.
   `Common.customEmoji` draws one: its shortcode as text when its picture cannot be read (an SVG,
   a dead link: the loader's `IsLoading` ends without a picture). In the line it is lifted 3 px
@@ -86,13 +86,13 @@ Mute list and bookmarks).
   below is a short card with the author and first lines, and so is a quote that has not arrived.
   `Feed.Model.QuotedNotes` maps each quoted note to its depth: a quoted note asks for its own
   quotes one level deeper. A repost's note is drawn at the repost's level, so its depth is 0
-  (`quotesBelow`), and a row (`Feed.feedRow`) counts the levels of what it carries from there
+  (`quotesBelow`), and a row (`FeedRows.feedRow`) counts the levels of what it carries from there
   too: counted from the repost, the cards two levels under a repost's note had no counts.
   Highlights (kind 9802) and articles can be quoted too (`isQuotable`).
 - An naddr quotes an event by its address (`Content.AddressPart`): the newest of its versions.
-  The feed's cache keeps each article under its address too (`Feed.addressKey`: the address's
+  The feed's cache keeps each article under its address too (`NoteContent.addressKey`: the address's
   text in UTF-8, longer than an id), in the newest version it holds (`withCached`), so a quote
-  shows an edited article as it is now. `Feed.quoteKey` is where the feed keeps what a part
+  shows an edited article as it is now. `NoteContent.quoteKey` is where the feed keeps what a part
   quotes, by id or by address (`EventCache`, `QuotedNotes`, a row's `Events`). An article quoted
   so is asked for by its author and "d" (`Feed.RequestArticles`, App's `cacheArticles`:
   Ndk's newest version, else `fetchQuotedArticles`, ids prefixed "quoted-", for the cache only,

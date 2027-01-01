@@ -35,9 +35,9 @@ Each zap, repost and reaction has an Info button (`Feed.InspectEvent`, see Event
   note publishes a comment (`Publication.Reply`, `Event.createComment`), named so in the compose
   box ("Commenting on X's article", "Send comment"). `publishEvent` hands it to the feed at once,
   as a reply.
-- The thread reuses the feed's cards: `Feed.feedRow` and `Feed.noteCard` (its `bar` replaces the
+- The thread reuses the feed's cards: `FeedRows.feedRow` and `NoteCard.noteCard` (its `bar` replaces the
   buttons). Its counts row has the replies and reposts beside the feed's icons for them
-  (`Feed.replyIcon`, `Feed.repostIcon`), which act as its buttons, the feed's Quote (no count:
+  (`NoteActions.replyIcon`, `NoteActions.repostIcon`), which act as its buttons, the feed's Quote (no count:
   quotes are not counted), the react button, and a click on
   an emoji's chip reacts with it (see Reactions). There is no
   zapping yet.

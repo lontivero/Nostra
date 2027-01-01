@@ -1,6 +1,6 @@
 # Reactions (NIP-25)
 
-The react button (`Feed.reactButton`), after Quote on every note card a
+The react button (`NoteActions.reactButton`), after Quote on every note card a
 reply can be made to (`acceptsActions`) and in a thread's counts row, is a face, or the account's
 emoji once it reacted. A click opens a picker under it (a `Popup` drawn in the window, as the
 mentions list): 👍 (published as "+"), 👎 ("-"), ten common emoji (`reactionEmoji`), a box for any

@@ -116,7 +116,7 @@ module Bookmarks =
     // ---- View ----
 
     type private Row =
-        | NoteRow of Feed.FeedRow
+        | NoteRow of FeedRows.FeedRow
         | Footer of string
 
     let private keyOf = function
@@ -125,7 +125,7 @@ module Bookmarks =
 
     let private sameRow (a: Row) (b: Row) =
         match a, b with
-        | NoteRow x, NoteRow y -> Feed.sameRow x y
+        | NoteRow x, NoteRow y -> FeedRows.sameRow x y
         | Footer x, Footer y -> x = y
         | _ -> false
 
@@ -140,7 +140,7 @@ module Bookmarks =
         Border.create [
             Border.child (
                 match row with
-                | NoteRow card -> Feed.feedRowView feedDispatch card :> IView
+                | NoteRow card -> NoteCard.feedRowView feedDispatch card :> IView
                 | Footer text -> notice text)
         ]
 
@@ -154,13 +154,13 @@ module Bookmarks =
             | BookmarkList.Item.Note id ->
                 EventId.parse id |> Result.toOption |> Option.bind (fun id -> feed.EventCache |> Map.tryFind (EventId.toBytes id))
             // The cache keeps an article's newest version by its address
-            | BookmarkList.Item.Article address -> feed.EventCache |> Map.tryFind (Feed.addressKey address)
+            | BookmarkList.Item.Article address -> feed.EventCache |> Map.tryFind (NoteContent.addressKey address)
         let missing = items |> List.filter (loaded >> Option.isNone)
         let missingNotes = missing |> List.filter (function BookmarkList.Item.Note _ -> true | BookmarkList.Item.Article _ -> false) |> List.length
         let missingArticles = missing.Length - missingNotes
         [ for item in items do
               match loaded item with
-              | Some note -> yield NoteRow (Feed.feedRow store feed note)
+              | Some note -> yield NoteRow (FeedRows.feedRow store feed note)
               | None -> ()
           match missingNotes, missingArticles with
           | 0, 0 -> ()

@@ -64,7 +64,7 @@ Every account is live at once: there is no account shown, nothing switches.
   an author page's Message, Follow and Mute, the Messages page's Start, Edit profile. Settings'
   lists disable their boxes, with the reason in a note, and hide their rows' buttons, as they do
   while `Searching`.
-- `App.update` wraps the real update (`updateModel`) with `saveAccounts`: when an update changes
+- `AppUpdate.update` wraps the real update (`updateModel`) with `saveAccounts`: when an update changes
   what is saved (an account added, given or stripped of its key, the account the compose box
   wrote as), the file is rewritten.
   Secret keys are saved as nsec without encryption, by the user's choice for now (NIP-49 is the
@@ -88,7 +88,7 @@ act as another, and the compose box names the account it writes as.
   `BookmarkRequested`, `MuteRequested`), and so do Home's messages to App (`PublishNote`,
   `PublishReply`, `React`, `Unreact`, `Repost`, `ChangeBookmark`, `ChangeMute`, `ChangeFollow`,
   `ChangeAccountRelay`, `MessageTo`, `UploadMedia`). An author's or a relay's page acts as its
-  column's account (`Home.AccountLists` of that account, App's `listsOf`).
+  column's account (`HomeView.AccountLists` of that account, App's `listsOf`).
 - "On behalf of", in a card's menu after the opening items (`Feed.onBehalfOfItem`, shown with two
   accounts or more), lists the column's account first ("this column's"), then the others, read
   only ones marked, the acting one checked. One chosen (`Feed.ActAs`, Home's `ActingChanged`) sets
@@ -98,10 +98,10 @@ act as another, and the compose box names the account it writes as.
   eight get hues far apart (two keys can give close hues, `Colors.accountColor`, which the
   others get). The sidebar's line on an account's left, a column head's line and picture, a
   card set to the account and the compose box writing as it share it.
-- The compose box writes as `Home.Model.ComposeAs`: "As" and a button with the account's picture
+- The compose box writes as `Compose.Model.Account`: "As" and a button with the account's picture
   and name, whose popup lists the accounts (`composeAsChoice`; those without their key disabled
   with the reason). It starts with the account it wrote as last (saved as the accounts file's
-  `Current`), or the first with its key (`Home.composeAccount`). Reply and Quote set it to the
+  `Current`), or the first with its key (`Compose.openingAccount`). Reply and Quote set it to the
   card's account. The proof of work, the uploads and the publication follow it.
 - A feed (`FeedPage feedOf`) lists the notes of `feedOf` and whom they follow; acting as the
   column's account, it may be any author's ("Feed" on their page opens theirs).

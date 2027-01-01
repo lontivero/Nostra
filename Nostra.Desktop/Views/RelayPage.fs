@@ -127,7 +127,7 @@ module RelayPage =
             TextBlock.foreground Colors.link
             TextBlock.cursor (new Cursor(StandardCursorType.Hand))
             ToolTip.tip tip
-            TextBlock.onPointerPressed (fun e -> e.Handled <- true; Feed.openUrlInBrowser target)
+            TextBlock.onPointerPressed (fun e -> e.Handled <- true; OpenWith.openUrlInBrowser target)
         ])
 
     // A value that is a link opens in the browser, and an email address in the mail client
@@ -248,7 +248,7 @@ module RelayPage =
             let profile = Feed.profileOf store feed author
             let name =
                 profile
-                |> Option.bind Feed.profileName
+                |> Option.bind Pictures.profileName
                 |> Option.defaultWith (fun () -> (NostrService.formatAuthorId author)[..15] + "...")
             Border.create (Common.opensPage (AuthorId.toHex author) (fun opening -> feedDispatch (Feed.placed opening (Feed.ViewAuthor author))) @ [
                 Border.background Brushes.Transparent
@@ -259,7 +259,7 @@ module RelayPage =
                         StackPanel.orientation Orientation.Horizontal
                         StackPanel.spacing 6.0
                         StackPanel.children [
-                            Feed.profilePicture 22.0 (Some author) profile []
+                            Pictures.profilePicture 22.0 (Some author) profile []
                             // The badge when the account follows them
                             |> Common.withFollowBadge (Feed.follows feed author) 22.0
                             TextBlock.create [
@@ -352,7 +352,7 @@ module RelayPage =
 
     let private nipLink (nip: int) : IView =
         let number = nip.ToString "00"
-        Border.create (Common.opensOnClick $"nip-{nip}" (fun () -> Feed.openUrlInBrowser $"https://github.com/nostr-protocol/nips/blob/master/{number}.md") @ [
+        Border.create (Common.opensOnClick $"nip-{nip}" (fun () -> OpenWith.openUrlInBrowser $"https://github.com/nostr-protocol/nips/blob/master/{number}.md") @ [
             Border.margin (Thickness(0.0, 0.0, 6.0, 6.0))
             Border.padding (Thickness(8.0, 3.0))
             Border.cornerRadius Radius.medium

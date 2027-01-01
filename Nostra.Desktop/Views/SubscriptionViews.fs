@@ -51,7 +51,7 @@ module SubscriptionViews =
             match filter.Search with Some words -> row "Search" (text $"\"{words}\" (NIP-50)") | None -> ()
             if not filter.Ids.IsEmpty then row "Ids" (text (countOf filter.Ids.Length "event" "events"))
             if not filter.Kinds.IsEmpty then
-                row "Kinds" (text (filter.Kinds |> List.map (fun kind -> $"{int kind} ({Feed.kindName kind})") |> String.concat ", "))
+                row "Kinds" (text (filter.Kinds |> List.map (fun kind -> $"{int kind} ({NoteContent.kindName kind})") |> String.concat ", "))
             if not filter.Authors.IsEmpty then row "Authors" (text (accounts filter.Authors))
             if not filter.PubKeys.IsEmpty then row "Tagging (#p)" (text (accounts filter.PubKeys))
             if not filter.Events.IsEmpty then row "Tagging (#e)" (text (countOf filter.Events.Length "event" "events"))

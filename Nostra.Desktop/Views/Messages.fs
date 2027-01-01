@@ -509,7 +509,7 @@ module Messages =
         let excerpt =
             match last with
             | Some message ->
-                let text = if message.IsFile then "A file" else Feed.plainText store feed message.Content
+                let text = if message.IsFile then "A file" else NoteCard.plainText store feed message.Content
                 let yours = model.Account |> Option.exists (AuthorId.equals message.From)
                 (if yours then "You: " else "") + text
             | None -> "No message yet"
@@ -650,7 +650,7 @@ module Messages =
         ]
 
     /// A message as a bubble, the account's on the right. Its content is drawn as a note's
-    /// (`Feed.contentView`): Markdown, mentions, hashtags, links, pictures, quoted notes.
+    /// (`NoteCard.contentView`): Markdown, mentions, hashtags, links, pictures, quoted notes.
     let private bubble (store: DomainStore) (feed: Feed.Model) (isGroup: bool) (model: Model) (message: ChatMessage) dispatch feedDispatch : IView =
         let yours = model.Account |> Option.exists (AuthorId.equals message.From)
         let delivery = if yours then deliveryText store feed model message else None
@@ -700,7 +700,7 @@ module Messages =
                                         TextBlock.text "A file, which Nostra does not open yet."
                                     ]
                                 else
-                                    Feed.contentView store feed message.Id message.From message.Content message.Emoji feedDispatch
+                                    NoteCard.contentView store feed message.Id message.From message.Content message.Emoji feedDispatch
                                 StackPanel.create [
                                     StackPanel.orientation Orientation.Horizontal
                                     StackPanel.horizontalAlignment HorizontalAlignment.Right

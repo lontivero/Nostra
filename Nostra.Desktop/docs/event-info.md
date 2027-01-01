@@ -2,7 +2,7 @@
 
 "Info" in a note's menu sets `Feed.Model.EventInfo`, and Home shows
 `EventInfo.view` in the note's column or right of it (one at most, see Columns). It draws a note (the kinds a note card draws: notes, reposts, comments, articles,
-highlights) with `Feed.noteCard` (kind and date in place of its buttons), and another event with a
+highlights) with `NoteCard.noteCard` (kind and date in place of its buttons), and another event with a
 card of what it says (`contentsCard`), except a list (`EventLists.isList`): the page it was opened
 from, Settings or the list's own page, shows it as it reads. Then cards in the style of an author's page
 (`Common.infoCard`): its ids with a QR code (for a replaceable or addressable event its naddr first,
@@ -35,7 +35,7 @@ closes it sooner.
   amount, who paid, its comment and its note; what a deletion deletes; the relays of a list of
   message relays (kind 10050); how many public items a mute list or bookmarks hold, and whether
   they hold private ones; that a gift wrap is sealed. Other kinds say only that
-  the app does not show them. `Feed.kindName` names kinds in words. The `Event` is read again from
+  the app does not show them. `NoteContent.kindName` names kinds in words. The `Event` is read again from
   the `FeedEvent`'s JSON, once (`signedEvent`, a `ConditionalWeakTable` by the JSON string), which
   `ListPage` uses too.
 - A note loaded from the store has no relays: the feed asks only for notes newer than the newest

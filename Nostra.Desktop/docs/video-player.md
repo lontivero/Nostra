@@ -2,7 +2,7 @@
 
 A link to a video file (by its extension, `Content.isVideoUrl`:
 .mp4, .webm, .mov, .m4v, .mkv, .ogv) is a `Content.VideoPart`, which a note draws as a card 200
-high with a picture of it, a play button, the site and the file's name (`Feed.videoCard`). A click
+high with a picture of it, a play button, the site and the file's name (`NoteMedia.videoCard`). A click
 sends `Feed.ViewVideo`, and Home shows it over the columns (`Viewer`). The video starts at once.
 - The card's picture (`Feed.videoPicture`) follows the note pictures' choice in App settings > Content.
   It is the one the note's "imeta" names (`Content.previewOf`: its "image", else its "thumb"),

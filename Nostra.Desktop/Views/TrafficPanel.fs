@@ -208,7 +208,7 @@ module TrafficPanel =
             let asked = filters |> List.map filterSummary |> String.concat " | "
             $"{id} · {asked}" + (NostrService.subscriptionPurpose id |> Option.map (fun purpose -> $" — {purpose}") |> Option.defaultValue "")
         | RelayTraffic.Close id -> named id
-        | RelayTraffic.Publish event -> $"{Feed.kindName event.Kind} {shortId event.Id} · {oneLine event.Content 120}"
+        | RelayTraffic.Publish event -> $"{NoteContent.kindName event.Kind} {shortId event.Id} · {oneLine event.Content 120}"
         | RelayTraffic.Auth _ -> "The app logs in (NIP-42)"
         | RelayTraffic.Events (id, batch) ->
             let kinds = batch.Kinds |> Map.toList |> List.map (fun (kind, count) -> $"{kind} ×{count}") |> String.concat ", "
@@ -406,7 +406,7 @@ module TrafficPanel =
                 TextBlock.create (Attrs.ellipsisText @ [
                     TextBlock.verticalAlignment VerticalAlignment.Center
                     TextBlock.text (
-                        $"{Feed.kindName event.Kind} by {authorName store event.PubKey} · {shortId event.Id}"
+                        $"{NoteContent.kindName event.Kind} by {authorName store event.PubKey} · {shortId event.Id}"
                         + (if String.IsNullOrWhiteSpace event.Content then "" else $" · {oneLine event.Content 160}"))
                 ])
             ]
@@ -479,7 +479,7 @@ module TrafficPanel =
                             | None -> ()
                             json (Request.CMUnsubscribe id)
                         | RelayTraffic.Publish event ->
-                            row "Kind" (text $"{int event.Kind} ({Feed.kindName event.Kind})")
+                            row "Kind" (text $"{int event.Kind} ({NoteContent.kindName event.Kind})")
                             row "Author" (text (authorName store event.PubKey))
                             row "Id" (text (EventId.toHex event.Id))
                             row "Answer" (text (okText details.Related))
@@ -500,7 +500,7 @@ module TrafficPanel =
                             yield! subscription id
                             let kinds =
                                 batch.Kinds |> Map.toList
-                                |> List.map (fun (kind, count) -> $"{kind} ({Feed.kindName (enum<Kind> kind)}) ×{count}")
+                                |> List.map (fun (kind, count) -> $"{kind} ({NoteContent.kindName (enum<Kind> kind)}) ×{count}")
                                 |> String.concat ", "
                             row "Events" (text $"{batch.Count:N0}, until {clock batch.Last}: {kinds}")
                             mutedText (
@@ -521,7 +521,7 @@ module TrafficPanel =
                             if not (String.IsNullOrWhiteSpace message) then row "Message" (text message)
                             match details.Related |> Option.map (fun related -> related.At, related.Message) with
                             | Some (at, RelayTraffic.Publish event) ->
-                                row "Sent" (text $"at {clock at}, {duration (entry.At - at)} before: {Feed.kindName event.Kind}, {oneLine event.Content 200}")
+                                row "Sent" (text $"at {clock at}, {duration (entry.At - at)} before: {NoteContent.kindName event.Kind}, {oneLine event.Content 200}")
                             | Some (at, RelayTraffic.Auth _) ->
                                 row "Sent" (text $"at {clock at}, {duration (entry.At - at)} before: the app's login (AUTH)")
                             | _ -> ()

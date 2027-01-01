@@ -1,17 +1,17 @@
 # Nostra.Ndk
 
-The relay pool, accounts, subscriptions, dedup and event store, in `Library.fs`; spam rules written
-in CEL, in `SpamRules.fs`. Depends on Nostra and Cel.*. Its tests, and the fake relays they use,
-are described in `Nostra.Tests/CLAUDE.md`.
+The relay pool, accounts, subscriptions, dedup and event store; spam rules written in CEL, in
+`SpamRules.fs`. Depends on Nostra and Cel.*. Its tests, and the fake relays they use, are
+described in `Nostra.Tests/CLAUDE.md`.
 
-## Nostra.Ndk (`Nostra.Ndk/Library.fs`)
+## Nostra.Ndk
 
-The file is split into modules, in this order:
+One file per module, named after it, in compile order:
 
 - `SeenEvents`: dedup. An event is passed on once, with the subscription id it first came on.
   Every relay that sends it is still recorded: `Library.SeenOn` lists them (events loaded from
   the store or published from here have none until a relay sends them).
-  Except to a subscription that searches (NIP-50, `Update.searches`): what its relays send is passed
+  Except to a subscription that searches (NIP-50, `Receiving.searches`): what its relays send is passed
   on to it even when another subscription brought it first (`EventReceivedAgain`: judged again, not
   stored nor recorded again), or a search would miss what the feed shows. The executor asks the
   published state (`wantsEventsAgain`), so the agent does not hear of every copy relays send.
@@ -40,7 +40,13 @@ The file is split into modules, in this order:
   `Outbox.readRoutes` is the reading side (see Outbox model): where each part of a subscription's
   filters is, by relay.
 - `Msg` and `Effect`: the commands and the side effects.
-- `Update.update`: a pure function from `Msg` and `LibraryState` to the new state and a list of `Effect`s.
+- `Update.update`: a pure function from `Msg` and `LibraryState` to the new state and a list of
+  `Effect`s. Its helpers are modules of their own, before it: `Subscriptions` (sending them to the
+  relays that get them, the outbox model's routes: `reroute`, `relayListsSubscription`),
+  `Publishing` (events sent on relays, and their OKs), `Connections` (failed relays, `retryDelay`,
+  and `reconcile`: the pool brought in line with the relay reasons), `Logins` (see Logins) and
+  `Receiving` (what a relay sends: judged by the spam filter, kept, stored, passed on;
+  `judgeHiddenAgain`, `judgeHeld`).
 - `EffectExecutor`: runs the effects.
 - `Library`: a `MailboxProcessor` agent exposed as a record of functions (`Subscribe`, `SubscribeOn`,
   `SubscribeWith` (with `State.SubscriptionOptions`: relays it names, `Outbox`, `Stored`), `Publish`,
@@ -61,7 +67,7 @@ Concepts:
   what names an address where its author reads ("a", "A"), what tags a user where they read ("p").
   - `readRoutes` takes up to `relaysPerUser` (4) relays of each user, then chooses relays greedily
     (the most values not yet covered first) up to `maxRoutedRelays` (20).
-  - Ndk asks the application's relays for the relay lists it lacks (`Update.relayListsSubscription`,
+  - Ndk asks the application's relays for the relay lists it lacks (`Subscriptions.relayListsSubscription`,
     "ndk-relay-lists", each author once per run: `State.RelayListsAsked`), closed once all answered.
   - A relay list that is kept, or an event a subscription names by id, routes it again (`reroute`):
     a relay whose part changed gets the new part, and a relay dropped gets a CLOSE and is

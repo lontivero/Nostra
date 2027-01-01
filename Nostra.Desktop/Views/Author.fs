@@ -412,7 +412,7 @@ module Author =
                     // Its menu is opened anywhere on the row, not on its texts alone
                     DockPanel.background Brushes.Transparent
                     // Their profile and lists only: replaceable events, which no "d" tag names
-                    DockPanel.contextMenu (Feed.openWithMenu apps (Shareable.codeFor event.Id event.Kind (Some model.Author) (fun () -> "") []))
+                    DockPanel.contextMenu (OpenWith.openWithMenu apps (Shareable.codeFor event.Id event.Kind (Some model.Author) (fun () -> "") []))
                     DockPanel.children [
                         Button.create [
                             Button.dock Dock.Right
@@ -438,7 +438,7 @@ module Author =
                             StackPanel.children [
                                 TextBlock.create [
                                     TextBlock.fontWeight FontWeight.SemiBold
-                                    TextBlock.text (Feed.kindName event.Kind)
+                                    TextBlock.text (NoteContent.kindName event.Kind)
                                 ]
                                 TextBlock.create (Attrs.caption @ [
                                     TextBlock.verticalAlignment VerticalAlignment.Center
@@ -516,7 +516,7 @@ module Author =
             // "Open with" opens the profile (its npub) with Settings > Content's applications, from
             // anywhere on the page that has no menu of its own
             StackPanel.background Brushes.Transparent
-            StackPanel.contextMenu (Feed.openWithMenu feed.Applications (Shareable.encodeNpub model.Author))
+            StackPanel.contextMenu (OpenWith.openWithMenu feed.Applications (Shareable.encodeNpub model.Author))
             StackPanel.children [
                 banner model.Author feed.Pictures.ProfilePictures bannerUrl
                 head model profile isFollowed followBlocked (Mutes.hidesAuthor model.Author (Feed.mutes feed)) muteBlocked (Feed.canPublish feed) own dispatch

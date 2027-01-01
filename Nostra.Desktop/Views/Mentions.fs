@@ -90,7 +90,7 @@ module Mentions =
             |> String
 
     /// The name an author is shown by: their display name, or else their name
-    let nameOf (profile: UserProfile) = Feed.profileName profile
+    let nameOf (profile: UserProfile) = Pictures.profileName profile
 
     /// Their NIP-05 address as shown: the domain alone for "_@domain"
     let private shownNip05 (address: string) =
@@ -252,7 +252,7 @@ module Mentions =
     // A round picture, or the initial of the name on the author's color, with the badge when the
     // account follows them
     let private avatar (followed: bool) (size: float) (profile: UserProfile) : IView =
-        Feed.profilePicture size (Some profile.AuthorId) (Some profile) [] |> Common.withFollowBadge followed size
+        Pictures.profilePicture size (Some profile.AuthorId) (Some profile) [] |> Common.withFollowBadge followed size
 
     // An author of the list: picture, name, and their @name or NIP-05 address
     let private itemView (isSelected: bool) (followed: bool) (profile: UserProfile) (reference: string) : IView =

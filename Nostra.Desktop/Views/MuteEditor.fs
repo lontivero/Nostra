@@ -157,7 +157,7 @@ module MuteEditor =
         | Section x, Section y -> x = y
         | Person (x, xProfile, xFollowed, xPublic, xChange), Person (y, yProfile, yFollowed, yPublic, yChange) ->
             AuthorId.equals x y && xFollowed = yFollowed && xPublic = yPublic && xChange = yChange
-            && Feed.sameOption Feed.sameProfile xProfile yProfile
+            && FeedRows.sameOption FeedRows.sameProfile xProfile yProfile
         | Other (x, xPublic, xChange), Other (y, yPublic, yChange) -> x = y && xPublic = yPublic && xChange = yChange
         | _ -> false
 

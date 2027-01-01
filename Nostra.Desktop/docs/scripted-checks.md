@@ -58,6 +58,6 @@ What it learned, and what it does not cover:
   surface draws in a render. A server of videos must answer range requests (206 and
   Content-Range): without them libvlc took no frame.
 - The Avalonia.Headless package in the NuGet cache is 11.x and does not work with Avalonia 12.
-- `App.update` alone, without the harness: `App.initWith ndk accountsFile` with an Ndk from
+- `AppUpdate.update` alone, without the harness: `App.initWith ndk accountsFile` with an Ndk from
   `NdkClient.createWith` and an accounts file in a temp folder. `App.init` reads and writes the
   user's real accounts file, and the settings.json and config.json beside it.

@@ -20,7 +20,7 @@ module EventLists =
 
     // ---- Authors ----
 
-    let nameOf (profile: UserProfile option) = profile |> Option.bind Feed.profileName
+    let nameOf (profile: UserProfile option) = profile |> Option.bind Pictures.profileName
 
     let shortNpub (author: AuthorId) = (NostrService.formatAuthorId author)[..15] + "…"
 
@@ -38,7 +38,7 @@ module EventLists =
     /// A round picture, or the initial of the name on the author's color, with the badge when the
     /// account shown follows them (`followed`: `Feed.follows`)
     let avatar (followed: bool) (size: float) (author: AuthorId) (profile: UserProfile option) : IView =
-        Feed.profilePicture size (Some author) profile [] |> Common.withFollowBadge followed size
+        Pictures.profilePicture size (Some author) profile [] |> Common.withFollowBadge followed size
 
     // ---- Pieces every list has ----
 
@@ -151,7 +151,7 @@ module EventLists =
         && a.CanUnfollow = b.CanUnfollow
         && a.FollowedByYou = b.FollowedByYou
         && a.Followed = b.Followed
-        && Feed.sameOption Feed.sameProfile a.Profile b.Profile
+        && FeedRows.sameOption FeedRows.sameProfile a.Profile b.Profile
 
     /// Whether the filter typed finds an author: in their names, address, petname or key
     let private matches (filter: string) (follow: FollowList.Follow) (profile: UserProfile option) =

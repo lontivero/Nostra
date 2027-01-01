@@ -297,7 +297,7 @@ module NostrService =
         "bookmarked-", "The notes the account bookmarked"
         "quoted-", "The articles notes quote by their address (naddr)"
         "reactions-", "The account's own reactions, and its deletions of them"
-        Nostra.Ndk.Update.relayListsSubscription, "The relay lists (NIP-65) of the authors the outbox model routes subscriptions by, which Ndk lacked"
+        Nostra.Ndk.Subscriptions.relayListsSubscription, "The relay lists (NIP-65) of the authors the outbox model routes subscriptions by, which Ndk lacked"
     ]
 
     /// What one of the app's subscriptions is for, in words, from its id

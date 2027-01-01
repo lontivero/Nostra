@@ -259,7 +259,7 @@ module Navigation =
 
     // An account's picture: the URL of its profile's, and its name, which the accounts file keeps
     let private accountPicture (showsPictures: bool) (size: float) (account: Account) =
-        Feed.profilePictureOf size (Some account.PublicKey) (Some account.Name) None (account.Picture |> Option.filter (fun _ -> showsPictures)) []
+        Pictures.profilePictureOf size (Some account.PublicKey) (Some account.Name) None (account.Picture |> Option.filter (fun _ -> showsPictures)) []
 
     /// Adds an account from what is typed: an nsec, which can publish, or an npub, hex public
     /// key or NIP-05 address, which can only read. In the account switcher, and on Home's

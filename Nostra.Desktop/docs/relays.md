@@ -34,7 +34,7 @@
   another scheme and a relay already listed are refused. Read and Write; ✕, then "Add again", which
   puts back its tag; "Add to your relays" and "Remove from your relays" on a relay's page
   (`Home.ChangeAccountRelay`), disabled with the reason while the list cannot change
-  (`Home.AccountLists`, which also carries the follow list's).
+  (`HomeView.AccountLists`, which also carries the follow list's).
 - Each change is published at once (`ListChanged`, Settings' `RelayListChanged`, a `ReplaceableList`
   of kind 10002), with the account's proof of work, to the enabled shared relays and the relays of
   the list before and after the change: a relay taken out hears of it too. App also sends
