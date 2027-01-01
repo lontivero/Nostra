@@ -1,7 +1,8 @@
 # Counts
 
 A note card with buttons shows, beside them, its replies (beside Reply), reposts
-(beside Repost), reactions (after React) and the sats it was zapped (`⚡ 2,100`), each hidden at zero
+(beside Repost), reactions (after React) and the sats it was zapped (after the zap button, see Zaps),
+each hidden at zero
 (`FeedRow.Counts`, by the id of each note the row draws, as a quoted note has buttons of its own:
 `FeedRows.countsFor`; `FeedRows.countsOf`: the same counts as its thread's, replies at every depth,
 `Feed.replyTree`, muted ones left out). A repost's card counts its note. An article, which takes no

@@ -58,6 +58,10 @@ A desktop client for nostr, written in F# with [Avalonia](https://avaloniaui.net
 
 * Notes, replies, quotes and reposts (NIP-18), and reactions with any emoji (NIP-25), which can
   be taken back (NIP-09).
+* **Zaps** (NIP-57): pick an amount under a note or beside an author's Lightning address, or type
+  any, and pay the invoice their Lightning server sends from your wallet, with its QR code. A
+  private zap tells the author alone who sent it, as Damus and Amethyst do. The amounts offered
+  are set in App settings > Zaps.
 * The compose box previews the note as you type, completes @mentions from the profiles the app
   knows, and uploads the pictures and videos you paste, drop or attach to your
   [Blossom](https://github.com/hzrd149/blossom) media servers.
@@ -88,5 +92,5 @@ A desktop client for nostr, written in F# with [Avalonia](https://avaloniaui.net
 
 ### Supported NIPs
 
-01, 02, 05, 09, 10, 11, 13, 17, 18, 19, 21, 22, 24, 25, 27, 30, 42, 44, 50, 51, 57 (reading zaps),
-59, 65, 89 and 92, and Blossom's BUD-02, BUD-03 and BUD-11.
+01, 02, 05, 09, 10, 11, 13, 17, 18, 19, 21, 22, 24, 25, 27, 30, 42, 44, 50, 51, 57,
+59, 65, 89 and 92, Blossom's BUD-02, BUD-03 and BUD-11, and LNURL's LUD-01, LUD-06, LUD-16 and LUD-17.

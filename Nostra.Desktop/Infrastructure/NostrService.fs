@@ -83,17 +83,19 @@ module NostrService =
     /// (an article's), or both: None for a zap of a profile, or one that does not say how much
     let zapOf (receipt: Event) : Zap option =
         let zap = Nostra.Zap.ofReceipt receipt
-        match zap.Event, zap.Address, zap.AmountMillisats with
-        | None, None, _
-        | _, _, None -> None
-        | note, address, Some millisats ->
+        // A zap of a profile counts for no note, but the zap dialog waits for it
+        match zap.AmountMillisats with
+        | None -> None
+        | Some millisats ->
             Some { Id = receipt.Id
-                   Note = note
-                   Address = address
+                   Note = zap.Event
+                   Address = zap.Address
                    Sender = zap.Sender
                    Sats = millisats / 1000L
                    Comment = zap.Comment
-                   CreatedAt = receipt.CreatedAt }
+                   CreatedAt = receipt.CreatedAt
+                   Invoice = zap.Invoice
+                   Receipter = receipt.PubKey }
 
     /// A feed item for a note, seen on the given relays. A repost's content is the reposted
     /// note in JSON, so its item shows a reference to that note instead, which the feed draws
@@ -297,6 +299,7 @@ module NostrService =
         "bookmarked-", "The notes the account bookmarked"
         "quoted-", "The articles notes quote by their address (naddr)"
         "reactions-", "The account's own reactions, and its deletions of them"
+        "zap-receipts-", "The receipt of the invoice the zap dialog shows, on the relays its zap request names"
         Nostra.Ndk.Subscriptions.relayListsSubscription, "The relay lists (NIP-65) of the authors the outbox model routes subscriptions by, which Ndk lacked"
     ]
 
@@ -908,6 +911,33 @@ module NostrService =
     // (`Nip05.lookup` refuses one too).
     let private nip05Client =
         lazy (new HttpClient(new HttpClientHandler(AllowAutoRedirect = false), Timeout = TimeSpan.FromSeconds 10.0))
+
+    // One client for every zap: the payee's Lightning server, then its callback, which makes
+    // the invoice
+    let private zapClient = lazy (new HttpClient(Timeout = TimeSpan.FromSeconds 20.0))
+
+    /// The invoice of a zap of `sats` of an event or a profile, asked of the Lightning server of
+    /// the payee's `lightning` address (`Lnurl.zapInvoice`): the zap request, signed with
+    /// `secret` or private, asks for its receipt on `relays`. Off the UI thread.
+    let zapInvoice (secret: SecretKey) (privacy: Nostra.Zap.Privacy) (lightning: string) (target: Nostra.Zap.Target) (sats: int64) (relays: string list) = async {
+        do! Async.SwitchToThreadPool ()
+        return! Lnurl.zapInvoice zapClient.Value secret privacy lightning target (sats * 1000L) relays ""
+    }
+
+    /// The subscription of the zap dialog numbered `id` (`ZapDialog.Model.Id`), which waits for
+    /// the receipt of its invoice: its id is made from the dialog's, so that Home can close it
+    let zapReceiptsSubscription (id: int) : SubscriptionId = $"zap-receipts-{id}"
+
+    let isZapReceiptsSubscription (subscriptionId: SubscriptionId) =
+        subscriptionId.StartsWith "zap-receipts-"
+
+    /// Waits for the receipts of zaps to `payee` from `since` on `relays`, where the zap request
+    /// asked its Lightning server to publish it, and only there: nothing else asks for the
+    /// receipt of a zap of a profile, and a note may have left the screen. Made again with its id
+    /// when its invoice is asked for again.
+    let subscribeZapReceipts (ndk: NdkClient.NdkClient) (account: AuthorId) (id: int) (relays: string list) (payee: AuthorId) (since: DateTime) =
+        let filter = Filter.all |> Filter.kinds [ Kind.ZapReceipt ] |> Filter.tags [ Tag ("p", [ AuthorId.toHex payee ]) ] |> Filter.since since
+        NdkClient.subscribeOnly (Some account) (zapReceiptsSubscription id) relays [ filter ] ndk
 
     /// The key a NIP-05 address names (`Nip05.parse`), asked of its domain (`Nip05.lookup`)
     let lookupNip05 (address: string) =

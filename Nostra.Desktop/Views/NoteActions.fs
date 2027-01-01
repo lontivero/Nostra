@@ -273,6 +273,147 @@ module NoteActions =
                 ]
             ])
 
+    /// Why someone cannot be zapped, or none when they can: their profile gives no Lightning
+    /// address (`UserProfile.Lightning`)
+    let cannotZap (author: UserProfile option) =
+        match author with
+        | Some profile when profile.Lightning.IsSome -> None
+        | _ ->
+            let name = author |> Option.bind Pictures.profileName |> Option.defaultValue "The author"
+            Some $"{name} has no Lightning address in their profile: they cannot be zapped."
+
+    /// A zap button (NIP-57): a bolt. A click opens a picker under it: public or private (see
+    /// Zaps), the amounts of App settings > Zaps (`amounts`) and a box for any amount; one chosen
+    /// calls `zap`, after which the zap dialog shows the invoice to pay. Disabled with the reason
+    /// `blocked`. `key` names what it zaps and as which account: the component keeps the `zap` it
+    /// was created with.
+    let private zapButtonFor (key: string) (name: string) (blocked: string option) (amounts: int64 list) (zap: int64 -> Nostra.Zap.Privacy -> unit) : Types.IView =
+        let amountsKey = amounts |> List.map string |> String.concat ","
+        Component.create ($"zap:{key}:{blocked}:{amountsKey}:{name}", fun context ->
+            let isOpen = context.useState false
+            let typed = context.useState ""
+            let privacy = context.useState Nostra.Zap.Public
+            let zapWith (sats: int64) =
+                isOpen.Set false
+                typed.Set ""
+                zap sats privacy.Current
+            let picked = ZapAmounts.parse typed.Current
+            let refusal = ZapAmounts.refusal typed.Current
+            Panel.create [
+                Panel.children [
+                    Button.create [
+                        Button.padding (Thickness(8.0, 4.0))
+                        yield! Common.iconButton blocked
+                        Button.content (icon LightningInvoice.boltIcon Colors.muted 16.0 false)
+                        yield! Common.blockedBy blocked $"Zap {name}: send them sats over Lightning"
+                        Button.onClick (fun _ -> isOpen.Set true)
+                    ]
+                    Popup.create [
+                        Popup.isOpen isOpen.Current
+                        Popup.onClosed (fun _ -> isOpen.Set false)
+                        Popup.isLightDismissEnabled true
+                        // Drawn in the window, as the react button's picker
+                        Popup.shouldUseOverlayLayer true
+                        Popup.placement PlacementMode.BottomEdgeAlignedLeft
+                        Popup.placementConstraintAdjustment (PopupPositioning.PopupPositionerConstraintAdjustment.SlideX ||| PopupPositioning.PopupPositionerConstraintAdjustment.FlipY)
+                        Popup.child (
+                            Border.create [
+                                Border.background Colors.popupBackground
+                                Border.borderBrush Colors.borderColor
+                                Border.borderThickness 1.0
+                                Border.cornerRadius Radius.medium
+                                Border.padding 8.0
+                                // Its presses reach the note's card, which would open the thread
+                                Border.onPointerPressed (fun e ->
+                                    if e.Route = Avalonia.Interactivity.RoutingStrategies.Bubble then e.Handled <- true)
+                                Border.child (
+                                    StackPanel.create [
+                                        StackPanel.orientation Orientation.Vertical
+                                        StackPanel.spacing 8.0
+                                        StackPanel.width 264.0
+                                        StackPanel.children [
+                                            TextBlock.create (Attrs.caption @ Attrs.ellipsisText @ [ TextBlock.text $"Zap {name}" ])
+                                            Common.switch [
+                                                { Label = "Public"
+                                                  Tip = $"{name} and everyone who reads the zap see that you sent it"
+                                                  Chosen = (privacy.Current = Nostra.Zap.Public)
+                                                  Choose = fun () -> privacy.Set Nostra.Zap.Public }
+                                                { Label = "Private"
+                                                  Tip = $"Only {name} will know it was you, and read what you wrote: everyone else sees an anonymous zap. Damus and Amethyst read private zaps; other apps show them as anonymous, to {name} too."
+                                                  Chosen = (privacy.Current = Nostra.Zap.Private)
+                                                  Choose = fun () -> privacy.Set Nostra.Zap.Private } ] None
+                                            WrapPanel.create [
+                                                WrapPanel.children [
+                                                    for sats in amounts do
+                                                        Button.create [
+                                                            Button.width 84.0
+                                                            Button.height 36.0
+                                                            Button.margin (Thickness(0.0, 0.0, 4.0, 4.0))
+                                                            Button.horizontalContentAlignment HorizontalAlignment.Center
+                                                            Button.verticalContentAlignment VerticalAlignment.Center
+                                                            Button.content $"""⚡ {sats.ToString "N0"}"""
+                                                            ToolTip.tip $"""Zap {sats.ToString "N0"} sats"""
+                                                            Button.onClick (fun _ -> zapWith sats)
+                                                        ]
+                                                ]
+                                            ]
+                                            DockPanel.create [
+                                                DockPanel.children [
+                                                    Button.create [
+                                                        Button.dock Dock.Right
+                                                        Button.margin (Thickness(6.0, 0.0, 0.0, 0.0))
+                                                        Button.content "Zap"
+                                                        yield! Common.blockedUntil refusal picked.IsSome (
+                                                            match picked with
+                                                            | Some sats -> $"""Zap {sats.ToString "N0"} sats"""
+                                                            | None -> "Type the sats to send")
+                                                        Button.onClick ((fun _ -> picked |> Option.iter zapWith), SubPatchOptions.OnChangeOf picked)
+                                                    ]
+                                                    TextBox.create [
+                                                        TextBox.placeHolderText "Any amount (sats)"
+                                                        TextBox.text typed.Current
+                                                        TextBox.onTextChanged typed.Set
+                                                        TextBox.onKeyDown (fun e ->
+                                                            if e.Key = Key.Enter then
+                                                                e.Handled <- true
+                                                                ZapAmounts.parse typed.Current |> Option.iter zapWith)
+                                                    ]
+                                                ]
+                                            ]
+                                            Common.note Colors.error refusal
+                                            TextBlock.create (Attrs.tinyText @ Attrs.wrappedText @ [
+                                                TextBlock.text "The buttons' amounts are set in App settings > Zaps."
+                                            ])
+                                        ]
+                                    ])
+                            ])
+                    ]
+                ]
+            ])
+
+    /// The zap button of a note: zaps its author (`author`, their profile) as the account the
+    /// card acts as. Disabled, with the reason, when their profile gives no Lightning address, or
+    /// without the secret key, which signs the zap request.
+    let zapButton (acting: AuthorId option) (note: FeedEvent) (author: UserProfile option) (amounts: int64 list) (signing: Signing) dispatch : Types.IView =
+        let lightning = author |> Option.bind _.Lightning
+        let blocked = cannotZap author |> Option.orElse (Common.needsSecretKey signing "zap")
+        let name = author |> Option.bind Pictures.profileName |> Option.defaultValue "the author"
+        zapButtonFor $"note:{EventId.toHex note.Id}:{acting |> Option.map AuthorId.toHex}:{lightning}" name blocked amounts (fun sats privacy ->
+            match acting, lightning with
+            | Some account, Some lightning -> dispatch (ZapRequested (account, ZapNote note, lightning, sats, privacy))
+            | _ -> ())
+
+    /// The zap button of an author's page, beside their Lightning address: zaps their profile as
+    /// the account the page acts as, disabled as a note's
+    let zapProfileButton (acting: AuthorId option) (author: AuthorId) (profile: UserProfile option) (amounts: int64 list) (signing: Signing) dispatch : Types.IView =
+        let lightning = profile |> Option.bind _.Lightning
+        let blocked = cannotZap profile |> Option.orElse (Common.needsSecretKey signing "zap")
+        let name = profile |> Option.bind Pictures.profileName |> Option.defaultValue "them"
+        zapButtonFor $"profile:{AuthorId.toHex author}:{acting |> Option.map AuthorId.toHex}:{lightning}" name blocked amounts (fun sats privacy ->
+            match acting, lightning with
+            | Some account, Some lightning -> dispatch (ZapRequested (account, ZapProfile author, lightning, sats, privacy))
+            | _ -> ())
+
     // A bookmark, its lower edge notched
     let private bookmarkIcon = lazy (Geometry.Parse "M 4.5,2 H 11.5 V 14 L 8,10.75 L 4.5,14 Z")
 
@@ -306,8 +447,8 @@ module NoteActions =
         ])
 
     /// The buttons under a note, with what was done with it beside them (`FeedRow.Counts`): its
-    /// replies, reposts, reactions and the sats it was zapped. Reply, Repost, Quote and React need
-    /// the account's secret key: without it they are disabled, with the reason, as their menu
+    /// replies, reposts, reactions and the sats it was zapped. Reply, Repost, Quote, React and Zap
+    /// need the account's secret key: without it they are disabled, with the reason, as their menu
     /// items are. The note is watched while they are drawn (`WatchedNotes`): the app asks for its
     /// counts then.
     // A comment or an article takes a reply (a comment) and a reaction: its other buttons are
@@ -371,7 +512,8 @@ module NoteActions =
                         action quoteIcon true reposts 0 "Quote" "quote" (fun account -> QuoteRequested (account, event))
                         reactButton row.Acting event (yourReactionTo row event) row.Signing row.Pictures.NotePictures dispatch
                         countText (string counts.Reactions) (counts.Reactions > 0)
-                        countText $"⚡ {counts.Sats:N0}" (counts.Sats > 0L)
+                        zapButton row.Acting event (authorOf row event) row.ZapAmounts row.Signing dispatch
+                        countText $"{counts.Sats:N0}" (counts.Sats > 0L)
                     ]
                 ]
             ]

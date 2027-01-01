@@ -4,9 +4,9 @@ open System.IO
 open Thoth.Json.Net
 
 /// The settings file, settings.json, next to the accounts file: what Settings > Content chose for
-/// each kind of picture, and the proof of work of each account's events and whether they name the
-/// app. A setting the file does not have, or has a value the app does not know for, keeps its
-/// default.
+/// each kind of picture, the proof of work of each account's events and whether they name the app,
+/// and the amounts a zap offers (App settings > Zaps). A setting the file does not have, or has a
+/// value the app does not know for, keeps its default.
 module SettingsStore =
 
     type Saved = {
@@ -17,9 +17,11 @@ module SettingsStore =
         /// The accounts whose events do not say they were published with the app (NIP-89's
         /// "client" tag), by the hex of their public key (see `ClientTagChoice`)
         WithoutClientTag: Set<string>
+        /// The amounts, in sats, a note's zap button offers (see `ZapAmounts`)
+        ZapAmounts: int64 list
     }
 
-    let defaults = { Pictures = PictureSettings.defaults; ProofOfWork = Map.empty; WithoutClientTag = Set.empty }
+    let defaults = { Pictures = PictureSettings.defaults; ProofOfWork = Map.empty; WithoutClientTag = Set.empty; ZapAmounts = ZapAmounts.defaults }
 
     /// The settings file of the app whose accounts are saved in `accountsFile`
     let pathNextTo (accountsFile: string) =
@@ -52,6 +54,7 @@ module SettingsStore =
             "clientTag", Encode.object [
                 for account in saved.WithoutClientTag -> account, Encode.bool false
             ]
+            "zapAmounts", Encode.list [ for sats in saved.ZapAmounts -> Encode.int64 sats ]
         ]
         |> Encode.toString 2
 
@@ -92,11 +95,20 @@ module SettingsStore =
             Decode.succeed Set.empty
         ]
 
+    // Amounts that are not numbers of sats are left out, and without any the defaults are offered
+    let private zapAmountsDecoder : Decoder<int64 list> =
+        Decode.oneOf [
+            Decode.list (Decode.oneOf [ Decode.int64 |> Decode.map Some; Decode.succeed None ])
+            |> Decode.map (List.choose id >> ZapAmounts.normalize)
+            Decode.succeed ZapAmounts.defaults
+        ]
+
     let private savedDecoder : Decoder<Saved> =
         Decode.object (fun get ->
             { Pictures = get.Optional.Field "pictures" picturesDecoder |> Option.defaultValue PictureSettings.defaults
               ProofOfWork = get.Optional.Field "proofOfWork" proofOfWorkDecoder |> Option.defaultValue Map.empty
-              WithoutClientTag = get.Optional.Field "clientTag" withoutClientTagDecoder |> Option.defaultValue Set.empty })
+              WithoutClientTag = get.Optional.Field "clientTag" withoutClientTagDecoder |> Option.defaultValue Set.empty
+              ZapAmounts = get.Optional.Field "zapAmounts" zapAmountsDecoder |> Option.defaultValue ZapAmounts.defaults })
 
     let decode (json: string) : Result<Saved, string> =
         Decode.fromString savedDecoder json

@@ -206,12 +206,34 @@ module Author =
                 ])
         ]
 
-    /// The picture over the banner's lower edge, then the name, NIP-05, whether they follow the
+    // Their Lightning address (lud16; an LNURL, lud06, shortened), after the button that zaps
+    // their profile. Always there, hidden without one: what follows it keeps its place.
+    let private lightningRow (lightning: string option) (zapButton: IView) : IView =
+        let shown (address: string) =
+            if address.Contains '@' || address.Length <= 32 then address else address[.. 19] + "…" + address[address.Length - 8 ..]
+        StackPanel.create [
+            StackPanel.orientation Orientation.Horizontal
+            StackPanel.isVisible lightning.IsSome
+            // The bolt's padding: its icon lines up with the name
+            StackPanel.margin (Thickness(-8.0, -2.0, 0.0, -2.0))
+            StackPanel.children [
+                zapButton
+                TextBlock.create (Attrs.ellipsisText @ [
+                    TextBlock.verticalAlignment VerticalAlignment.Center
+                    TextBlock.foreground Colors.normalText
+                    TextBlock.text (lightning |> Option.map shown |> Option.defaultValue "")
+                    ToolTip.tip (lightning |> Option.map (fun address -> $"Their Lightning address, where zaps to them are paid: {address}") |> Option.defaultValue "")
+                ])
+            ]
+        ]
+
+    /// The picture over the banner's lower edge, then the name, NIP-05, Lightning address (with the
+    /// button that zaps their profile, `lightning`), whether they follow the
     /// current account, and under them the buttons to view their notes and their feed, and to
     /// follow them, which wrap in a narrow column. `followBlocked`: why the account's follow list
     /// cannot change now, if it cannot. `own`: what Settings > Account adds to the account's own
     /// page. `signing`: whether the account can sign here, which a message needs.
-    let private head (model: Model) (profile: UserProfile option) (isFollowed: bool) (followBlocked: string option) (isMuted: bool) (muteBlocked: string option) (signing: Signing) (own: Own option) dispatch : IView =
+    let private head (model: Model) (profile: UserProfile option) (isFollowed: bool) (followBlocked: string option) (isMuted: bool) (muteBlocked: string option) (signing: Signing) (own: Own option) (lightning: IView) dispatch : IView =
         let details = model.Details
         let isYou = details |> Option.exists _.IsYou
         let isEditing = own |> Option.exists _.Editing.IsSome
@@ -250,6 +272,7 @@ module Author =
                                 TextBlock.text nip05
                             ])
                         | None -> ()
+                        lightning
                         StackPanel.create [
                             StackPanel.orientation Orientation.Horizontal
                             StackPanel.spacing 6.0
@@ -519,7 +542,9 @@ module Author =
             StackPanel.contextMenu (OpenWith.openWithMenu feed.Applications (Shareable.encodeNpub model.Author))
             StackPanel.children [
                 banner model.Author feed.Pictures.ProfilePictures bannerUrl
-                head model profile isFollowed followBlocked (Mutes.hidesAuthor model.Author (Feed.mutes feed)) muteBlocked (Feed.signing feed) own dispatch
+                let zap = NoteActions.zapProfileButton (Feed.acting feed |> Option.map _.Key) model.Author profile feed.ZapAmounts (Feed.signing feed) feedDispatch
+                let lightning = lightningRow (profile |> Option.bind _.Lightning) zap
+                head model profile isFollowed followBlocked (Mutes.hidesAuthor model.Author (Feed.mutes feed)) muteBlocked (Feed.signing feed) own lightning dispatch
                 // Always there, so the cards after it keep their controls
                 StackPanel.create [
                     StackPanel.orientation Orientation.Vertical

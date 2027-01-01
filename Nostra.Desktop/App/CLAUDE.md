@@ -7,7 +7,7 @@ only those before it):
   `Session`, the records of what the app asks of the relays (`FeedLoad`, `NotesLoad`, `Lookup`,
   `Counts`, `Delivery`, `MessageWrap`, `PendingMessage`), `init` and `initWith`, and what the parts
   share: `sessionOf`, `mapSession`, `accountOf`, `secretOf`, `openFrom` and `showPage` (what a
-  page's card opens shows in Home), `writeRelaysOf`, `hintsFor`, `cacheNotes`.
+  page's card opens shows in Home), `writeRelaysOf`, `readRelaysOf`, `hintsFor`, `cacheNotes`.
 - `AppPublishing`: `publish` and `publishEvent` (proof of work, the client tag), the relays'
   answers (`Delivery`; `deliveryShown` tells Settings' list editors), uploads to media servers.
 - `AppFeeds`: what a feed asks of the relays (`startFeed`, `openFeed`, `stopFeed`; see Accounts).

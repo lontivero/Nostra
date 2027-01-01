@@ -4,7 +4,8 @@
 (`Feed.ViewAuthor`) or on a mention in a note (`Feed.ViewMention`, with the relays an nprofile
 names: Home sends them as `AuthorRelayHints` before `WatchAuthor`, and App keeps them in
 `RelayHints`), then `Feed.OpenAuthor`, makes Home open an `AuthorPage` column (see Columns). It
-shows the banner, the picture over its lower edge, name, NIP-05, about, whether they follow the
+shows the banner, the picture over its lower edge, name, NIP-05, Lightning address (after the
+button that zaps their profile, see Zaps), about, whether they follow the
 column's account, and under them its buttons, which wrap in a narrow column; the pictures of the
 accounts they follow that it follows too (a click opens that account's page in its column or right
 of it: `Author.OpenAuthor`), their public key, their nprofile

@@ -13,7 +13,7 @@ module Settings =
 
     /// The tabs, in the order they are shown: an account's Settings has Account, Relays (its
     /// lists of relays), Follows, Muted, Media and Publishing; the app's settings Relays (the
-    /// shared relays), Spam, Content and Appearance (`Scope`)
+    /// shared relays), Spam, Content, Zaps and Appearance (`Scope`)
     type SettingsTab =
         | AccountTab
         | RelaysTab
@@ -23,6 +23,7 @@ module Settings =
         | MediaTab
         | PublishingTab
         | ContentTab
+        | ZapsTab
         | AppearanceTab
 
     /// Whose settings a column shows: an account's, or the app's, the same for every account
@@ -33,7 +34,7 @@ module Settings =
     module Scope =
         let tabs = function
             | AccountSettings -> [ AccountTab, "Account"; RelaysTab, "Relays"; FollowsTab, "Follows"; MutesTab, "Muted"; MediaTab, "Media"; PublishingTab, "Publishing" ]
-            | AppSettings -> [ RelaysTab, "Relays"; SpamTab, "Spam"; ContentTab, "Content"; AppearanceTab, "Appearance" ]
+            | AppSettings -> [ RelaysTab, "Relays"; SpamTab, "Spam"; ContentTab, "Content"; ZapsTab, "Zaps"; AppearanceTab, "Appearance" ]
 
     type Model = {
         CurrentTab: SettingsTab
@@ -77,6 +78,10 @@ module Settings =
         SpamRules: SpamRulesEditor.Model
         // What events open with (Settings > Content), which App saves in config.json
         Applications: Applications.Model
+        // The amounts a note's zap button offers, in sats (App settings > Zaps), which App saves
+        // in the settings file; and the amount being typed, to add
+        ZapAmounts: int64 list
+        ZapAmountInput: string
         // The bits of proof of work (NIP-13) the account shown gives the events it publishes. App
         // sets it for each account, and saves it in the settings file.
         ProofOfWork: int
@@ -118,6 +123,12 @@ module Settings =
         | ChoosePicture of PictureKind * PictureChoice
         | SetProofOfWork of bits: int
         | SetNamesClient of bool
+        | UpdateZapAmountInput of string
+        // The amount typed is added to the zap button's
+        | AddZapAmount
+        | RemoveZapAmount of sats: int64
+        // The zap button offers the amounts it offered at first again
+        | RestoreZapAmounts
         | ApplicationsMsg of Applications.Msg
         | SpamRulesMsg of SpamRulesEditor.Msg
         | ProfileMsg of Author.Msg
@@ -151,6 +162,8 @@ module Settings =
         | ProofOfWorkChanged of bits: int
         // The account shown wants its events to say they were published with the app, or not
         | NamesClientChanged of bool
+        // The amounts a note's zap button offers changed: App saves them and gives them to the feed
+        | ZapAmountsChanged of int64 list
         // The account's media servers changed: App publishes the list
         | MediaServersChanged of tags: Tag list * content: string * publishedAt: System.DateTime
         // The account's follow list changed: App publishes it
@@ -204,6 +217,8 @@ module Settings =
         ShowSecretKey = false
         Pictures = pictures
         Applications = Applications.init apps
+        ZapAmounts = ZapAmounts.defaults
+        ZapAmountInput = ""
         SpamRules = spamRules
         ProofOfWork = 0
         NamesClient = true
@@ -303,6 +318,28 @@ module Settings =
         | SetNamesClient namesClient ->
             if namesClient = model.NamesClient then model, NoOp
             else { model with NamesClient = namesClient }, NamesClientChanged namesClient
+
+        | UpdateZapAmountInput text ->
+            { model with ZapAmountInput = text }, NoOp
+
+        | AddZapAmount ->
+            match ZapAmounts.parse model.ZapAmountInput with
+            | Some sats when not (List.contains sats model.ZapAmounts) && model.ZapAmounts.Length < ZapAmounts.maxCount ->
+                let amounts = ZapAmounts.normalize (sats :: model.ZapAmounts)
+                { model with ZapAmounts = amounts; ZapAmountInput = "" }, ZapAmountsChanged amounts
+            // Offered already
+            | Some sats when List.contains sats model.ZapAmounts -> { model with ZapAmountInput = "" }, NoOp
+            | _ -> model, NoOp
+
+        // The button keeps one at least
+        | RemoveZapAmount sats ->
+            let amounts = model.ZapAmounts |> List.filter ((<>) sats)
+            if amounts.IsEmpty || amounts.Length = model.ZapAmounts.Length then model, NoOp
+            else { model with ZapAmounts = amounts }, ZapAmountsChanged amounts
+
+        | RestoreZapAmounts ->
+            if model.ZapAmounts = ZapAmounts.defaults then model, NoOp
+            else { model with ZapAmounts = ZapAmounts.defaults }, ZapAmountsChanged ZapAmounts.defaults
 
         | ApplicationsMsg subMsg ->
             let apps, extMsg = Applications.update subMsg model.Applications
@@ -683,44 +720,6 @@ module Settings =
         | LinkPreviewPictures -> $"Cached pictures are {keptFor PictureCache.previews}."
         | FullSizePictures -> $"Cached pictures are {keptFor PictureCache.fullSize}."
 
-    /// A position of a switch: its label, what it means (on hover), whether it is chosen, and
-    /// what choosing it sends
-    type private SwitchPosition = { Label: string; Tip: string; Chosen: bool; Choose: Msg }
-
-    /// A switch with a position for each choice: buttons side by side, the one chosen colored.
-    /// `blocked` disables it, with the reason: faded, the choice still shown.
-    let private switch (positions: SwitchPosition list) (blocked: string option) dispatch : IView =
-        let last = positions.Length - 1
-        StackPanel.create [
-            StackPanel.orientation Orientation.Horizontal
-            StackPanel.opacity (if blocked.IsSome then 0.5 else 1.0)
-            StackPanel.children [
-                for index, position in List.indexed positions do
-                    let background = if position.Chosen then Colors.primaryButton else Colors.cardBackground
-                    let foreground = if position.Chosen then Colors.buttonText else Colors.normalText
-                    Button.create [
-                        Button.content position.Label
-                        Button.padding (Thickness(12.0, 6.0))
-                        // Rounded at the ends of the switch only
-                        Button.cornerRadius (
-                            if index = 0 then CornerRadius(6.0, 0.0, 0.0, 6.0)
-                            elif index = last then CornerRadius(0.0, 6.0, 6.0, 0.0)
-                            else CornerRadius 0.0)
-                        Button.background background
-                        Button.foreground foreground
-                        // Fluent draws every disabled button alike, which hid the choice
-                        Button.init (fun button ->
-                            button.Resources["ButtonBackgroundDisabled"] <- background
-                            button.Resources["ButtonForegroundDisabled"] <- foreground)
-                        Button.onClick (fun _ -> dispatch position.Choose)
-                        yield! Common.blockedBy blocked position.Tip
-                    ]
-            ]
-        ]
-        // Made again when the choice changes, as `init` gives each button its colors once
-        |> View.withKey (positions |> List.map (fun position -> if position.Chosen then "1" else "0") |> String.concat "")
-        :> IView
-
     let private choiceTip = function
         | DoNotDisplay -> "Not downloaded"
         | Display -> "Downloaded each time the app starts"
@@ -730,8 +729,8 @@ module Settings =
     let private choiceSwitch (kind: PictureKind) (chosen: PictureChoice) dispatch : IView =
         let positions = [
             for choice in pictureChoices ->
-                { Label = choiceLabel choice; Tip = choiceTip choice; Chosen = (choice = chosen); Choose = ChoosePicture (kind, choice) } ]
-        switch positions None dispatch
+                { Label = choiceLabel choice; Tip = choiceTip choice; Chosen = (choice = chosen); Choose = fun () -> dispatch (ChoosePicture (kind, choice)) } ]
+        Common.switch positions None
 
     /// The bits of proof of work (NIP-13) the events of the account shown get. Each account has its own.
     let private proofOfWorkCard (model: Model) (account: Account option) dispatch : IView =
@@ -768,9 +767,9 @@ module Settings =
             | Some account, None when model.NamesClient -> $"{account.Name}'s events say they were published with {app}."
             | Some account, None -> $"{account.Name}'s events do not say which app published them."
         let positions = [
-            { Label = $"Name {app}"; Tip = $"Its events say they were published with {app}"; Chosen = model.NamesClient; Choose = SetNamesClient true }
-            { Label = "Leave it out"; Tip = "Its events do not say which app published them"; Chosen = not model.NamesClient; Choose = SetNamesClient false } ]
-        infoCard "Client tag" [ switch positions (Common.needsSecretKey signing "publish events") dispatch ] description [
+            { Label = $"Name {app}"; Tip = $"Its events say they were published with {app}"; Chosen = model.NamesClient; Choose = fun () -> dispatch (SetNamesClient true) }
+            { Label = "Leave it out"; Tip = "Its events do not say which app published them"; Chosen = not model.NamesClient; Choose = fun () -> dispatch (SetNamesClient false) } ]
+        infoCard "Client tag" [ Common.switch positions (Common.needsSecretKey signing "publish events") ] description [
             TextBlock.create (Attrs.tinyText @ Attrs.wrappedText @ [ TextBlock.text status ])
         ]
 
@@ -813,6 +812,107 @@ module Settings =
                                     TextBlock.text (cacheText kind)
                                 ])
                             ]
+                    ]
+                ]
+            )
+        ]
+
+    /// Why the amount typed cannot be added, or none when it can. None too while nothing is typed:
+    /// the Add button waits for it.
+    let zapAmountRefusal (model: Model) =
+        let typed = model.ZapAmountInput.Trim()
+        if typed = "" then None
+        else
+            match ZapAmounts.parse typed with
+            | None -> ZapAmounts.refusal typed
+            | Some sats when List.contains sats model.ZapAmounts -> Some $"""The zap button offers {sats.ToString "N0"} sats already."""
+            | Some _ when model.ZapAmounts.Length >= ZapAmounts.maxCount ->
+                Some $"The zap button offers {ZapAmounts.maxCount} amounts at most: remove one first."
+            | Some _ -> None
+
+    // An amount the zap button offers, and its ✕. The last one stays: the button needs one.
+    let private zapAmountChip (sats: int64) (lastOne: bool) dispatch : IView =
+        let blocked = if lastOne then Some "The zap button needs one amount at least." else None
+        Border.create [
+            Border.background Colors.cardBackground
+            Border.cornerRadius (CornerRadius 14.0)
+            Border.padding (Thickness(12.0, 2.0, 2.0, 2.0))
+            Border.margin (Thickness(0.0, 0.0, 6.0, 6.0))
+            Border.child (
+                StackPanel.create [
+                    StackPanel.orientation Orientation.Horizontal
+                    StackPanel.spacing 2.0
+                    StackPanel.children [
+                        TextBlock.create [
+                            TextBlock.verticalAlignment VerticalAlignment.Center
+                            TextBlock.text $"""⚡ {sats.ToString "N0"}"""
+                        ]
+                        Button.create [
+                            Button.content "✕"
+                            Button.padding (Thickness(8.0, 2.0))
+                            yield! Common.iconButton blocked
+                            yield! Common.blockedBy blocked $"""Remove {sats.ToString "N0"} sats"""
+                            // The chips shift as amounts come and go: the handler follows its amount
+                            Button.onClick ((fun _ -> dispatch (RemoveZapAmount sats)), SubPatchOptions.OnChangeOf sats)
+                        ]
+                    ]
+                ])
+        ]
+
+    /// What a zap button offers, a note's or an author page's, the same for every account: its amounts, one added by
+    /// typing it, one taken away by its ✕, and the first ones again
+    let private zapsTabView (model: Model) dispatch : IView =
+        let refusal = zapAmountRefusal model
+        let defaultsText = ZapAmounts.defaults |> List.map (fun sats -> sats.ToString "N0") |> String.concat ", "
+        let description =
+            "What a zap button offers, a note's or an author page's, in sats, for every account. One chosen asks "
+            + "the author's Lightning server for an invoice of that amount, which shows as a QR code for your wallet "
+            + "to pay. The zap is signed by the account the note's card or the page acts as."
+        ScrollViewer.create [
+            ScrollViewer.content (
+                StackPanel.create [
+                    StackPanel.orientation Orientation.Vertical
+                    StackPanel.spacing 12.0
+                    StackPanel.children [
+                        TextBlock.create (Attrs.subheading @ [ TextBlock.text "Zaps" ])
+                        infoCard "Amounts" [
+                            Button.create [
+                                Button.content "Restore defaults"
+                                yield! Common.blockedBy
+                                    (if model.ZapAmounts = ZapAmounts.defaults then Some $"The zap button offers the first amounts: {defaultsText}." else None)
+                                    $"Offer the first amounts again: {defaultsText}"
+                                Button.onClick (fun _ -> dispatch RestoreZapAmounts)
+                            ]
+                        ] description [
+                            WrapPanel.create [
+                                WrapPanel.children [
+                                    for sats in model.ZapAmounts do
+                                        zapAmountChip sats (model.ZapAmounts.Length = 1) dispatch
+                                ]
+                            ]
+                            StackPanel.create [
+                                StackPanel.orientation Orientation.Horizontal
+                                StackPanel.spacing 8.0
+                                StackPanel.children [
+                                    TextBox.create [
+                                        TextBox.width 180.0
+                                        TextBox.placeHolderText "Amount in sats"
+                                        TextBox.text model.ZapAmountInput
+                                        TextBox.onTextChanged (UpdateZapAmountInput >> dispatch)
+                                        TextBox.onKeyDown (fun e ->
+                                            if e.Key = Avalonia.Input.Key.Enter then
+                                                e.Handled <- true
+                                                dispatch AddZapAmount)
+                                    ]
+                                    Button.create [
+                                        Button.content "Add"
+                                        yield! Common.blockedUntil refusal (model.ZapAmountInput.Trim() <> "") "Add it to the zap button's amounts"
+                                        Button.onClick (fun _ -> dispatch AddZapAmount)
+                                    ]
+                                ]
+                            ]
+                            Common.note Colors.error refusal
+                        ]
                     ]
                 ]
             )
@@ -918,6 +1018,9 @@ module Settings =
 
                         | ContentTab ->
                             contentTabView model dispatch
+
+                        | ZapsTab ->
+                            zapsTabView model dispatch
 
                         | AppearanceTab ->
                             StackPanel.create [

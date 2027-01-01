@@ -14,6 +14,9 @@ type Profile = {
     About: string option
     Picture: string option  // URL only, no cached bytes
     Nip05: string option
+    /// Where zaps to them are paid: their lightning address (lud16), else their LNURL (lud06),
+    /// when it reads as one (`Lnurl.payUrl`)
+    Lightning: string option
 }
 
 module Profile =
@@ -24,6 +27,7 @@ module Profile =
         About = None
         Picture = None
         Nip05 = None
+        Lightning = None
     }
 
     /// Get the best display name for a profile
@@ -42,6 +46,10 @@ module Profile =
             About = nonEmpty (Some p.About)
             Picture = nonEmpty (Some p.Picture)
             Nip05 = nonEmpty (Nostra.Profile.nip05 p)
+            Lightning =
+                [ Nostra.Profile.lud16 p; Nostra.Profile.lud06 p ]
+                |> List.choose nonEmpty
+                |> List.tryFind (Nostra.Lnurl.payUrl >> Option.isSome)
         }
 
 /// A note (kind 1 event) from the Nostr network

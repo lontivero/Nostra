@@ -49,6 +49,8 @@ names the doc of X.
 - `compose.md`: the compose box: preview, proof of work, uploads, mentions, quotes, its height.
 - `threads.md`: a note shown alone: replies, comments (NIP-22), zaps, reposts, reactions, relays.
 - `reactions.md`: the react button and its picker, publishing and deleting reactions, custom emoji.
+- `zaps.md`: zapping notes and profiles, publicly or privately, the amounts (App settings > Zaps),
+  the invoice, paid or expired.
 - `counts.md`: replies, reposts, reactions and zaps beside a card's buttons, asked for the notes
   on screen (`WatchedNotes`).
 - `event-info.md`: Event Info: an event's ids, proof of work, client, relays and JSON.

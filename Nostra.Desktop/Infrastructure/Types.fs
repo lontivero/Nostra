@@ -167,6 +167,8 @@ type UserProfile = {
     Picture: string option
     PictureData: byte[] option  // Cached image data
     Nip05: string option
+    /// Where zaps to them are paid (`Domain.Profile.Lightning`): None, they cannot be zapped
+    Lightning: string option
 }
 
 module UserProfile =
@@ -178,6 +180,7 @@ module UserProfile =
         Picture = None
         PictureData = None
         Nip05 = None
+        Lightning = None
     }
 
 // Feed events
@@ -309,14 +312,20 @@ type Reaction = {
 /// article's), or both.
 type Zap = {
     Id: EventId
+    /// The note zapped. None, and no `Address`, for a zap of a profile, which no note counts.
     Note: EventId option
     /// The address of the note zapped, when it has one: it counts for every version
     Address: string option
-    /// Who paid: the author of the zap request the receipt carries
+    /// Who paid: the author of the zap request the receipt carries. None for an anonymous or a
+    /// private zap (see Zaps).
     Sender: AuthorId option
     Sats: int64
     Comment: string
     CreatedAt: DateTime
+    /// The invoice paid, in lowercase: the zap dialog knows by it that its invoice was paid
+    Invoice: string option
+    /// Who signed the receipt: the payee's Lightning server, for the zap dialog to believe it
+    Receipter: AuthorId
 }
 
 /// A repost (NIP-18) of a note, or of an article (a generic repost), which it names by its id,
@@ -678,6 +687,49 @@ module ClientTagChoice =
     let withAccount (account: AuthorId) (namesClient: bool) (leftOut: Set<string>) =
         if namesClient then leftOut.Remove (AuthorId.toHex account)
         else leftOut.Add (AuthorId.toHex account)
+
+/// The amounts a note's zap button offers, in sats, in App settings > Zaps: the same for every
+/// account
+module ZapAmounts =
+    let defaults = [ 21L; 42L; 100L; 500L; 1000L; 2100L ]
+
+    /// The most it offers: they fit the picker's rows
+    let maxCount = 12
+
+    /// The most one zap pays, in sats: a typo of some zeros does not make a fortune of a zap
+    let maxSats = 1_000_000L
+
+    /// Each amount once, from the least, those out of 1 to `maxSats` left out, at most
+    /// `maxCount`. None left: the defaults.
+    let normalize (amounts: int64 list) =
+        match amounts |> List.filter (fun sats -> sats >= 1L && sats <= maxSats) |> List.distinct |> List.sort |> List.truncate maxCount with
+        | [] -> defaults
+        | amounts -> amounts
+
+    /// An amount typed: a whole number of sats from 1 to `maxSats`, its thousands separated or
+    /// not ("2,100", "2 100")
+    let parse (text: string) =
+        match Int64.TryParse(text.Replace(",", "").Replace(" ", "").Replace("_", "").Trim()) with
+        | true, sats when sats >= 1L && sats <= maxSats -> Some sats
+        | _ -> None
+
+    /// Why the text typed is no amount (`parse`), or None when it is one or is empty: the zap
+    /// picker's box and App settings > Zaps say the same
+    let refusal (text: string) =
+        if text.Trim() = "" || (parse text).IsSome then None
+        else Some $"""An amount is a whole number of sats, from 1 to {maxSats.ToString "N0"}."""
+
+/// What a zap pays for: a note, whose author is paid, or an author, for their profile (see Zaps)
+type ZapTarget =
+    | ZapNote of FeedEvent
+    | ZapProfile of AuthorId
+
+module ZapTarget =
+    /// Who is paid
+    let payee (target: ZapTarget) =
+        match target with
+        | ZapNote note -> note.Author
+        | ZapProfile author -> author
 
 /// An event of an account's whose proof of work is being computed, to be published after
 type Mining = {

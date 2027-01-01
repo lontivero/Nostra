@@ -47,6 +47,7 @@ type Kind =
     | GitStatusApplied = 1_631
     | GitStatusClosed = 1_632
     | GitStatusDraft = 1_633
+    | PrivateZapRequest = 9_733
     | ZapRequest = 9_734
     | ZapReceipt = 9_735
     | Highlight = 9_802

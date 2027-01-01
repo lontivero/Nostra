@@ -41,8 +41,8 @@ red count (`Common.countBadge`, as the sidebar's bell and envelope have) when so
 sidebar's menu (`MenuPage`, drawn by App's `menuPageView`), threads
 (`Thread.fs`), authors' pages (`Author.fs`), lists of notes (`NoteList.fs`: an author's, or a
 hashtag's), relays' pages (`RelayPage.fs`), lists' pages (`ListPage.fs`) and Event Info
-(`EventInfo.fs`); and over them the image viewer (`ImageViewer.fs`) and the video player
-(`VideoPlayer.fs`). Above the columns, the prompt that unlocks the accounts whose key is saved
+(`EventInfo.fs`); and over them the image viewer (`ImageViewer.fs`), the video player
+(`VideoPlayer.fs`) and the zap dialog (`ZapDialog.fs`). Above the columns, the prompt that unlocks the accounts whose key is saved
 with a password (`Unlock.fs`), while one is locked and it was not put off.
 
 ## Shared pieces
@@ -123,7 +123,7 @@ The features' docs are in `Nostra.Desktop/docs/` (listed in `Nostra.Desktop/CLAU
   The compose box: `Compose.fs` (its state, messages and update, which Home holds), `ComposeBox.fs`
   (drawn), with `Mentions.fs`: `compose.md`.
 - The feed and its note cards: `note-cards.md` (with `LightningInvoice.fs`), `reactions.md`,
-  `counts.md`, `threads.md`. In compile order:
+  `zaps.md`, `counts.md`, `threads.md`. In compile order:
   - `Pictures.fs`: profile pictures (see above), `CoverPicture`, pictures loaded from a URL.
   - `OpenWith.fs`: the browser, and "Open with" (`open-with.md`).
   - `NoteContent.fs`: a content's parts, parsed once (`contentParts`, `quoteKey`, `kindName`),
@@ -133,12 +133,13 @@ The features' docs are in `Nostra.Desktop/docs/` (listed in `Nostra.Desktop/CLAU
   - `Feed.fs`: the feed's model, messages and `update`: its lists, caches, held notes, the accounts
     the cards act as (`AccountView`, `Actor`), `profileOf`, `follows`, `replyTree`.
   - `FeedRows.fs`: what a card draws (`FeedRow`, `feedRow`) and the rows' comparers (`sameRow`...).
-  - `NoteActions.fs`: a card's buttons, with their counts, the react picker, the card's menu.
+  - `NoteActions.fs`: a card's buttons, with their counts, the react and zap pickers (an author
+    page's zap button too), the card's menu.
   - `NoteCard.fs`: the card (`noteCard`), and a content drawn outside a card (`contentView`).
   - `FeedView.fs`: a feed's column, with its banner of new notes.
 - `Thread.fs`: `threads.md`. `Author.fs`: `author-page.md`. `ListPage.fs`: `list-pages.md`.
 - `NoteList.fs`: `note-lists.md`, `articles.md`. `EventInfo.fs`: `event-info.md`.
-- `ImageViewer.fs`: `image-viewer.md`. `VideoPlayer.fs`: `video-player.md`.
+- `ImageViewer.fs`: `image-viewer.md`. `VideoPlayer.fs`: `video-player.md`. `ZapDialog.fs`: `zaps.md`.
 - `Unlock.fs`: `key-passwords.md`.
 - `Settings.fs`: `settings.md`. `AccountRelays.fs`, `Relays.fs`, `RelayTagList.fs`: `relays.md`.
   `Follows.fs`, `PublishedList.fs`: `follows.md`. `MediaServers.fs`: `media-servers.md`.

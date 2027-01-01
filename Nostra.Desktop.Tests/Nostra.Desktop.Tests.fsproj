@@ -12,6 +12,7 @@
         <Compile Include="FeedLoadTests.fs" />
         <Compile Include="ComposeTests.fs" />
         <Compile Include="KeyPasswordTests.fs" />
+        <Compile Include="ZapTests.fs" />
     </ItemGroup>
 
     <ItemGroup>

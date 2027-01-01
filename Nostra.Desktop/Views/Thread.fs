@@ -336,10 +336,13 @@ module Thread =
                                 else countLabel NoteActions.repostIcon focus.Reposts
                                 if Feed.acceptsReposts note then quoteButton focus.Card.Acting focus.Card.Signing note feedDispatch
                                 if canAct then NoteActions.reactButton focus.Card.Acting note yours focus.Card.Signing pictures feedDispatch
+                                // The sats it was zapped, beside the zap button where it takes one
+                                if canAct then
+                                    NoteActions.zapButton focus.Card.Acting note (FeedRows.authorOf focus.Card note) focus.Card.ZapAmounts focus.Card.Signing feedDispatch
                                 TextBlock.create (Attrs.caption @ [
                                     TextBlock.verticalAlignment VerticalAlignment.Center
-                                    TextBlock.margin (Thickness(8.0, 0.0))
-                                    TextBlock.text $"⚡ {sats focus.Sats}"
+                                    TextBlock.margin (Thickness((if canAct then 0.0 else 8.0), 0.0, 8.0, 0.0))
+                                    TextBlock.text (if canAct then sats focus.Sats else $"⚡ {sats focus.Sats}")
                                 ])
                                 if not focus.Reactions.IsEmpty then
                                     Border.create [

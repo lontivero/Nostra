@@ -8,9 +8,10 @@
   (its lists: Your relays, Message relays, Search relays), Follows, Muted (see Mute list and
   bookmarks), Media and Publishing (its proof of work and client tag). App settings
   (`AppSettings`, App's `Model.AppSettings`, a column of its own) have Relays (the shared
-  relays), Spam (see Spam rules in Settings), Content (pictures, Open with) and Appearance
+  relays), Spam (see Spam rules in Settings), Content (pictures, Open with), Zaps (the amounts
+  the zap button offers, see Zaps) and Appearance
   (empty yet). A tab the scope lacks shows its first. `Settings.Model` still holds both parts:
-  App reads the app's (pictures, shared relays, spam rules, applications) from
+  App reads the app's (pictures, shared relays, spam rules, applications, zap amounts) from
   `Model.AppSettings` only.
 - Settings > Account is the account's own author page (`Author.content`, see Author page): its
   banner, name, follows, public key, nprofile, relays and events, with a "Secret key" card after
@@ -62,5 +63,5 @@ messages do not (nor logins and media servers' authorizations).
 - App keeps the accounts that left it out (`Model.WithoutClientTag`, `ClientTagChoice`), saved in
   settings.json. `openSession` copies the account's choice into its Settings' `NamesClient`;
   `NamesClientChanged` comes back through the `SettingsMsg` branch of update, which saves the file.
-- Its switch is drawn as the pictures' choices are (Settings' `switch`), disabled without the
+- Its switch is drawn as the pictures' choices are (`Common.switch`), disabled without the
   secret key: faded, the choice still shown (Fluent drew every disabled button alike).

@@ -84,6 +84,7 @@
         <Compile Include="Views\NoteList.fs" />
         <Compile Include="Views\ImageViewer.fs" />
         <Compile Include="Views\VideoPlayer.fs" />
+        <Compile Include="Views\ZapDialog.fs" />
         <Compile Include="Views\Navigation.fs" />
         <Compile Include="Views\Unlock.fs" />
         <Compile Include="Views\Relays.fs" />

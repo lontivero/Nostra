@@ -40,6 +40,8 @@ module FeedRows =
         Pictures: PictureSettings
         // What its menu opens it with ("Open with")
         Applications: ExternalApp list
+        // The amounts its zap buttons offer, in sats (App settings > Zaps)
+        ZapAmounts: int64 list
         // The account the card acts as: its column's, or the one its menu set ("On behalf of").
         // Every action of the card is done as it, and what the card marks is its.
         Acting: AuthorId option
@@ -87,6 +89,12 @@ module FeedRows =
     /// What was done with a note the row draws, which its buttons count
     let countsFor (row: FeedRow) (note: FeedEvent) =
         row.Counts |> Map.tryFind (EventId.toHex note.Id) |> Option.defaultValue noCounts
+
+    /// The profile of the author of a note the row draws: its own note's, or of one it reposts
+    /// or quotes
+    let authorOf (row: FeedRow) (note: FeedEvent) =
+        if EventId.toBytes note.Id = EventId.toBytes row.Event.Id then row.Author
+        else row.Profiles |> Map.tryFind (NostrService.authorIdToBytes note.Author)
 
     /// Whether the author is the account the row acts as
     let isActing (row: FeedRow) (author: AuthorId) = row.Acting |> Option.exists (AuthorId.equals author)
@@ -167,6 +175,7 @@ module FeedRows =
             |> entries model.UrlPreviewCache
           Pictures = model.Pictures
           Applications = model.Applications
+          ZapAmounts = model.ZapAmounts
           YourReactions =
             match acting with
             | Some view ->
@@ -233,6 +242,7 @@ module FeedRows =
         && sameEntries (=) a.Previews b.Previews
         && a.Pictures = b.Pictures
         && a.Applications = b.Applications
+        && a.ZapAmounts = b.ZapAmounts
         && a.YourReactions = b.YourReactions
         && a.Counts = b.Counts
         && sameKey a.Acting b.Acting

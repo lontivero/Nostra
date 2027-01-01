@@ -9,7 +9,7 @@ Run with `dotnet test Nostra.Tests`; filter with `--filter "FullyQualifiedName~N
   linked into `TestData`).
 - `TestData/`: the specs' test vectors (BOLT11, BOLT12, NIP-17, NIP-44, NIP-59).
 - `FakeHttp.fs`, `EchoServer.fs`: servers on localhost (`HttpListener`) for the HTTP and websocket
-  tests (Blossom, NIP-05, NIP-11, the relay client).
+  tests (Blossom, NIP-05, NIP-11, LNURL-pay, the relay client).
 - Fake relays (`RelayClient`) in Ndk's tests:
   - A fake `RelayClient` in a test must not return from `startListening` while its connection should
     stay open: Ndk takes that for the relay closing it.
