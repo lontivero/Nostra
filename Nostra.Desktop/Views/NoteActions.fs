@@ -43,7 +43,11 @@ module NoteActions =
                     // It changes with the note, and with what the account is
                     let changesWith = $"{EventId.toHex event.Id}:{AuthorId.toHex account.Key}:{isColumns account}"
                     yield MenuItem.create [
-                        MenuItem.header (if account.CanPublish then name else $"{name} · read only")
+                        MenuItem.header (
+                            match account.Signing with
+                            | Signing.Ready -> name
+                            | Signing.Locked -> $"{name} · locked"
+                            | Signing.NoKey -> $"{name} · read only")
                         yield! menuChecked (sameKey (Some account.Key) acting)
                         MenuItem.onClick ((fun _ -> dispatch (ActAs (event, actsAs))), SubPatchOptions.OnChangeOf changesWith)
                     ]
@@ -56,10 +60,10 @@ module NoteActions =
     // Content's applications, by the code they know it by (`NostrService.codeOf`). `acting`: the
     // account its actions are done as; `bookmarked`: it bookmarked it; `muteBlocked` and
     // `bookmarksBlocked`: why its lists cannot change now, if they cannot; `own`: it is the
-    // account's; `canPublish`: the account has its secret key here, which a reply, a repost and
+    // account's; `signing`: whether the account can sign here, which a reply, a repost and
     // a quote need. The items are always there, enabled or not: FuncUI matches them by position.
     // Disabled, an item says why, as the note's buttons do.
-    let eventContextMenu (apps: ExternalApp list) (accounts: AccountChoice list) (column: AuthorId option) (acting: AuthorId option) (bookmarked: bool) (muteBlocked: string option) (bookmarksBlocked: string option) (own: bool) (canPublish: bool) (event: FeedEvent) dispatch =
+    let eventContextMenu (apps: ExternalApp list) (accounts: AccountChoice list) (column: AuthorId option) (acting: AuthorId option) (bookmarked: bool) (muteBlocked: string option) (bookmarksBlocked: string option) (own: bool) (signing: Signing) (event: FeedEvent) dispatch =
         // An action needs an account: without one, the items are disabled
         let actionItem (header: string) (tip: string) (blocked: string option) (visible: bool) (msg: AuthorId -> Msg) (changesWith: obj) =
             MenuItem.create [
@@ -78,11 +82,11 @@ module NoteActions =
                 onBehalfOfItem accounts column acting event dispatch
                 Separator.create []
                 if acceptsActions event then
-                    actionItem (replyName event) $"Write a {replying} to it." (Common.needsSecretKey canPublish replying) true
+                    actionItem (replyName event) $"Write a {replying} to it." (Common.needsSecretKey signing replying) true
                         (fun account -> ReplyRequested (account, event)) id
-                    actionItem "Repost" "Share it with the accounts that follow you." (Common.needsSecretKey canPublish "repost") (acceptsReposts event)
+                    actionItem "Repost" "Share it with the accounts that follow you." (Common.needsSecretKey signing "repost") (acceptsReposts event)
                         (fun account -> RepostRequested (account, event)) id
-                    actionItem "Quote" "Write a note that quotes it." (Common.needsSecretKey canPublish "quote") (acceptsReposts event)
+                    actionItem "Quote" "Write a note that quotes it." (Common.needsSecretKey signing "quote") (acceptsReposts event)
                         (fun account -> QuoteRequested (account, event)) id
                 MenuItem.create [
                     MenuItem.header "View Author"
@@ -159,19 +163,19 @@ module NoteActions =
     /// The account's emoji again takes its reaction back. Disabled without the secret key. A
     /// custom emoji (NIP-30) of the account's, made in another client, is drawn as note pictures
     /// are (`pictures`).
-    let reactButton (acting: AuthorId option) (note: FeedEvent) (yours: Reaction option) (canReact: bool) (pictures: PictureChoice) dispatch : Types.IView =
+    let reactButton (acting: AuthorId option) (note: FeedEvent) (yours: Reaction option) (signing: Signing) (pictures: PictureChoice) dispatch : Types.IView =
         let yourEmoji = yours |> Option.map NoteInteractions.emoji
         let yourPicture = yours |> Option.bind _.EmojiPicture
         // A component keeps what it was created with: another reaction makes another one
         // Another account makes another one too: it reacts as the account it was made with
-        Component.create ($"react:{EventId.toHex note.Id}:{acting |> Option.map AuthorId.toHex}:{yourEmoji}:{yourPicture}:{pictures}:{canReact}", fun context ->
+        Component.create ($"react:{EventId.toHex note.Id}:{acting |> Option.map AuthorId.toHex}:{yourEmoji}:{yourPicture}:{pictures}:{signing}", fun context ->
             let isOpen = context.useState false
             let typed = context.useState ""
             let react (content: string) =
                 isOpen.Set false
                 acting |> Option.iter (fun account -> dispatch (ReactRequested (account, note, content, None)))
             let picked = typedReaction typed.Current
-            let blocked = Common.needsSecretKey canReact "react"
+            let blocked = Common.needsSecretKey signing "react"
             Panel.create [
                 Panel.children [
                     Button.create [
@@ -310,7 +314,7 @@ module NoteActions =
     // hidden, which keeps every button in its place
     let noteActions (row: FeedRow) (event: FeedEvent) dispatch =
         let action (geometry: Lazy<Geometry>) (filled: bool) (visible: bool) (count: int) (tip: string) (action: string) (msg: AuthorId -> Msg) =
-            let blocked = Common.needsSecretKey row.CanPublish action
+            let blocked = Common.needsSecretKey row.Signing action
             Button.create [
                 Button.content (
                     StackPanel.create [
@@ -365,7 +369,7 @@ module NoteActions =
                                 ]
                             ]
                         action quoteIcon true reposts 0 "Quote" "quote" (fun account -> QuoteRequested (account, event))
-                        reactButton row.Acting event (yourReactionTo row event) row.CanPublish row.Pictures.NotePictures dispatch
+                        reactButton row.Acting event (yourReactionTo row event) row.Signing row.Pictures.NotePictures dispatch
                         countText (string counts.Reactions) (counts.Reactions > 0)
                         countText $"⚡ {counts.Sats:N0}" (counts.Sats > 0L)
                     ]

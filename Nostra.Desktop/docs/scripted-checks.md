@@ -24,7 +24,8 @@ What the harness gives:
   defaults allow (a REQ without a limit still gets 50 events at most); a second argument changes
   its configuration. It knows no NIP-50: a search REQ gets what the rest of its filter matches.
   Its server also gives pictures (`Picture (w, h, "rrggbb")`). Suave prints a line as it starts.
-- `Running.start setup`: the app with accounts (`Setup.account`, `Setup.readOnly`), relays and
+- `Running.start setup`: the app with accounts (`Setup.account`, `Setup.readOnly`, and
+  `Setup.locked`, its key saved with a password, see Key passwords), relays and
   stored events, in a temp folder (accounts.json, config.json, events.jsonl). It returns once
   every account has its session and the app sees its relays connected. `Dispatch`, `Model`,
   `Until (condition)`, `Pump ms`, `Settle ()`, `Render name`. `Model.*` reads feeds, sessions,
@@ -44,6 +45,9 @@ What it learned, and what it does not cover:
 - Hit-testing finds nothing until the window is drawn: the pointer helpers settle the window
   after each click and drag.
 - Note text is drawn as `Run` inlines, so `TextBlock.Text` is empty: `Ui.blockText` reads them.
+- Controls come in the tree's order, not the window's: the unlock prompt, drawn above the
+  columns, is its grid's last child, so its "Password" box comes after Settings' (which has the
+  same placeholder) and `Ui.button "Unlock"` finds the prompt's first.
 - `Pump`, `Until` and `Settle` run the UI thread's jobs, not its timers (`Ui.runFor` does).
   `MainLoop` does not return while no window is open: without one, pump instead.
 - Drops: pass `RawDragEvent(DragDropDevice.Instance, RawDragEventType.DragEnter, inputRoot, point,

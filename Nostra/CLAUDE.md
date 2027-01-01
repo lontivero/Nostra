@@ -23,6 +23,14 @@ No dependencies. What it holds:
 - NIP-30 custom emoji (`CustomEmoji`: `ofTags` the pictures of an event's "emoji" tags by shortcode, `split` a text where it writes one, `ofReaction`, `tag`)
 - NIP-89 client tags (`ClientTag`: `create` the tag of an app known by its name, `ofTags` what one says, `replace` an event's with another or none)
 - NIP-42 logins (`Event.createAuthentication`, kind 22242, sent with `RelayClient.authenticate` as `CMAuth`; a relay's challenge is `RMAuth`)
+- NIP-49 secret keys encrypted with a password (`EncryptedSecretKey`, an ncryptsec: `encrypt`,
+  `decrypt`, `parse`, `toString`; `KeySecurity`, the key security byte). scrypt and
+  XChaCha20-Poly1305 come from BouncyCastle (.NET has neither). The password is NFKC-normalized
+  (`passwordBytes`); .NET's invariant globalization mode returns text as it is, so a password
+  that is not ASCII is refused there (`PasswordNotNormalizable`) rather than derived otherwise
+  than other apps do. `decrypt` takes a fraction of a second at `defaultLogN` (16, 64 MiB);
+  keys costlier than `maxLogN` (22, 4 GiB) are refused. Tests: `EncryptedSecretKeyTests.fs`,
+  with the spec's example.
 - private messages (see below)
 - note content (`Content`, `Markdown`; `Markdown.withoutHtml`; `Markdown.referenceTags` the tags a note needs for what its Markdown shows)
 - NIP-23 articles (`Article`, kind 30023 `Kind.Article`: `ofTags` its "d" (`Identifier`), title, summary, picture and first publication, `text` its Markdown without HTML, `body` its blocks without the title heading and picture its head shows)

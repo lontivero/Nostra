@@ -30,6 +30,12 @@ module Navigation =
         // The NIP-05 address typed to add an account, while App looks up the key it names: the
         // account is added when the answer comes, unless something else was typed meanwhile
         LookingUp: string option
+        // The passwords typed under a secret key (`KeyPasswords.wanted`): twice for an nsec to
+        // save encrypted, once for an ncryptsec. Cleared with the key.
+        NewAccountPassword: string
+        NewAccountPasswordAgain: string
+        // While App encrypts or opens the key submitted (`ResolveAccountKey`)
+        ResolvingKey: bool
     }
 
     type Msg =
@@ -42,11 +48,18 @@ module Navigation =
         | ToggleExpanded of AuthorId
         | ToggleAddAccount
         | UpdateNewAccountInput of string
+        | UpdateNewAccountPassword of string
+        | UpdateNewAccountPasswordAgain of string
         | AddAccount
         // What a NIP-05 address typed to add an account names (App's answer to `LookUpAccount`)
         | AccountAddressResolved of address: string * Result<AuthorId, string>
+        // The key submitted to add an account, and how it is saved, or why not (App's answer to
+        // `ResolveAccountKey`)
+        | AccountKeyResolved of Result<SecretKey * EncryptedSecretKey option, string>
         // The relays' summary was clicked: the relay traffic panel opens or closes
         | ToggleRelayTraffic
+        // A locked account's lock was clicked: the prompt for passwords shows
+        | UnlockClicked
 
     type ExternalMsg =
         | NoOp
@@ -59,8 +72,13 @@ module Navigation =
         | AccountAdded of AuthorId
         // The key a NIP-05 address names is wanted, to add its account: App answers `AccountAddressResolved`
         | LookUpAccount of address: string
+        // An nsec to encrypt with its password, or an ncryptsec to open with its: App does it off
+        // the UI thread and answers `AccountKeyResolved`
+        | ResolveAccountKey of KeyPasswords.Submission
         // The relay traffic panel opens or closes (`TrafficPanel`)
         | RelayTrafficToggled
+        // The prompt that unlocks the locked accounts is wanted
+        | UnlockWanted
 
     let init () = {
         Accounts = []
@@ -69,6 +87,9 @@ module Navigation =
         NewAccountInput = ""
         NewAccountError = None
         LookingUp = None
+        NewAccountPassword = ""
+        NewAccountPasswordAgain = ""
+        ResolvingKey = false
     }
 
     /// The saved accounts, the first expanded. Without accounts, Home's welcome screen has the
@@ -101,17 +122,22 @@ module Navigation =
             | Some _ ->
                 model
                 |> updateAccount added.PublicKey (fun known ->
-                    { known with SecretKey = known.SecretKey |> Option.orElse added.SecretKey })
+                    { known with
+                        SecretKey = known.SecretKey |> Option.orElse added.SecretKey
+                        Encrypted = known.Encrypted |> Option.orElse added.Encrypted })
             | None -> { model with Accounts = model.Accounts @ [ added ] }
         { model with Expanded = model.Expanded.Add (AuthorId.toHex added.PublicKey) }, AccountAdded added.PublicKey
 
     let private formClosed (model: Model) =
-        { model with ShowAddAccount = false; NewAccountInput = ""; NewAccountError = None; LookingUp = None }
+        { model with
+            ShowAddAccount = false; NewAccountInput = ""; NewAccountError = None; LookingUp = None
+            NewAccountPassword = ""; NewAccountPasswordAgain = ""; ResolvingKey = false }
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
         | Choose (account, page) -> model, PageChosen (account, page)
         | ChooseAppSettings -> model, AppSettingsChosen
+        | UnlockClicked -> model, UnlockWanted
         | ToggleExpanded account ->
             let key = AuthorId.toHex account
             { model with Expanded = if model.Expanded.Contains key then model.Expanded.Remove key else model.Expanded.Add key }, NoOp
@@ -123,16 +149,33 @@ module Navigation =
         | UpdateNewAccountInput text when text = model.NewAccountInput -> model, NoOp
         | UpdateNewAccountInput text ->
             { model with NewAccountInput = text; LookingUp = None }, NoOp
-        | AddAccount when model.LookingUp.IsSome -> model, NoOp
+        | UpdateNewAccountPassword text -> { model with NewAccountPassword = text }, NoOp
+        | UpdateNewAccountPasswordAgain text -> { model with NewAccountPasswordAgain = text }, NoOp
+        | AddAccount when model.LookingUp.IsSome || model.ResolvingKey -> model, NoOp
         | AddAccount ->
+            let typed = TypedKey.read model.NewAccountInput
             match Nostra.Nip05.parse model.NewAccountInput |> Option.map Nostra.Nip05.text with
             | Some address ->
                 { model with NewAccountError = None; LookingUp = Some address }, LookUpAccount address
+            | None when KeyPasswords.wanted typed <> KeyPasswords.NoPassword ->
+                match KeyPasswords.submission typed model.NewAccountPassword model.NewAccountPasswordAgain with
+                | Ok (KeyPasswords.Plain secret) ->
+                    formClosed model |> addAccount (Account.create (SecretKey.getPubKey secret) (Some secret))
+                | Ok submission ->
+                    { model with NewAccountError = None; ResolvingKey = true }, ResolveAccountKey submission
+                | Error reason ->
+                    { model with NewAccountError = Some reason; NewAccountPassword = ""; NewAccountPasswordAgain = "" }, NoOp
             | None ->
                 match Account.parseKey model.NewAccountInput with
                 | Ok (publicKey, secretKey) -> formClosed model |> addAccount (Account.create publicKey secretKey)
                 | Error reason ->
-                    { model with NewAccountInput = ""; NewAccountError = Some reason }, NoOp
+                    { model with NewAccountInput = ""; NewAccountError = Some reason; NewAccountPassword = ""; NewAccountPasswordAgain = "" }, NoOp
+        // Saved encrypted when it came with a password: its nsec is never written
+        | AccountKeyResolved (Ok (secret, encrypted)) when model.ResolvingKey ->
+            formClosed model |> addAccount { Account.create (SecretKey.getPubKey secret) (Some secret) with Encrypted = encrypted }
+        | AccountKeyResolved (Error reason) when model.ResolvingKey ->
+            { model with ResolvingKey = false; NewAccountError = Some reason; NewAccountPassword = ""; NewAccountPasswordAgain = "" }, NoOp
+        | AccountKeyResolved _ -> model, NoOp
         // An address names a public key only: its account is read only
         | AccountAddressResolved (address, Ok publicKey) when model.LookingUp = Some address ->
             formClosed model |> addAccount (Account.create publicKey None)
@@ -261,17 +304,21 @@ module Navigation =
     let private accountPicture (showsPictures: bool) (size: float) (account: Account) =
         Pictures.profilePictureOf size (Some account.PublicKey) (Some account.Name) None (account.Picture |> Option.filter (fun _ -> showsPictures)) []
 
-    /// Adds an account from what is typed: an nsec, which can publish, or an npub, hex public
-    /// key or NIP-05 address, which can only read. In the account switcher, and on Home's
+    /// Adds an account from what is typed: an nsec or an ncryptsec (NIP-49), which can publish,
+    /// or an npub, hex public key or NIP-05 address, which can only read. An nsec can be given a
+    /// password, typed twice: it is then saved encrypted, and never as it is. An ncryptsec needs
+    /// the password that opens it, and stays saved as it is. In the sidebar, and on Home's
     /// welcome screen while there is no account (`placeholder`: what the box says while empty).
     let addAccountForm (placeholder: string) (model: Model) dispatch =
+        let wanted = KeyPasswords.wanted (TypedKey.read model.NewAccountInput)
+        let busy = model.LookingUp.IsSome || model.ResolvingKey
         StackPanel.create [
             StackPanel.orientation Orientation.Vertical
             StackPanel.spacing 6.0
             StackPanel.children [
                 TextBox.create [
                     TextBox.placeHolderText placeholder
-                    // An nsec is a secret: it is hidden as it is typed
+                    // An nsec is a secret, an ncryptsec nearly one: they are hidden as they are typed
                     TextBox.passwordChar (if TypedKey.holdsSecret model.NewAccountInput then '•' else '\000')
                     TextBox.text model.NewAccountInput
                     TextBox.onTextChanged (UpdateNewAccountInput >> dispatch)
@@ -280,11 +327,17 @@ module Navigation =
                             args.Handled <- true
                             dispatch AddAccount)
                 ]
+                yield! Common.keyPasswordBoxes wanted model.NewAccountPassword model.NewAccountPasswordAgain
+                    (UpdateNewAccountPassword >> dispatch) (UpdateNewAccountPasswordAgain >> dispatch) (fun () -> dispatch AddAccount)
                 Button.create (Attrs.primaryButton @ [
                     Button.horizontalAlignment HorizontalAlignment.Stretch
                     Button.horizontalContentAlignment HorizontalAlignment.Center
-                    Button.content (if model.LookingUp.IsSome then "Looking up the address…" else "Add account")
-                    Button.isEnabled (model.NewAccountInput.Trim().Length > 0 && model.LookingUp.IsNone)
+                    Button.content (
+                        if model.LookingUp.IsSome then "Looking up the address…"
+                        elif model.ResolvingKey && wanted = KeyPasswords.ItsPassword then "Opening the key…"
+                        elif model.ResolvingKey then "Encrypting the key…"
+                        else "Add account")
+                    Button.isEnabled (model.NewAccountInput.Trim().Length > 0 && not busy)
                     Button.onClick (fun _ -> dispatch AddAccount)
                 ])
                 match model.NewAccountError with
@@ -298,19 +351,24 @@ module Navigation =
             ]
         ]
 
-    /// An account's row: its picture, its name, and "Read only" without its secret key, or the
-    /// new notifications and unread messages while its pages are not listed. A click opens its
-    /// feed, lit while it is open; the chevron lists its pages under it, or hides them.
-    /// `compact`: its picture alone, its name in its tip, the count over the picture's corner.
+    /// An account's row: its picture, its name, and "Read only" without its secret key or
+    /// "Locked" while its password is not typed, or the new notifications and unread messages
+    /// while its pages are not listed. A click opens its feed, lit while it is open; the chevron
+    /// lists its pages under it, or hides them; a locked account's 🔒 shows the prompt that
+    /// unlocks it. `compact`: its picture alone, its name in its tip, the count over the
+    /// picture's corner.
     let private accountRow (compact: bool) (account: Account) (expanded: bool) (feedOpen: bool) (unread: int) (showsPictures: bool) dispatch : IView =
         let shownUnread = if expanded then 0 else unread
         let badge = Common.countBadge shownUnread (if shownUnread = 1 then "1 new notification or message" else $"{shownUnread} new notifications and messages")
-        let readOnly = account.SecretKey.IsNone
+        let signing = Account.signing account
         let tip =
             let npub = Shareable.encodeNpub account.PublicKey
             [ account.Name
               $"{npub.[0..12]}..."
-              if readOnly then "Read only: this account has no secret key here"
+              match signing with
+              | Signing.Ready -> ()
+              | Signing.Locked -> "Locked: its secret key is saved encrypted with a password, not typed yet"
+              | Signing.NoKey -> "Read only: this account has no secret key here"
               "A click opens its feed" ]
             |> String.concat "\n"
         DockPanel.create [
@@ -329,6 +387,20 @@ module Navigation =
                     Button.content (
                         TextBlock.create (Attrs.caption @ [
                             TextBlock.text (if expanded then "▾" else "▸")
+                        ]))
+                ]
+                // Always there, hidden unless the account is locked
+                Button.create [
+                    Button.dock Dock.Right
+                    Button.verticalAlignment VerticalAlignment.Center
+                    Button.padding (Thickness(4.0, 2.0))
+                    Button.background Brushes.Transparent
+                    Button.isVisible (signing = Signing.Locked && not compact)
+                    ToolTip.tip "Locked: type its password to unlock it"
+                    Button.onClick (fun _ -> dispatch UnlockClicked)
+                    Button.content (
+                        TextBlock.create (Attrs.caption @ [
+                            TextBlock.text "🔒"
                         ]))
                 ]
                 Button.create [
@@ -373,7 +445,7 @@ module Navigation =
                                                         TextBlock.maxWidth 110.0
                                                     ])
                                                     TextBlock.create [
-                                                        TextBlock.text (if readOnly then "Read only" else "Home")
+                                                        TextBlock.text (match signing with Signing.Ready -> "Home" | Signing.Locked -> "Locked" | Signing.NoKey -> "Read only")
                                                         TextBlock.fontSize FontSizes.small
                                                         TextBlock.foreground Colors.mutedText
                                                     ]

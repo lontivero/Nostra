@@ -13,7 +13,8 @@ only those before it):
 - `AppFeeds`: what a feed asks of the relays (`startFeed`, `openFeed`, `stopFeed`; see Accounts).
 - `AppAuthors`: profiles as they arrive (`receiveProfile`), their pictures, `authorDetails`.
 - `AppNotifications`; `AppMessages` (NIP-17: gift wraps opened, messages sent); `AppSessions`
-  (`openSession`, the sidebar's messages, `StartSession`, the accounts' own lists as they arrive).
+  (`openSession`, the sidebar's messages, `StartSession`, the accounts' own lists as they arrive,
+  accounts' keys given, opened and unlocked: `SetAccountKey`, `unlockWith`, see Key passwords).
 - `AppNoteLists` (lists of notes, the Articles page); `AppHome` (`handleHomeExternal`); `AppCounts`;
   `AppPages` (threads, authors' and relays' pages, Event Info); `AppSearch`; `AppBookmarks`;
   `AppSettings` (both scopes: `SettingsMsg` and `AppSettingsMsg`); `AppRelays` (Ndk's snapshots,

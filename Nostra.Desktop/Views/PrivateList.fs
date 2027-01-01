@@ -69,9 +69,9 @@ module PrivateList =
            | Sealed | Unreadable _ -> false
 
     /// Why the list cannot change now, if it cannot. `what` names it ("mute list", "bookmarks").
-    /// `canPublish`: the account has its secret key here.
-    let whyNotEditable (canPublish: bool) (what: string) (model: Model) =
-        match PublishedList.whyBlocked canPublish what model.Status, model.Private with
+    /// `signing`: whether the account can sign here.
+    let whyNotEditable (signing: Signing) (what: string) (model: Model) =
+        match PublishedList.whyBlocked signing what model.Status, model.Private with
         | Some reason, _ -> Some reason
         | None, Read _ -> None
         | None, Sealed -> Some $"Your {what} holds private items this account cannot read here."

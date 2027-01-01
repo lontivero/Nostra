@@ -6,7 +6,8 @@
    column on the first account's feed. Without any, Home shows a welcome screen in its column
    (`WelcomePage`), with the form to add one (`Navigation.addAccountForm`, which the sidebar's
    "+ Add account" shows too, both bound to the same text): an nsec, an npub, an nprofile, a hex
-   public key or a NIP-05 address. An address is looked up first
+   public key, a NIP-05 address or an ncryptsec (with its password, see Key passwords). An
+   address is looked up first
    (`LookUpAccount`, App's `lookupNip05`, answered with `AccountAddressResolved`, ignored once
    the text changed) and adds a read-only account (`AccountAdded`: its session opens).
 1. `StartSession` (sent once Ndk is attached) connects the relays and opens every account's
@@ -58,17 +59,19 @@ Every account is live at once: there is no account shown, nothing switches.
 - What is published is signed as the account the action names (`publish model account`,
   `deleteReactions`, `publishPrivateList`, `uploadToMediaServers`): its key, its proof of work and
   its client tag. Each `Delivery` names its author, whose Settings shows what came of it.
-- Accounts without a secret key are read-only. Every action that needs the key stays where it
-  is, disabled, with `Common.noSecretKey`'s reason on hover (`Common.blockedBy`): the note cards'
+- Accounts without a secret key are read-only, and so are locked ones, whose key is saved with a
+  password not typed yet (`Signing`, see Key passwords). Every action that needs the key stays
+  where it is, disabled, with `Common.needsSecretKey`'s reason on hover (`Common.blockedBy`:
+  `noSecretKey`, or `lockedKey` for a locked account): the note cards'
   actions (for the account the card acts as), the compose button (when no account has its key),
   an author page's Message, Follow and Mute, the Messages page's Start, Edit profile. Settings'
   lists disable their boxes, with the reason in a note, and hide their rows' buttons, as they do
   while `Searching`.
 - `AppUpdate.update` wraps the real update (`updateModel`) with `saveAccounts`: when an update changes
-  what is saved (an account added, given or stripped of its key, the account the compose box
-  wrote as), the file is rewritten.
-  Secret keys are saved as nsec without encryption, by the user's choice for now (NIP-49 is the
-  likely next step). Open gaps are listed in `Nostra.Desktop/multi-account-gaps.md`.
+  what is saved (an account added, given or stripped of its key or its password, the account the
+  compose box wrote as), the file is rewritten.
+  Secret keys are saved as nsec without encryption, unless the user gave the account a password
+  (see Key passwords). Open gaps are listed in `Nostra.Desktop/multi-account-gaps.md`.
 
 ## Acting as an account
 
@@ -82,7 +85,7 @@ act as another, and the compose box names the account it writes as.
   `withAccounts`, which wraps `update`): its name, picture, whether it has its key, what its mute
   list hides, its bookmarks, why its lists cannot change, whom it follows (`Followed`) and its
   color, each computed once per version of its list (`ConditionalWeakTable`s). `Feed.mutes`,
-  `canPublish` and `exceptMuted` read the acting account's.
+  `signing`, `canPublish` and `exceptMuted` read the acting account's.
 - A card's actions carry the account they are done as (`ReplyRequested (account, note)`,
   `RepostRequested`, `QuoteRequested`, `ReactRequested`, `UnreactRequested`,
   `BookmarkRequested`, `MuteRequested`), and so do Home's messages to App (`PublishNote`,
@@ -91,7 +94,7 @@ act as another, and the compose box names the account it writes as.
   column's account (`HomeView.AccountLists` of that account, App's `listsOf`).
 - "On behalf of", in a card's menu after the opening items (`Feed.onBehalfOfItem`, shown with two
   accounts or more), lists the column's account first ("this column's"), then the others, read
-  only ones marked, the acting one checked. One chosen (`Feed.ActAs`, Home's `ActingChanged`) sets
+  only and locked ones marked, the acting one checked. One chosen (`Feed.ActAs`, Home's `ActingChanged`) sets
   the card in the column's `OnBehalfOf` until the column's account is chosen again; the card is
   then framed in that account's color (2 px, always as thick), and all it does is done as it.
 - Colors: `Colors.accountColorAt index key`, by the account's place in the sidebar: the first

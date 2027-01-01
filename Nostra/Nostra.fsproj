@@ -20,6 +20,7 @@
         <Compile Include="EncryptedPayload.fs" />
         <Compile Include="GiftWrap.fs" />
         <Compile Include="Bech32.fs" />
+        <Compile Include="EncryptedSecretKey.fs" />
         <Compile Include="Bolt11.fs" />
         <Compile Include="Zap.fs" />
         <Compile Include="Bolt12.fs" />
@@ -38,6 +39,7 @@
     </ItemGroup>
 
     <ItemGroup>
+      <PackageReference Include="BouncyCastle.Cryptography" />
       <PackageReference Include="FSharp.Core" />
       <PackageReference Include="LibChaCha20" />
       <PackageReference Include="NBitcoin.Secp256k1 "/>

@@ -22,9 +22,15 @@ module Common =
     /// `action` ends "it cannot ...".
     let noSecretKey (action: string) = $"This account has no secret key here: it cannot {action}."
 
-    /// The reason, for an account that has no secret key here; none when it has it
-    let needsSecretKey (canPublish: bool) (action: string) =
-        if canPublish then None else Some (noSecretKey action)
+    /// The same, for an account whose secret key is saved with a password not typed yet
+    let lockedKey (action: string) = $"This account is locked: unlock it with its password to {action}."
+
+    /// The reason, for an account that cannot sign here (`Account.signing`); none when it can
+    let needsSecretKey (signing: Signing) (action: string) =
+        match signing with
+        | Signing.Ready -> None
+        | Signing.Locked -> Some (lockedKey action)
+        | Signing.NoKey -> Some (noSecretKey action)
 
     /// What every action that cannot be done now (`blocked`, with the reason) looks like: shown,
     /// disabled, with the reason on hover. Otherwise it is enabled once `ready` (a text typed,
@@ -66,6 +72,32 @@ module Common =
             TextBlock.text (text |> Option.defaultValue "")
             TextBlock.isVisible text.IsSome
         ])
+
+    /// A box for a password: what is typed shows as dots, and Enter calls `onEnter`. Hidden
+    /// rather than left out while it is not wanted, as FuncUI matches controls by position.
+    let passwordBox (visible: bool) (placeholder: string) (text: string) (onChange: string -> unit) (onEnter: unit -> unit) : IView =
+        TextBox.create [
+            TextBox.isVisible visible
+            TextBox.passwordChar '•'
+            TextBox.placeHolderText placeholder
+            TextBox.text text
+            TextBox.onTextChanged onChange
+            TextBox.onKeyDown (fun args ->
+                if args.Key = Avalonia.Input.Key.Enter then
+                    args.Handled <- true
+                    onEnter ())
+        ]
+
+    /// The password boxes under a box that takes a secret key, by what is typed in it
+    /// (`KeyPasswords.wanted`): beside an nsec, a password to save it encrypted with (NIP-49),
+    /// typed twice, or none to save it as it is; beside an ncryptsec, the password that opens it
+    let keyPasswordBoxes (wanted: KeyPasswords.Wanted) (password: string) (again: string) (onPassword: string -> unit) (onAgain: string -> unit) (onEnter: unit -> unit) : IView list =
+        let placeholder =
+            match wanted with
+            | KeyPasswords.ItsPassword -> "Its password"
+            | KeyPasswords.NewPassword | KeyPasswords.NoPassword -> "Password to save it encrypted (optional)"
+        [ passwordBox (wanted <> KeyPasswords.NoPassword) placeholder password onPassword onEnter
+          passwordBox (wanted = KeyPasswords.NewPassword && (password <> "" || again <> "")) "The password again" again onAgain onEnter ]
 
     // "← Back", without what it does
     let private backButtonOf (attrs: IAttr<Button> list) =

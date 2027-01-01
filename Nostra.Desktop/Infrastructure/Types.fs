@@ -14,6 +14,9 @@ type TypedKey =
     /// A secret key (nsec), or text that holds one that does not read (a typo): a box never
     /// keeps it on screen
     | Secret of SecretKey option
+    /// A secret key encrypted with a password (NIP-49's ncryptsec), or why it does not read. A
+    /// box never keeps it on screen either: whoever has it can try passwords on it.
+    | Encrypted of Result<EncryptedSecretKey, string>
     /// Another NIP-19 code: a note, an event, an address, a relay
     | OtherCode
     /// No key: a name, an address, a word...
@@ -22,10 +25,11 @@ type TypedKey =
 [<RequireQualifiedAccess>]
 module TypedKey =
 
-    /// Whether the text holds a secret key (nsec), in either case, anywhere: a box hides it as it
-    /// is typed, clears it when it is refused, and Search never searches for it
+    /// Whether the text holds a secret key (nsec) or an encrypted one (ncryptsec), in either
+    /// case, anywhere: a box hides it as it is typed, clears it when it is refused, and Search
+    /// never searches for it
     let holdsSecret (text: string) =
-        Regex.IsMatch(text, @"\bnsec1", RegexOptions.IgnoreCase)
+        Regex.IsMatch(text, @"\b(nsec|ncryptsec)1", RegexOptions.IgnoreCase)
 
     /// Reads a key alone, with spaces around it or after "nostr:" (NIP-21), as written or copied:
     /// a NIP-19 code in lowercase or uppercase (bech32 is one or the other, and QR codes hold
@@ -36,6 +40,8 @@ module TypedKey =
         // A code in uppercase is read in lowercase; one in mixed case does not read, as bech32 says
         let code = if text = text.ToUpperInvariant() then text.ToLowerInvariant() else text
         if text = "" then TypedKey.Blank
+        elif code.StartsWith($"{EncryptedSecretKey.prefix}1", StringComparison.OrdinalIgnoreCase) then
+            TypedKey.Encrypted (EncryptedSecretKey.parse code)
         else
             match Shareable.decode code with
             | Some (NPub author) -> TypedKey.Public (author, [])
@@ -51,13 +57,31 @@ module TypedKey =
     /// Why a box that wants someone's public key refuses a secret key, which it clears: `toDo`
     /// says what the box is for ("follow someone")
     let secretRefusal (toDo: string) =
-        $"That is a secret key (nsec): it gives whoever has it your account, and was cleared from the box. To {toDo}, paste their public key (npub)."
+        $"That is a secret key (nsec or ncryptsec): it gives whoever has it your account, and was cleared from the box. To {toDo}, paste their public key (npub)."
+
+/// Whether an account can sign here (notes, reactions, its lists, private messages...), and
+/// why not: what every action that needs its secret key shows when it cannot
+[<RequireQualifiedAccess>]
+type Signing =
+    /// Its secret key is here
+    | Ready
+    /// Its secret key is saved encrypted with a password (NIP-49), not typed yet
+    | Locked
+    /// Only its public key is here: it reads, and cannot sign
+    | NoKey
+
+module Signing =
+    let isReady (signing: Signing) = signing = Signing.Ready
 
 // Account represents a user identity
 type Account = {
     Name: string
     PublicKey: AuthorId
+    // The key it signs with. None while it is read only, or locked.
     SecretKey: SecretKey option
+    // Its secret key as saved when it is protected by a password (NIP-49): an account with this
+    // and no `SecretKey` is locked until the password is typed
+    Encrypted: EncryptedSecretKey option
     Picture: string option
     Relays: string list
     Following: AuthorId list
@@ -74,10 +98,26 @@ module Account =
         Name = shortNpub publicKey
         PublicKey = publicKey
         SecretKey = secretKey
+        Encrypted = None
         Picture = None
         Relays = []
         Following = []
     }
+
+    /// An account whose secret key is saved encrypted with a password: locked until it is typed
+    let locked (publicKey: AuthorId) (encrypted: EncryptedSecretKey) =
+        { create publicKey None with Encrypted = Some encrypted }
+
+    /// Whether it can sign here, and why not
+    let signing (account: Account) =
+        match account.SecretKey, account.Encrypted with
+        | Some _, _ -> Signing.Ready
+        | None, Some _ -> Signing.Locked
+        | None, None -> Signing.NoKey
+
+    /// Whether its secret key is saved encrypted and its password was not typed yet
+    let isLocked (account: Account) =
+        signing account = Signing.Locked
 
     /// The name and picture of the account's profile; an account without a name keeps its npub
     let withProfile (name: string option) (picture: string option) (account: Account) =
@@ -93,6 +133,8 @@ module Account =
         | TypedKey.Secret (Some secret) -> Ok (SecretKey.getPubKey secret, Some secret)
         | TypedKey.Secret None -> Error "That is not a valid nsec key."
         | TypedKey.Public (publicKey, _) -> Ok (publicKey, None)
+        | TypedKey.Encrypted (Error reason) -> Error reason
+        | TypedKey.Encrypted (Ok _) -> Error "An ncryptsec opens with its password."
         | TypedKey.Blank | TypedKey.OtherCode | TypedKey.NotAKey ->
             if text.Trim().StartsWith("npub", StringComparison.OrdinalIgnoreCase) then Error "That is not a valid npub key."
             else Error "Enter an nsec, an npub, an nprofile, a public key in hex (64 characters) or a NIP-05 address (name@domain)."

@@ -112,9 +112,9 @@ module MediaServers =
 
     /// The list and the box to add a server, laid out as Settings > Relays: the title with Info,
     /// what the list is, the box, then the list, its rows those of a list's own page (`EventLists`)
-    /// with their buttons. `canPublish`: the account has its secret key here.
-    let view (model: Model) (canPublish: bool) dispatch : IView =
-        let blocked = PublishedList.whyNotEditable canPublish texts.Name model.List
+    /// with their buttons. `signing`: whether the account can sign here.
+    let view (model: Model) (signing: Signing) dispatch : IView =
+        let blocked = PublishedList.whyNotEditable signing texts.Name model.List
         let editable = blocked.IsNone
         let servers = servers model
         ScrollViewer.create [
@@ -132,7 +132,7 @@ module MediaServers =
                         PublishedList.addBox texts "Add" "Add a server: https://blossom.example.com" model.NewServer blocked
                             (UpdateNewServer >> dispatch) (fun () -> dispatch AddServer)
                         Common.note Colors.error model.Refusal
-                        PublishedList.blockedNote blocked canPublish model.List.Status
+                        PublishedList.blockedNote blocked signing model.List.Status
                         PublishedList.statusNote texts servers.IsEmpty model.List
                         Common.note Colors.muted model.List.Delivery
 

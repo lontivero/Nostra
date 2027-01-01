@@ -39,6 +39,8 @@ names the doc of X.
 
 - `accounts.md`: startup ("metadata first"), every account's session at once, what a column or a
   card acts as, the account the compose box writes as.
+- `key-passwords.md`: secret keys saved with a password (NIP-49): locked accounts, the prompt
+  that unlocks them, Settings > Account's Secret key card, the account form's passwords.
 - `columns.md`: Home's columns: their pages and Back, opening here or right of a column,
   placements, maximize, dragging, the strip, the subscriptions each column keeps.
 - `note-cards.md`: a note card's header, reposts, content (Markdown, NIP-19 links), Lightning

@@ -122,7 +122,7 @@ module Compose =
     let openingAccount (feed: Feed.Model) (model: Model) =
         match model.Account with
         | Some account when Feed.canPublishAs account feed -> Some account
-        | _ -> feed.Accounts |> List.tryFind _.CanPublish |> Option.map _.Key
+        | _ -> feed.Accounts |> List.tryFind (_.Signing >> Signing.isReady) |> Option.map _.Key
 
     /// Whether a file pasted in the compose box is still uploading
     let isUploading (model: Model) = model.Uploads |> List.exists (fun upload -> upload.Failure.IsNone)

@@ -1,5 +1,10 @@
 [
   {
+    "pname": "BouncyCastle.Cryptography",
+    "version": "2.7.0",
+    "hash": "sha256-8JH/zKtNA5k+Zgus4ndlmnne4JcvVNfx9L1G1oCWYkE="
+  },
+  {
     "pname": "Cel.Checker",
     "version": "1.0.3",
     "hash": "sha256-K2rNqiHT/XSEmxxcqXTH6If4EyKrVvbI5TgT1l+c/IQ="

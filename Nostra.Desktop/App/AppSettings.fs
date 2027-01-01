@@ -73,23 +73,38 @@ module AppSettings =
         | Settings.OpenRelay (url, opening) ->
             // Its page is a column of Home's: in place of Settings, or right of it
             openFrom account SettingsPage (Feed.placed opening (Feed.ViewRelay url))
-        | Settings.SecretKeyEntered secret ->
-            let keyOwner = SecretKey.getPubKey secret
+        // Resolved off the UI thread; `AccountKeyResolved` checks it is the account's
+        | Settings.SecretKeySubmitted submission ->
+            UICmd.ofAsyncEither KeyPasswords.resolve submission
+                (fun resolved -> AccountKeyResolved (account, resolved))
+                (fun error -> AccountKeyResolved (account, Error error.Message))
+        // A key saved encrypted before keeps its key security byte; one saved as it is was
+        // handled without encryption
+        | Settings.ProtectSecretKey password ->
             match accountOf account model with
-            | Some shown when AuthorId.equals keyOwner shown.PublicKey ->
+            | Some { SecretKey = Some secret; Encrypted = encrypted } ->
+                let security = encrypted |> Option.map _.KeySecurity |> Option.defaultValue KeySecurity.Insecure
+                UICmd.ofAsyncEither (KeyPasswords.encrypt password security) secret
+                    (fun encrypted -> AccountKeyResolved (account, encrypted |> Result.map (fun encrypted -> secret, Some encrypted)))
+                    (fun error -> AccountKeyResolved (account, Error error.Message))
+            | _ ->
+                Cmd.ofMsg (SettingsMsg (account, Settings.SecretKeyRefused "This account has no secret key here to protect."))
+        | Settings.RemoveKeyPassword ->
+            match accountOf account model with
+            | Some { SecretKey = Some secret } ->
                 Cmd.batch [
-                    Cmd.ofMsg (SetAccountSecretKey (account, Some secret))
-                    Cmd.ofMsg (SettingsMsg (account, Settings.SecretKeyAccepted))
-                    Cmd.ofMsg (SetStatusMessage "Secret key loaded: you can publish")
+                    Cmd.ofMsg (SetAccountKey (account, Some secret, None))
+                    Cmd.ofMsg (SetStatusMessage "Secret key saved without encryption")
                 ]
-            | Some shown ->
-                let refusal = $"This key belongs to {formatAuthorId keyOwner}, not to this account ({formatAuthorId shown.PublicKey})."
-                Cmd.ofMsg (SettingsMsg (account, Settings.SecretKeyRefused refusal))
-            | None ->
-                Cmd.ofMsg (SettingsMsg (account, Settings.SecretKeyRefused "There is no account to use the key with yet."))
+            | _ -> Cmd.none
+        | Settings.UnlockSecretKeyWith password ->
+            match accountOf account model with
+            | Some { SecretKey = None; Encrypted = Some encrypted } -> AppSessions.unlockWith (Some account) password [ account, encrypted ]
+            // Unlocked meanwhile, by the unlock prompt
+            | _ -> Cmd.ofMsg (SettingsMsg (account, Settings.SecretKeyAccepted))
         | Settings.SecretKeyForgotten ->
             Cmd.batch [
-                Cmd.ofMsg (SetAccountSecretKey (account, None))
+                Cmd.ofMsg (SetAccountKey (account, None, None))
                 Cmd.ofMsg (SetStatusMessage "Secret key forgotten")
             ]
         // The SettingsMsg branch of update keeps it, as it changes the model

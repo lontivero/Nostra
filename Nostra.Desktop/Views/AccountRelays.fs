@@ -80,8 +80,8 @@ module AccountRelays =
             Some "Send your relay list again, as it was published, to the shared relays and to the relays it names: those that lost it or never had it get it." }
 
     /// Why the list cannot be changed now, if it cannot: a relay's page says it on its button
-    let whyNotEditable (canPublish: bool) (model: Model) =
-        PublishedList.whyNotEditable canPublish texts.Name model.List
+    let whyNotEditable (signing: Signing) (model: Model) =
+        PublishedList.whyNotEditable signing texts.Name model.List
 
     let relays (model: Model) = RelayList.relays model.List.Tags
 
@@ -168,11 +168,11 @@ module AccountRelays =
             Some "NIP-65 advises 2 to 4 relays of each kind: others connect to each of them to find what you post or to reach you."
         else None
 
-    /// The list and the box to add a relay, laid out as Settings > Media is. `canPublish`: the
+    /// The list and the box to add a relay, laid out as Settings > Media is. `signing`: whether the
     /// account has its secret key here. `documentOf` gives a relay's information document (NIP-11),
     /// and `statusOf` how Ndk gets on with it.
-    let view (model: Model) (canPublish: bool) (documentOf: string -> RelayDocument option) (statusOf: string -> RelayStatus) dispatch : IView =
-        let blocked = whyNotEditable canPublish model
+    let view (model: Model) (signing: Signing) (documentOf: string -> RelayDocument option) (statusOf: string -> RelayStatus) dispatch : IView =
+        let blocked = whyNotEditable signing model
         let editable = blocked.IsNone
         let relays = relays model
         StackPanel.create [
@@ -185,7 +185,7 @@ module AccountRelays =
                 PublishedList.addBox texts "Add" "Add a relay: wss://relay.example.com" model.NewRelay blocked
                     (UpdateNewRelay >> dispatch) (fun () -> dispatch AddTyped)
                 Common.note Colors.error model.Refusal
-                PublishedList.blockedNote blocked canPublish model.List.Status
+                PublishedList.blockedNote blocked signing model.List.Status
                 PublishedList.statusNote texts relays.IsEmpty model.List
                 Common.note Colors.warning (advice relays)
                 // The relay last removed, until it is added again or the page changes

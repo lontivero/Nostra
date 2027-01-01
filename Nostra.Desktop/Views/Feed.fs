@@ -18,8 +18,9 @@ module Feed =
         Key: AuthorId
         Name: string
         Picture: string option
-        // Whether it has its secret key here, which a reply, a repost, a quote and a reaction need
-        CanPublish: bool
+        // Whether it can sign here, which a reply, a repost, a quote and a reaction need, or why
+        // not: it has no secret key here, or it is locked
+        Signing: Signing
         // What its mute list hides (NIP-51), and the notes and articles it bookmarked
         Mutes: Mutes
         Bookmarked: Set<BookmarkList.Item>
@@ -299,13 +300,21 @@ module Feed =
     let mutes (model: Model) =
         acting model |> Option.map _.Mutes |> Option.defaultValue Mutes.none
 
+    /// Whether the account the cards act as can sign here, or why not
+    let signing (model: Model) =
+        acting model |> Option.map _.Signing |> Option.defaultValue Signing.NoKey
+
+    /// Whether an account can sign here, or why not
+    let signingAs (account: AuthorId) (model: Model) =
+        accountView account model |> Option.map _.Signing |> Option.defaultValue Signing.NoKey
+
     /// Whether the account the cards act as has its secret key here
     let canPublish (model: Model) =
-        acting model |> Option.exists _.CanPublish
+        signing model |> Signing.isReady
 
     /// Whether an account has its secret key here
     let canPublishAs (account: AuthorId) (model: Model) =
-        accountView account model |> Option.exists _.CanPublish
+        signingAs account model |> Signing.isReady
 
     /// The feed with what the account the cards act as mutes, but an author: their own list of
     /// notes shows their notes
@@ -814,7 +823,7 @@ module Feed =
         let same (a: AccountView) (b: AccountView) =
             obj.ReferenceEquals(a, b)
             || (AuthorId.toBytes a.Key = AuthorId.toBytes b.Key
-                && a.Name = b.Name && a.Picture = b.Picture && a.CanPublish = b.CanPublish
+                && a.Name = b.Name && a.Picture = b.Picture && a.Signing = b.Signing
                 && obj.ReferenceEquals(a.Mutes, b.Mutes) && obj.ReferenceEquals(a.Bookmarked, b.Bookmarked)
                 && a.MuteBlocked = b.MuteBlocked && a.BookmarksBlocked = b.BookmarksBlocked
                 && obj.ReferenceEquals(a.Followed, b.Followed) && obj.ReferenceEquals(a.Color, b.Color))
