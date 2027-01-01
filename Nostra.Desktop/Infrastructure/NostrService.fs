@@ -559,22 +559,29 @@ module NostrService =
             NdkClient.subscribe account subscriptionId [profileFilter; relayListFilter] ndk
             Some subscriptionId
 
-    /// Subscribe to the notes and reposts (NIP-18) of authors, for the feed. Used after metadata
-    /// is loaded. None when there are no authors.
-    let subscribeEventsOnly (ndk: NdkClient.NdkClient) (account: AuthorId option) (authors: AuthorId list) (since: DateTime) : SubscriptionId option =
-        if authors.IsEmpty then
-            None
-        else
-            let eventsFilter =
+    /// Subscribe to the notes and reposts (NIP-18) of authors, for the feed: one filter for each
+    /// group of authors, asking for what came since its time. Used after metadata is loaded. None
+    /// when there are no authors.
+    let subscribeEventsOnly (ndk: NdkClient.NdkClient) (account: AuthorId option) (authorsSince: (AuthorId list * DateTime) list) : SubscriptionId option =
+        let filters =
+            authorsSince
+            |> List.filter (fst >> List.isEmpty >> not)
+            |> List.map (fun (authors, since) ->
                 Filter.all
                 |> Filter.kinds [Kind.Text; Kind.Repost]
                 |> Filter.authors authors
                 |> Filter.since since
-                |> Filter.limit 50
-
+                |> Filter.limit 50)
+        if filters.IsEmpty then
+            None
+        else
             let subscriptionId = newSubscriptionId "events"
-            NdkClient.subscribe account subscriptionId [eventsFilter] ndk
+            NdkClient.subscribe account subscriptionId filters ndk
             Some subscriptionId
+
+    /// A feed's notes' subscription (`subscribeEventsOnly`)
+    let isFeedNotesSubscription (subscriptionId: SubscriptionId) =
+        subscriptionId.StartsWith "events-"
 
     let fetchProfiles (ndk: NdkClient.NdkClient) (account: AuthorId option) (authors: AuthorId list) =
         if not authors.IsEmpty then
