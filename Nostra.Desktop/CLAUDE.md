@@ -1,8 +1,9 @@
 # Nostra.Desktop
 
-Elmish MVU. `App.fs` holds the composed `Model` and `Msg`, `update`, the view and the startup
-wiring: `AppProgram` (the Elmish program with its subscriptions, which checks run too) and
-`MainWindow`.
+Elmish MVU. `App/` holds the composed `Model` and `Msg` (`App.fs`), the update, one module per
+part of the app (`AppUpdate.update` sends each message to its part), the view (`AppView`) and the
+startup wiring (`AppProgram.fs`: the Elmish program with its subscriptions, which checks run too,
+and `MainWindow`).
 
 ## Files
 
@@ -11,8 +12,9 @@ wiring: `AppProgram` (the Elmish program with its subscriptions, which checks ru
   cache, Ndk's wrapper (`NdkClient.fs`), filters, subscriptions and publishing (`NostrService.fs`).
   Described in `Infrastructure/CLAUDE.md`.
 - `Views/`: one module per screen, and the pieces they share. Described in `Views/CLAUDE.md`.
+- `App/`: the app's model, its update by part, its view and its startup. Described in `App/CLAUDE.md`.
 - `UICmd.fs`: commands that dispatch on the UI thread, and the host that draws once for a run of
-  messages (see Gotchas). `App.fs`, `Program.fs`.
+  messages (see Gotchas). `Program.fs`.
 - `config.json` (the relays the app uses, the applications events open with) and `spam-rules.cel`
   (the default spam rules), shipped beside the binaries: `AppConfig.fs` and `SpamRulesFile.fs`.
 - `docs/`: one doc per feature (below). `multi-account-gaps.md`: what multi-account still lacks,
@@ -73,13 +75,14 @@ names the doc of X.
 
 Each view module has `Model`, `Msg`, `ExternalMsg`, `init` and
 `update : Msg -> Model -> Model * ExternalMsg` (`Messages.update` gives a list of them). App wraps child messages (`HomeMsg`, ...) and reacts
-to their `ExternalMsg` in `handleXExternal`. Children never issue commands; App does. Their
-updates are pure, and tested in `Nostra.Desktop.Tests` (see its CLAUDE.md).
+to their `ExternalMsg` in `handleXExternal`, in its part of App (`App/AppHome.fs`...). Children
+never issue commands; App does. Their updates are pure, and tested in `Nostra.Desktop.Tests` (see
+its CLAUDE.md).
 
 ## Event flow
 
 1. Ndk calls back on its own thread.
-2. `App.initializeNostrClient` turns the event (with its subscription id and owner) into an App
+2. `AppEvents.initializeNostrClient` turns the event (with its subscription id and owner) into an App
    `Msg` with `classifyEvent`: `NostrEventReceived (owner, note)`, `NostrProfileReceived`,
    `NostrContactsReceived` and `NostrRelayListReceived` (each with `NostrListReceived`, the whole
    event, for Settings > Follows and Relays; so does an account's own profile, for its editor). Reposts, reactions, deletions, zaps and the notes of a
@@ -113,7 +116,7 @@ updates are pure, and tested in `Nostra.Desktop.Tests` (see its CLAUDE.md).
   never update. Put the values in its key (see `Common.copyButton`).
 - `StatusMessage` is not drawn anywhere yet: errors the user must see need another place.
 - The feed scrolls to the top when `Feed.Model.ScrollToTopRequests` increases.
-- A feed row is drawn again only when it changes (`Feed.sameRow`): what changes with time alone,
+- A feed row is drawn again only when it changes (`FeedRows.sameRow`): what changes with time alone,
   like a note's age, has to update its control itself (see `Common.ageText`).
 - `VirtualList` (the feed, threads, lists of notes, and Home's columns themselves: `VirtualList.strip`,
   across) keeps one item per row key, holding the row in
@@ -126,7 +129,7 @@ updates are pure, and tested in `Nostra.Desktop.Tests` (see its CLAUDE.md).
   called only for the one shown and the one just hidden).
 - FuncUI matches children by position. A conditional child placed before others shifts them, and
   any whose control type changes is recreated. For the feed, that means its scroll position is lost.
-  Put conditional children last, and position them with `Grid.row` (see `Home.view`).
+  Put conditional children last, and position them with `Grid.row` (see `HomeView.view`).
 - A `ResourceDictionary` belongs to one control. Sharing one through `Button.resources` throws
   "already has a parent" when the control is recreated. Set per-control resources in `init`.
   For example, override Fluent's `ButtonBackgroundPointerOver` so a colored button keeps its color on hover.

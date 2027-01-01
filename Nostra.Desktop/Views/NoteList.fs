@@ -113,7 +113,7 @@ module NoteList =
         | NoNotes
 
     type private Row =
-        | NoteRow of Feed.FeedRow
+        | NoteRow of FeedRows.FeedRow
         | FooterRow of Footer
 
     let private keyOf = function
@@ -122,7 +122,7 @@ module NoteList =
 
     let private sameRow (a: Row) (b: Row) =
         match a, b with
-        | NoteRow x, NoteRow y -> Feed.sameRow x y
+        | NoteRow x, NoteRow y -> FeedRows.sameRow x y
         | FooterRow x, FooterRow y -> x = y
         | _ -> false
 
@@ -137,7 +137,7 @@ module NoteList =
             | WithHashtag _ | OnRelay _ | FollowedArticles -> feed
         [ for note in notes do
               if not (Feed.isMuted feed note) then
-                  NoteRow (Feed.feedRow store feed (cached note))
+                  NoteRow (FeedRows.feedRow store feed (cached note))
           FooterRow (
               match model.Loading, notes, model.NoOlder with
               | true, _, _ -> Loading
@@ -181,7 +181,7 @@ module NoteList =
         Border.create [
             Border.child (
                 match row with
-                | NoteRow card -> Feed.feedRowView feedDispatch card :> IView
+                | NoteRow card -> NoteCard.feedRowView feedDispatch card :> IView
                 | FooterRow footer -> footerView source dispatch footer)
         ]
 

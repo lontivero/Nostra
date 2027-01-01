@@ -11,6 +11,10 @@ open Nostra.Ndk.RelayPool
 open Nostra.Ndk.State
 open Nostra.Ndk.Msg
 open Nostra.Ndk.Effect
+open Nostra.Ndk.Subscriptions
+open Nostra.Ndk.Connections
+open Nostra.Ndk.Logins
+open Nostra.Ndk.Receiving
 open Nostra.Ndk.Update
 open Xunit
 open FsUnit.Xunit
@@ -881,11 +885,11 @@ type ``Subscriptions routed by the outbox model``() =
 
         let routed, effects = update (SubscribeWith (Application, "counts", outbox, interactions [ noteZ ], Map.empty)) withNote
         let _, againEffects = update (SubscribeWith (Application, "thread", outbox, interactions [ noteZ ], Map.empty)) routed
-        let listed, listedEffects = update (EventReceived (chosen, Update.relayListsSubscription, relayListOf z [ readsZ, "read" ])) routed
+        let listed, listedEffects = update (EventReceived (chosen, Subscriptions.relayListsSubscription, relayListOf z [ readsZ, "read" ])) routed
         let connectedState, connectedEffects = connected [ readsZ ] listed
 
-        sentTo chosen Update.relayListsSubscription withNote effects |> Option.map authorsIn |> should equal (Some [ AuthorId.toHex (SecretKey.getPubKey z) ])
-        subscribedOn Update.relayListsSubscription routed againEffects |> should be Empty
+        sentTo chosen Subscriptions.relayListsSubscription withNote effects |> Option.map authorsIn |> should equal (Some [ AuthorId.toHex (SecretKey.getPubKey z) ])
+        subscribedOn Subscriptions.relayListsSubscription routed againEffects |> should be Empty
         connectEffects listedEffects |> should equal [ readsZ ]
         sentTo readsZ "counts" connectedState connectedEffects |> Option.map eventsIn |> should equal (Some [ EventId.toHex noteZ.Id ])
 
@@ -895,10 +899,10 @@ type ``Subscriptions routed by the outbox model``() =
         let noteZ = noteBy (SecretKey.createNewRandom ()) "by z"
         let withNote, _ = updateAll [ EventReceived (chosen, "feed", noteZ); SubscribeWith (Application, "counts", outbox, interactions [ noteZ ], Map.empty) ] state
 
-        let answered, effects = update (RelayMessageReceived (chosen, Nostra.Client.Response.RMEOSE Update.relayListsSubscription)) withNote
+        let answered, effects = update (RelayMessageReceived (chosen, Nostra.Client.Response.RMEOSE Subscriptions.relayListsSubscription)) withNote
 
-        closedOn Update.relayListsSubscription withNote effects |> should equal [ string chosen ]
-        answered.Subscriptions.ContainsKey Update.relayListsSubscription |> should equal false
+        closedOn Subscriptions.relayListsSubscription withNote effects |> should equal [ string chosen ]
+        answered.Subscriptions.ContainsKey Subscriptions.relayListsSubscription |> should equal false
 
     [<Fact>]
     let ``A routed relay whose part changes gets it again`` () =

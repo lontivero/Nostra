@@ -294,7 +294,7 @@ module ImageViewer =
             toolButton "+" "Zoom in (or turn the mouse wheel)" loaded (fun () -> dispatch (ZoomBy ZoomIn))
             toolButton "Fit" "As large as fits (or double-click)" loaded (fun () -> dispatch (ZoomBy Fit))
             toolButton "1:1" "At its own size, one pixel of the picture to one of the screen" loaded (fun () -> dispatch (ZoomBy ActualSize))
-            toolButton "Open in browser" "Open the picture in the web browser" true (fun () -> Feed.openUrlInBrowser (current model))
+            toolButton "Open in browser" "Open the picture in the web browser" true (fun () -> OpenWith.openUrlInBrowser (current model))
         ] (fun () -> dispatch Back)
 
     let private notice (text: string) : IView =

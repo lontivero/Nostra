@@ -32,7 +32,7 @@ its text on GitHub); its limitations, fees and policies; and the document's JSON
   wrong with it, since the app started (`RelayLogEntry`, in the store's `RelayLogs`): its NOTICEs, the
   subscriptions it ended with a reason (CLOSED; an empty CLOSED answering the app's CLOSE is not
   kept), the notes it refused (OK false, or it could not be reached to take them), the failed
-  connections and the failed logins (`LogLoginFailed`). The handlers in `App.initializeNostrClient`
+  connections and the failed logins (`LogLoginFailed`). The handlers in `AppEvents.initializeNostrClient`
   send `RelayLogged`; a failed connection is found in the relay snapshot, when a relay's status
   turns to `Failed` (`Model.RelayStatuses` holds the last snapshot's), and a failed login when a
   snapshot first has it (the store's `relayLogins` holds the last snapshot's).

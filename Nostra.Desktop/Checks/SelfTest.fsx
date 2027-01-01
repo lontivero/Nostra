@@ -39,9 +39,9 @@ check "the relay's server gives pictures" (png.Length > 8 && Text.Encoding.ASCII
 let infoRequest = new Net.Http.HttpRequestMessage(Net.Http.HttpMethod.Get, relay.HttpUrl)
 infoRequest.Headers.Add("Accept", "application/nostr+json")
 check "and its NIP-11 document" ((http.Send infoRequest).Content.ReadAsStringAsync().Result.Contains "check relay")
-app.Dispatch(App.HomeMsg (Home.OpenComposer alice.Public))
-app.Dispatch(App.HomeMsg (Home.UpdateComposeText "a note from Alice"))
-app.Dispatch(App.HomeMsg Home.SendNote)
+app.Dispatch(App.HomeMsg (Home.ComposeMsg (Compose.OpenComposer alice.Public)))
+app.Dispatch(App.HomeMsg (Home.ComposeMsg (Compose.UpdateComposeText "a note from Alice")))
+app.Dispatch(App.HomeMsg (Home.ComposeMsg Compose.SendNote))
 check "a note sent reaches the relay, signed by the account" (
     app.Until(fun _ -> relay.Received |> List.exists (fun e -> e.Content = "a note from Alice" && AuthorId.equals e.PubKey alice.Public)))
 relay.Add(Events.note bob 0.0 "a live note")
@@ -85,7 +85,7 @@ Ui.click (Ui.button window "New note")
 shown.Settle()
 let box = Ui.textBox window "Type your message"
 Ui.typeText box "typed in the box"
-check "typing reaches the model" (shown.Until(fun model -> model.Home.ComposeText = "typed in the box"))
+check "typing reaches the model" (shown.Until(fun model -> model.Home.Compose.Text = "typed in the box"))
 Ui.click (Ui.button window "Send")
 check "Send publishes it" (shown.Until(fun _ -> relay.Received |> List.exists (fun e -> e.Content = "typed in the box")))
 shown.Render "selftest-sent" |> ignore

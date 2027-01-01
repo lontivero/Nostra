@@ -35,11 +35,11 @@ names the account it writes as. Removing accounts and protecting saved keys are 
   message) is signed as that account: its key, proof of work and client tag. A card can be set to
   another account from its menu ("On behalf of"), until set back; it is framed in that account's
   color meanwhile.
-- The compose box writes as `ComposeAs`, chosen in the box; Reply and Quote set it to the card's
+- The compose box writes as `Compose.Model.Account`, chosen in the box; Reply and Quote set it to the card's
   account. It is saved as the accounts file's `Current`.
 - Read-only accounts (no secret key) show every action that needs the key disabled, with the
   reason on hover.
-- The accounts are saved whenever they change (`App.saveAccounts`), and loaded at startup.
+- The accounts are saved whenever they change (`AppUpdate.saveAccounts`), and loaded at startup.
 
 ## Gaps
 

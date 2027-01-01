@@ -14,13 +14,13 @@ a chat stays at its bottom as messages come, unless scrolled up; it draws the ne
 (200), and "Show earlier messages" more. A file message (kind 15) shows as a line saying the app
 does not open files yet. Without message relays of its own, a card over the list offers to set
 them up.
-- A message's content is drawn as a note's (`Feed.contentView`: Markdown, mentions by name,
+- A message's content is drawn as a note's (`NoteCard.contentView`: Markdown, mentions by name,
   hashtags, links and their cards, pictures, videos, quoted notes as cards), by the feed's own
   renderer. What it opens goes through App's `FromMessages` (`openFrom`), in Messages' column or
   right of it. What it needs is asked for as messages arrive or are sent (`Feed.wantedBy`:
   the profiles it mentions, the notes it quotes, its link previews). Its text cannot be selected:
   a right-click has "Copy text". The room list shows the newest message as plain text
-  (`Feed.plainText`: no Markdown, mentions by name, a quoted note in words).
+  (`NoteCard.plainText`: no Markdown, mentions by name, a quoted note in words).
 - Tabs: "Chats", the rooms the account wrote in or opened here, those with someone it follows,
   and its notes to itself (`isChat`); "Requests", the others, where strangers' messages and spam go.
   Answering one makes it a chat.

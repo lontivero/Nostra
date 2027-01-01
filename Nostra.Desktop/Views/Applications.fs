@@ -12,7 +12,7 @@ open Styles
 
 /// The applications events open with (Settings > Content): a name, and a URI the event's NIP-19
 /// code goes after, so ("njump.me", "https://njump.me/") opens https://njump.me/nevent1... Every
-/// event's menu lists them under "Open with" (`Feed.openWithItem`). App saves them in config.json
+/// event's menu lists them under "Open with" (`OpenWith.openWithItem`). App saves them in config.json
 /// (`AppConfig.saveApplications`): a change shows once saved.
 module Applications =
 

@@ -384,8 +384,8 @@ module Search =
     // The notes found, drawn with the feed's cards: the cached copy has every relay it came from
     let private notesView (store: DomainStore) (feed: Feed.Model) (found: Found) feedDispatch : IView =
         let cached (note: FeedEvent) = feed.EventCache |> Map.tryFind (EventId.toBytes note.Id) |> Option.defaultValue note
-        let rows = unmutedNotes feed found |> List.map (cached >> Feed.feedRow store feed)
-        VirtualList.create (fun (row: Feed.FeedRow) -> row.Key) Feed.sameRow (Feed.feedRowView feedDispatch) rows :> IView
+        let rows = unmutedNotes feed found |> List.map (cached >> FeedRows.feedRow store feed)
+        VirtualList.create (fun (row: FeedRows.FeedRow) -> row.Key) FeedRows.sameRow (NoteCard.feedRowView feedDispatch) rows :> IView
 
     // The people found, drawn as the rows of a follow list, the newest first: the rows reverse it
     let private peopleView (store: DomainStore) (feed: Feed.Model) (found: Found) (followed: AuthorId -> bool) dispatch : IView =

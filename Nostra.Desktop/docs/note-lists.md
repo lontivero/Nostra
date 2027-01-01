@@ -1,7 +1,7 @@
 # Lists of notes (`NoteList.fs`)
 
 A `NotesPage` column lists notes, newest first, drawn with the
-feed's cards (`Feed.feedRowView`): an author's notes, replies and reposts included ("Notes" on their
+feed's cards (`NoteCard.feedRowView`): an author's notes, replies and reposts included ("Notes" on their
 page; `NostrService.noteListKinds`: kinds 1 and 6 for an author, 1 for the others), an author's
 articles ("Articles" on their page, kind 30023), the notes tagged with a hashtag (a click on one
 in a note: `Feed.ViewHashtag`, then `Feed.OpenHashtag`), or the notes a relay has, whoever posted

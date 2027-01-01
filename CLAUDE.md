@@ -13,7 +13,7 @@ yet, read it before changing that project.
 | Project | What it is | Depends on | Described in |
 |---|---|---|---|
 | `Nostra` | Protocol: keys, events, tags, filters, NIP-19, the NIPs the apps use, the relay client, Blossom, Lightning invoices and offers, private messages | none | `Nostra/CLAUDE.md` |
-| `Nostra.Ndk` | Relay pool, accounts, subscriptions, dedup, event store, in `Library.fs`; spam rules written in CEL, in `SpamRules.fs` | Nostra, Cel.* | `Nostra.Ndk/CLAUDE.md` |
+| `Nostra.Ndk` | Relay pool, accounts, subscriptions, dedup, event store, one file per module; spam rules written in CEL, in `SpamRules.fs` | Nostra, Cel.* | `Nostra.Ndk/CLAUDE.md` |
 | `Nostra.Desktop` | Avalonia + FuncUI Elmish client | Nostra, Nostra.Ndk | `Nostra.Desktop/CLAUDE.md`, its `Infrastructure/` and `Views/` folders' and one doc per feature in `Nostra.Desktop/docs/` |
 | `Nostra.Relay` | sqlite relay | Nostra | |
 | `Nostra.Client` | CLI client | Nostra | |

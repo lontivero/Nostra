@@ -68,7 +68,7 @@ module Thread =
 
     /// Everything the note at the top shows: its card, its counts and the tabs
     type private Focus = {
-        Card: Feed.FeedRow
+        Card: FeedRows.FeedRow
         Replies: int
         Reposts: int
         Zaps: int
@@ -86,7 +86,7 @@ module Thread =
         // The note the shown one replies to, once it is loaded, with its author's name
         | Parent of (FeedEvent * string) option
         | Top of Focus
-        | Reply of depth: int * Feed.FeedRow
+        | Reply of depth: int * FeedRows.FeedRow
         // Each with whether the account follows who did it (their picture has the badge), and
         // what its menu opens it with ("Open with")
         | ZapRow of Zap * UserProfile option * followed: bool * apps: ExternalApp list
@@ -109,18 +109,18 @@ module Thread =
         | Notice _ -> "notice"
 
     let private sameFocus (a: Focus) (b: Focus) =
-        Feed.sameRow a.Card b.Card
+        FeedRows.sameRow a.Card b.Card
         && { a with Card = b.Card; TopZaps = [] } = { b with TopZaps = [] }
         && a.TopZaps.Length = b.TopZaps.Length
         && List.forall2 (fun (zapA, senderA, followedA) (zapB, senderB, followedB) ->
-            zapA = zapB && followedA = followedB && Feed.sameOption Feed.sameProfile senderA senderB) a.TopZaps b.TopZaps
+            zapA = zapB && followedA = followedB && FeedRows.sameOption FeedRows.sameProfile senderA senderB) a.TopZaps b.TopZaps
 
     let private sameRow (a: Row) (b: Row) =
-        let sameWho (x, profileX) (y, profileY) = x = y && Feed.sameOption Feed.sameProfile profileX profileY
+        let sameWho (x, profileX) (y, profileY) = x = y && FeedRows.sameOption FeedRows.sameProfile profileX profileY
         match a, b with
-        | Parent x, Parent y -> Feed.sameOption (fun (noteX, nameX) (noteY, nameY) -> Feed.sameEvent noteX noteY && nameX = nameY) x y
+        | Parent x, Parent y -> FeedRows.sameOption (fun (noteX, nameX) (noteY, nameY) -> FeedRows.sameEvent noteX noteY && nameX = nameY) x y
         | Top x, Top y -> sameFocus x y
-        | Reply (depthX, x), Reply (depthY, y) -> depthX = depthY && Feed.sameRow x y
+        | Reply (depthX, x), Reply (depthY, y) -> depthX = depthY && FeedRows.sameRow x y
         | ZapRow (x, px, fx, appsX), ZapRow (y, py, fy, appsY) -> sameWho (x, px) (y, py) && fx = fy && appsX = appsY
         | RepostRow (x, px, fx, appsX), RepostRow (y, py, fy, appsY) -> sameWho (x, px) (y, py) && fx = fy && appsX = appsY
         | ReactionRow (x, px, fx, picturesX, appsX), ReactionRow (y, py, fy, picturesY, appsY) ->
@@ -151,7 +151,7 @@ module Thread =
             |> Option.bind (fun parent -> feed.EventCache |> Map.tryFind (EventId.toBytes parent))
             |> Option.map (fun parent -> parent, nameOf (profileOf parent.Author) parent.Author)
         let top =
-            { Card = Feed.feedRow store feed note
+            { Card = FeedRows.feedRow store feed note
               Replies = replies.Length
               Reposts = reposts.Length
               Zaps = zaps.Length
@@ -169,7 +169,7 @@ module Thread =
         let listed =
             match model.Tab with
             | RepliesTab ->
-                replies |> List.map (fun (depth, reply) -> Reply (depth, Feed.feedRow store feed reply))
+                replies |> List.map (fun (depth, reply) -> Reply (depth, FeedRows.feedRow store feed reply))
             | ZapsTab ->
                 zaps |> List.map (fun zap -> ZapRow (zap, zap.Sender |> Option.bind profileOf, followed zap.Sender, feed.Applications))
             | RepostsTab ->
@@ -204,7 +204,7 @@ module Thread =
             match author with
             | Some author -> Common.opensPage (AuthorId.toHex author) (fun opening -> feedDispatch (Feed.placed opening (Feed.ViewAuthor author)))
             | None -> []
-        Feed.profilePicture size author profile (opensPage @ [ Border.verticalAlignment VerticalAlignment.Center ])
+        Pictures.profilePicture size author profile (opensPage @ [ Border.verticalAlignment VerticalAlignment.Center ])
         |> Common.withFollowBadge followed size
 
     let private sats (amount: int64) = amount.ToString("N0")
@@ -222,13 +222,13 @@ module Thread =
             Border.child content
         ]
 
-    // A count beside the icon of the feed's button for it (`Feed.replyIcon`, `Feed.repostIcon`)
+    // A count beside the icon of the feed's button for it (`NoteActions.replyIcon`, `NoteActions.repostIcon`)
     let private countContent (geometry: Lazy<Geometry>) (count: int) : IView =
         StackPanel.create [
             StackPanel.orientation Orientation.Horizontal
             StackPanel.spacing 5.0
             StackPanel.children [
-                Feed.icon geometry Colors.muted 16.0 false
+                NoteActions.icon geometry Colors.muted 16.0 false
                 TextBlock.create (Attrs.caption @ [
                     TextBlock.verticalAlignment VerticalAlignment.Center
                     TextBlock.text (string count)
@@ -253,7 +253,7 @@ module Thread =
     let private quoteButton (acting: AuthorId option) (canPublish: bool) (note: FeedEvent) feedDispatch =
         let blocked = Common.needsSecretKey canPublish "quote"
         Button.create [
-            Button.content (Feed.icon Feed.quoteIcon Colors.muted 16.0 true)
+            Button.content (NoteActions.icon NoteActions.quoteIcon Colors.muted 16.0 true)
             Button.padding (Thickness(8.0, 4.0))
             Button.verticalAlignment VerticalAlignment.Center
             yield! Common.iconButton blocked
@@ -282,7 +282,7 @@ module Thread =
     /// reacts with it, or takes back the account's reaction when it is that emoji.
     let private statsBar (focus: Focus) feedDispatch =
         let note = focus.Card.Event
-        let yours = Feed.yourReactionTo focus.Card note
+        let yours = FeedRows.yourReactionTo focus.Card note
         let yourEmoji = yours |> Option.map NoteInteractions.emoji
         let yourPicture = yours |> Option.bind _.EmojiPicture
         let pictures = focus.Card.Pictures.NotePictures
@@ -324,18 +324,18 @@ module Thread =
                             Border.create [
                                 Border.dock Dock.Right
                                 Border.verticalAlignment VerticalAlignment.Top
-                                Border.child (Feed.bookmarkButton focus.Card note feedDispatch)
+                                Border.child (NoteActions.bookmarkButton focus.Card note feedDispatch)
                             ]
                         WrapPanel.create [
                             WrapPanel.children [
                                 let canAct = Feed.acceptsActions note
                                 let replying = Feed.replyName note
-                                if canAct then countButton Feed.replyIcon focus.Replies replying focus.Card.Acting focus.Card.CanPublish (replying.ToLowerInvariant()) (fun account -> Feed.ReplyRequested (account, note)) feedDispatch
-                                else countLabel Feed.replyIcon focus.Replies
-                                if Feed.acceptsReposts note then countButton Feed.repostIcon focus.Reposts "Repost" focus.Card.Acting focus.Card.CanPublish "repost" (fun account -> Feed.RepostRequested (account, note)) feedDispatch
-                                else countLabel Feed.repostIcon focus.Reposts
+                                if canAct then countButton NoteActions.replyIcon focus.Replies replying focus.Card.Acting focus.Card.CanPublish (replying.ToLowerInvariant()) (fun account -> Feed.ReplyRequested (account, note)) feedDispatch
+                                else countLabel NoteActions.replyIcon focus.Replies
+                                if Feed.acceptsReposts note then countButton NoteActions.repostIcon focus.Reposts "Repost" focus.Card.Acting focus.Card.CanPublish "repost" (fun account -> Feed.RepostRequested (account, note)) feedDispatch
+                                else countLabel NoteActions.repostIcon focus.Reposts
                                 if Feed.acceptsReposts note then quoteButton focus.Card.Acting focus.Card.CanPublish note feedDispatch
-                                if canAct then Feed.reactButton focus.Card.Acting note yours focus.Card.CanPublish pictures feedDispatch
+                                if canAct then NoteActions.reactButton focus.Card.Acting note yours focus.Card.CanPublish pictures feedDispatch
                                 TextBlock.create (Attrs.caption @ [
                                     TextBlock.verticalAlignment VerticalAlignment.Center
                                     TextBlock.margin (Thickness(8.0, 0.0))
@@ -411,7 +411,7 @@ module Thread =
     let private personRow feedDispatch (apps: ExternalApp list) (code: string) (event: EventId) (author: AuthorId option) (profile: UserProfile option) (followed: bool) (what: IView list) (date: DateTime) =
         Border.create (Attrs.feedEvent @ [
             Border.margin (Thickness(0.0, 3.0))
-            Border.contextMenu (Feed.openWithMenu apps code)
+            Border.contextMenu (OpenWith.openWithMenu apps code)
             Border.child (
                 DockPanel.create [
                     DockPanel.children [
@@ -478,7 +478,7 @@ module Thread =
                         Border.borderBrush Colors.primaryButton
                         Border.borderThickness (Thickness(3.0, 0.0, 0.0, 0.0))
                         Border.padding (Thickness(6.0, 0.0, 0.0, 0.0))
-                        Border.child (Feed.noteCard feedDispatch focus.Card 0 focus.Card.Author (Some (statsBar focus feedDispatch)) focus.Card.Event)
+                        Border.child (NoteCard.noteCard feedDispatch focus.Card 0 focus.Card.Author (Some (statsBar focus feedDispatch)) focus.Card.Event)
                     ]
                     tabs focus dispatch
                 ]
@@ -489,7 +489,7 @@ module Thread =
                 Border.borderBrush Colors.borderColor
                 Border.borderThickness (Thickness(2.0, 0.0, 0.0, 0.0))
                 Border.padding (Thickness(8.0, 0.0, 0.0, 0.0))
-                Border.child (Feed.noteCard feedDispatch card 0 card.Author None card.Event)
+                Border.child (NoteCard.noteCard feedDispatch card 0 card.Author None card.Event)
             ]
         | ZapRow (zap, sender, followed, apps) ->
             // A zap receipt is signed by the recipient's wallet service, not by who paid

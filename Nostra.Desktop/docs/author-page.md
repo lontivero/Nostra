@@ -29,7 +29,7 @@ Event Info (`Feed.InspectEvent`).
   "Unfollow" changes the column's account's follow list (see Follows), and is disabled, with the reason
   (`Follows.whyNotEditable`), while it cannot change. Feed and Message are not on the account's own page.
 - The profile comes from the feed's caches (`Feed.profileOf`). The rest (`Author.Details`) is read
-  from Ndk's `tryUser` by `App.authorDetails`: the banner of the latest profile, the relay list and
+  from Ndk's `tryUser` by `AppAuthors.authorDetails`: the banner of the latest profile, the relay list and
   the follow list, compared with the column's account and whom it follows (its `Feed.AccountView`), and the events of the
   Events card, from `NdkClient.query` (the newest version of each kind, `Event.newestVersion`).
 - App's `AuthorShown` (by column) opens a subscription for the author's latest profile, follow list, relay list

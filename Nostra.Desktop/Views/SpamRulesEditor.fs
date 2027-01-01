@@ -203,7 +203,7 @@ module SpamRulesEditor =
                                         Button.margin (Spacing.top 4.0)
                                         Button.content "The language, whole (cel-spec)"
                                         ToolTip.tip "github.com/google/cel-spec, in the browser"
-                                        Button.onClick (fun _ -> Feed.openUrlInBrowser "https://github.com/google/cel-spec/blob/master/doc/langdef.md")
+                                        Button.onClick (fun _ -> OpenWith.openUrlInBrowser "https://github.com/google/cel-spec/blob/master/doc/langdef.md")
                                     ] ])
                         ]
                     )

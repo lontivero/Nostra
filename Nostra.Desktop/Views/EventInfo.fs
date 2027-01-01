@@ -70,7 +70,7 @@ module EventInfo =
         if relays.Length = 1 then "1 relay" else $"{relays.Length} relays"
 
     let private contentsCard (event: FeedEvent) : IView =
-        let name = Feed.kindName event.Kind
+        let name = NoteContent.kindName event.Kind
         let signed = signedEvent event
         let tags = signed |> Option.map _.Tags |> Option.defaultValue []
         let tagValues key = tags |> List.choose (function Tag (k, value :: _) when k = key -> Some value | _ -> None)
@@ -151,7 +151,7 @@ module EventInfo =
         model.EventInfo
         |> Option.map (fun event ->
             let field label value = Common.copyableField label value false
-            let kindText = Feed.kindName event.Kind
+            let kindText = NoteContent.kindName event.Kind
             let isNote = drawnAsNote event.Kind
             let createdAt = event.CreatedAt.ToString("yyyy-MM-dd HH:mm:ss 'UTC'")
             // With a few of the relays only, so it stays short enough to share and its QR code readable
@@ -163,7 +163,7 @@ module EventInfo =
                 |> Option.bind Event.addressOf
                 |> Option.bind Event.parseAddress
                 |> Option.map (fun (kind, author, identifier) -> Shareable.encodeNaddr (kind, author, identifier, List.truncate 3 event.Relays))
-            let row = lazy (Feed.feedRow store model event)
+            let row = lazy (FeedRows.feedRow store model event)
 
             let header = Common.columnHeader "Event Info" [] frame
 
@@ -268,10 +268,10 @@ module EventInfo =
                             // "Open with" opens the event with Settings > Content's applications,
                             // from anywhere on the page that has no menu of its own
                             StackPanel.background Brushes.Transparent
-                            StackPanel.contextMenu (Feed.openWithMenu model.Applications (NostrService.codeOf event))
+                            StackPanel.contextMenu (OpenWith.openWithMenu model.Applications (NostrService.codeOf event))
                             StackPanel.children [
                                 if isNote then
-                                    Feed.noteCard dispatch row.Value 0 row.Value.Author (Some summary) event
+                                    NoteCard.noteCard dispatch row.Value 0 row.Value.Author (Some summary) event
                                 elif not (EventLists.isList event.Kind) then
                                     contentsCard event
                                 ids

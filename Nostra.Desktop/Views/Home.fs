@@ -1,24 +1,12 @@
 namespace Nostra.Desktop
 
-open Avalonia
-open Avalonia.Controls
-open Avalonia.Controls.Primitives
-open Avalonia.Controls.Primitives.PopupPositioning
-open Avalonia.Controls.Shapes
-open Avalonia.FuncUI.Builder
-open Avalonia.FuncUI.DSL
-open Avalonia.FuncUI.Types
-open Avalonia.Input
-open Avalonia.Layout
-open Avalonia.Media
-open Avalonia.VisualTree
 open Nostra
 open Nostra.Desktop.Infrastructure
-open Nostra.Desktop.Store
-open Styles
 
+/// Home: its columns (`Column`, each a `Page` and its Back), what covers them (`Viewer`) and the
+/// compose box (`Compose`, which has its own messages); its messages and `update`. `HomeView`
+/// draws it all, `ComposeBox` the compose box.
 module Home =
-
     /// What a column of Home's shows
     type Page =
         /// The feed of an author: the notes of the authors they follow, and their own. An
@@ -82,44 +70,10 @@ module Home =
         /// A video of a note, playing
         | VideoViewer of VideoPlayer.Model
 
-    /// A picture or video pasted in the compose box, dropped on it or chosen, on its way to the
-    /// account's media servers
-    type Upload = {
-        Id: int
-        /// What it is: its file's name, or "a picture", and its size
-        Label: string
-        /// Why it was not uploaded; None while it is uploading
-        Failure: string option
-    }
-
     type Model = {
         Feed: Feed.Model
-        // The account the compose box writes as: the one it was opened for (a reply, a quote,
-        // the "+" button's), or the one picked in it
-        ComposeAs: AuthorId option
-        ComposeText: string
-        // What was pasted in the compose box, dropped on it or chosen, and is being uploaded, or
-        // could not be
-        Uploads: Upload list
-        NextUploadId: int
-        // Files are dragged over the compose box: it shows they can be dropped
-        DraggingFiles: bool
-        // The files uploaded for the compose box: the note says what each it links to is (imeta)
-        Uploaded: Blossom.BlobDescriptor list
-        // The note the compose box answers, when it is writing a reply
-        ReplyingTo: FeedEvent option
-        // Whether the compose box is shown above the feed, in place of the button that opens it
-        ComposerOpen: bool
-        // The height of the compose box's text, which the user can drag
-        ComposerHeight: float
-        // The "@name" being typed in the compose box, and the authors listed for it
-        Mention: Mentions.State option
-        // Whether the compose box shows how the note will look, as it is typed. Kept for the
-        // next note.
-        ComposerPreview: bool
-        // The bits of proof of work (NIP-13) of the note being written, when they were changed in
-        // the compose box. None: the account's, from Settings > Content.
-        ComposerProofOfWork: int option
+        // The compose box, above the columns while it is open
+        Compose: Compose.Model
         // The columns, the feed's among them, from left to right
         Columns: Column list
         // The id of the next column opened
@@ -168,44 +122,7 @@ module Home =
         | ImageMsg of ImageViewer.Msg
         | VideoMsg of VideoPlayer.Msg
         | ProfileUpdated of byte[] * UserProfile
-        // The "+" button: the compose box opens, to write as the account
-        | OpenComposer of AuthorId
-        // The compose box is to write as another account
-        | ComposeAs of AuthorId
-        | ResizeComposer of height: float
-        | UpdateComposeText of string
-        // Publishes the note or reply and closes the compose box
-        | SendNote
-        // Clears and closes the compose box
-        | CancelCompose
-        // Takes a quoted note (or an article quoted by its address) out of the text
-        | RemoveQuote of Content.ContentPart
-        // Turns the reply back into a note, keeping its text
-        | CancelReply
-        // A note or reply that could not be published goes back into the compose box, which opens,
-        // writing as the account it was to be published as
-        | RestoreDraft of AuthorId * string * FeedEvent option * Blossom.BlobDescriptor list * proofOfWork: int option
-        // A picture or video pasted in the compose box, dropped on it or chosen in the file dialog,
-        // or why it cannot be uploaded, with what it is called then (see ClipboardMedia)
-        | MediaAdded of what: string * Result<ClipboardMedia.Media, string>
-        // Files are dragged over the compose box (true), or were taken away or dropped (false)
-        | FilesDragged of bool
-        // The app's answer: what the server that took the file says of it, or why none did
-        | MediaUploaded of id: int * Result<Blossom.BlobDescriptor, string>
-        // Takes away the message of an upload that failed
-        | DismissUpload of int
-        // The "@name" at the compose box's caret, being typed; None: the caret is at none
-        | MentionTyped of Mentions.Typed option
-        // The arrow keys move the author picked in the list by that many places
-        | MoveMentionChoice of int
-        // Escape closes the list until another "@" is typed
-        | DismissMention
-        // Shows or hides how the note will look
-        | ToggleComposerPreview
-        // The bits of proof of work the note being written gets
-        | SetComposerProofOfWork of bits: int
-        // Stops computing the proof of work of an event, which is then not published
-        | CancelMining of id: int
+        | ComposeMsg of Compose.Msg
 
     type ExternalMsg =
         | NoOp
@@ -313,18 +230,7 @@ module Home =
     /// has its feed there (`withNewAccount`)
     let init () = {
         Feed = Feed.init ()
-        ComposeAs = None
-        ComposeText = ""
-        Uploads = []
-        NextUploadId = 0
-        DraggingFiles = false
-        Uploaded = []
-        ReplyingTo = None
-        ComposerOpen = false
-        ComposerHeight = 130.0
-        Mention = None
-        ComposerPreview = false
-        ComposerProofOfWork = None
+        Compose = Compose.init ()
         Columns = [ { Id = 0; Page = WelcomePage; Back = []; Acting = Feed.Actor.none } ]
         NextColumnId = 1
         Viewer = None
@@ -342,7 +248,7 @@ module Home =
         model.Columns |> List.choose (fun column -> match column.Page with AuthorPage page -> Some (column.Id, page) | _ -> None)
 
     /// The column shown alone, in the whole width, if one is (`Maximized`)
-    let private maximized (model: Model) =
+    let maximized (model: Model) =
         model.Maximized |> Option.filter (fun column -> model.Columns |> List.exists (fun shown -> shown.Id = column))
 
     /// Whether Home wants the sidebar's room for its columns: more than two shown
@@ -351,11 +257,11 @@ module Home =
     /// The account a column acts as, if any
     let accountOf (column: Column) = column.Acting.Account
 
-    let private isAccount (account: AuthorId) (column: Column) =
+    let isAccount (account: AuthorId) (column: Column) =
         column.Acting.Account |> Option.exists (AuthorId.equals account)
 
     /// The page a column shows, then the pages of its Back, the latest first
-    let private pagesIn (column: Column) = column.Page :: column.Back
+    let pagesIn (column: Column) = column.Page :: column.Back
 
     /// Whether a column shows an account's page of the sidebar: its own feed, acting as it, or
     /// one of its pages of the menu
@@ -401,16 +307,6 @@ module Home =
         let feed = Feed.withFeeds (feedsShown model) model.Feed
         if obj.ReferenceEquals(feed, model.Feed) then model else { model with Feed = feed }
 
-    /// The account the compose box writes as when it opens without a reply or a quote: the one
-    /// it wrote as last, while it has its secret key, else the first account that has its key
-    let composeAccount (model: Model) =
-        match model.ComposeAs with
-        | Some account when Feed.canPublishAs account model.Feed -> Some account
-        | _ -> model.Feed.Accounts |> List.tryFind _.CanPublish |> Option.map _.Key
-
-    /// Whether a file pasted in the compose box is still uploading
-    let isUploading (model: Model) = model.Uploads |> List.exists (fun upload -> upload.Failure.IsNone)
-
     /// Whether a column shows a relay's page
     let showsRelay (relay: string) (model: Model) =
         model.Columns |> List.exists (fun column -> match column.Page with RelayPage page -> RelayPage.isShowing relay page | _ -> false)
@@ -440,7 +336,7 @@ module Home =
     /// What a page shows, as a text: two pages that show the same have the same. A column's
     /// controls are made anew when its page shows something else (`pageView`), and App asks for
     /// what the new page shows (`watchChanges`).
-    let private pageKey (page: Page) =
+    let pageKey (page: Page) =
         match page with
         | FeedPage feedOf -> "feed:" + AuthorId.toHex feedOf
         | WelcomePage -> "welcome"
@@ -627,38 +523,6 @@ module Home =
                 else column)
         { model with Columns = columns } |> withFeedShown
 
-    /// What a text quotes, each once, in the order it quotes them: notes, and events by their
-    /// address (naddr). Read as a note is, as Markdown: a link to a note cites it, and quotes nothing.
-    let private quotedIn (text: string) =
-        Markdown.parts (Markdown.parse text)
-        |> List.choose (fun part -> Feed.quoteKey part |> Option.map (fun key -> key, part))
-        |> List.distinctBy (fst >> System.Convert.ToHexString)
-        |> List.map snd
-
-    /// The links of a text that get a preview card and are typed to their end: something
-    /// follows them, a space or a new line. A link being typed is not fetched at each letter.
-    let private finishedPreviewUrls (text: string) =
-        Feed.previewUrlsOf text
-        |> List.filter (fun url -> System.Text.RegularExpressions.Regex.IsMatch(text, System.Text.RegularExpressions.Regex.Escape url + @"\s"))
-
-    let private quotes (eventId: EventId) (text: string) =
-        let key = EventId.toBytes eventId
-        quotedIn text |> List.exists (fun quoted -> Feed.quoteKey quoted = Some key)
-
-    // A reference to a note in a text (NIP-21), with the blank lines or the spaces before it. Not
-    // where a link goes ("[↗](nostr:...)"): the link stays.
-    let private noteReference =
-        System.Text.RegularExpressions.Regex(@"(?:(?:\r?\n)+|[ \t]+)?(?<!\]\()\bnostr:(?:note|nevent|naddr)1\w+\b", System.Text.RegularExpressions.RegexOptions.Compiled)
-
-    /// The text without its references to what it quotes (`quotedIn`'s part)
-    let private withoutQuote (quote: Content.ContentPart) (text: string) =
-        let key = Feed.quoteKey quote
-        noteReference.Replace(text, fun reference ->
-            let written = Content.parseContent (reference.Value.Trim())
-            match written with
-            | [ part ] when key.IsSome && Feed.quoteKey part = key -> ""
-            | _ -> reference.Value)
-
     /// What Home does with what the feed asks, from where what it opens goes: it opens pages,
     /// the viewers and the compose box, and passes the rest on to App
     let rec private afterFeed (placement: Placement) (extMsg: Feed.ExternalMsg) (model: Model) : Model * ExternalMsg list =
@@ -670,14 +534,9 @@ module Home =
                 model, msgs @ more) (model, [])
         // The compose box writes as the account the card acts as
         | Feed.StartReply (account, parent) ->
-            { model with ReplyingTo = Some parent; ComposerOpen = true; ComposeAs = Some account }, [ fromFeed placement extMsg ]
-        // Added under what was written, unless quoted already, with an empty line above it
-        // to write in: the caret starts there
-        | Feed.StartQuote (account, note) when quotes note.Id model.ComposeText ->
-            { model with ComposerOpen = true; ComposeAs = Some account }, []
+            { model with Compose = Compose.startReply account parent model.Compose }, [ fromFeed placement extMsg ]
         | Feed.StartQuote (account, note) ->
-            let text = model.ComposeText.TrimEnd() + "\n\n" + Feed.quoteReference model.Feed note
-            { model with ComposeText = text; ComposerOpen = true; ComposeAs = Some account }, []
+            { model with Compose = Compose.startQuote account note.Id (Feed.quoteReference model.Feed note) model.Compose }, []
         // A card of a column set to act as another account, or as the column's again
         | Feed.ActingChanged (note, account) ->
             match placement with
@@ -768,6 +627,28 @@ module Home =
                 | Feed.LinkOpened _ -> { model with Feed = feed; LinkPlacement = Some placement }
                 | _ -> { model with Feed = feed }
             afterFeed placement extMsg model |> batched
+
+    /// What Home does with what the compose box asks: the feed fetches what its text quotes and
+    /// the preview's links, and App does the rest
+    let rec private afterCompose (extMsg: Compose.ExternalMsg) (model: Model) : Model * ExternalMsg =
+        match extMsg with
+        | Compose.NoOp -> model, NoOp
+        | Compose.PublishNote (account, text, media, proofOfWork) -> model, PublishNote (account, text, media, proofOfWork)
+        | Compose.PublishReply (account, parent, text, media, proofOfWork) -> model, PublishReply (account, parent, text, media, proofOfWork)
+        | Compose.StopMining id -> model, StopMining id
+        | Compose.UploadMedia (account, id, media) -> model, UploadMedia (account, id, media)
+        | Compose.QuotesWanted quotes ->
+            let feed, wanted = Feed.update (Feed.QuotesWanted quotes) model.Feed
+            { model with Feed = feed }, fromFeed AtEnd wanted
+        | Compose.PreviewsWanted urls ->
+            let feed, wanted = Feed.update (Feed.PreviewsWanted urls) model.Feed
+            { model with Feed = feed }, fromFeed AtEnd wanted
+        | Compose.Batch extMsgs ->
+            extMsgs
+            |> List.fold (fun (model, msgs) extMsg ->
+                let model, msg = afterCompose extMsg model
+                model, msgs @ [ msg ]) (model, [])
+            |> batched
 
     let private updateHome (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
@@ -898,1060 +779,18 @@ module Home =
                 | VideoPlayer.Close -> { model with Viewer = None }, NoOp
             | _ -> model, NoOp
 
-
         | ProfileUpdated (authorBytes, profile) ->
             // Forward to Feed's profile cache
             let newFeed, _ = Feed.update (Feed.ProfileUpdated (authorBytes, profile)) model.Feed
             { model with Feed = newFeed }, NoOp
 
-        // A note is signed with the account's secret key: the button is disabled without it
-        | OpenComposer account when not (Feed.canPublishAs account model.Feed) -> model, NoOp
-        | OpenComposer account ->
-            { model with ComposerOpen = true; ComposeAs = Some account }, NoOp
-
-        | ComposeAs account -> { model with ComposeAs = Some account }, NoOp
-
-        | ResizeComposer height ->
-            { model with ComposerHeight = height }, NoOp
-
-        | UpdateComposeText text ->
-            // The notes it quotes that are not loaded are asked for, for their cards
-            let feed, quotesMsg = Feed.update (Feed.QuotesWanted (quotedIn text)) model.Feed
-            // And the preview's link cards, of the links typed to their end
-            let feed, previewsMsg =
-                if model.ComposerPreview then Feed.update (Feed.PreviewsWanted (finishedPreviewUrls text)) feed
-                else feed, Feed.NoOp
-            { model with ComposeText = text; Feed = feed }, fromFeed AtEnd (Feed.Batch [ quotesMsg; previewsMsg ])
-
-        | ToggleComposerPreview ->
-            let shown = not model.ComposerPreview
-            // Opened: its link cards are fetched, the last link's too
-            let feed, extMsg =
-                if shown then Feed.update (Feed.PreviewsWanted (Feed.previewUrlsOf model.ComposeText)) model.Feed
-                else model.Feed, Feed.NoOp
-            { model with ComposerPreview = shown; Feed = feed }, fromFeed AtEnd extMsg
-
-        | RemoveQuote quote ->
-            { model with ComposeText = withoutQuote quote model.ComposeText }, NoOp
-
-        | SendNote ->
-            // Without the blank lines around it, as a quote leaves above itself
-            let text = model.ComposeText.Trim()
-            // A file still uploading would be missing from the note
-            match model.ComposeAs with
-            | Some account when text.Length > 0 && not (isUploading model) && Feed.canPublishAs account model.Feed ->
-                let media = model.Uploaded |> List.filter (fun file -> text.Contains file.Url)
-                let publication =
-                    match model.ReplyingTo with
-                    | Some parent -> PublishReply (account, parent, text, media, model.ComposerProofOfWork)
-                    | None -> PublishNote (account, text, media, model.ComposerProofOfWork)
-                { model with
-                    ComposeText = ""; ReplyingTo = None; ComposerOpen = false; Uploads = []; Uploaded = []; Mention = None
-                    ComposerProofOfWork = None },
-                publication
-            | _ -> model, NoOp
-
-        | CancelCompose ->
-            // An upload still going on is forgotten: its answer finds no upload to finish
-            { model with
-                ComposeText = ""; ReplyingTo = None; ComposerOpen = false; Uploads = []; Uploaded = []; Mention = None
-                ComposerProofOfWork = None },
-            NoOp
-
-        | CancelReply ->
-            { model with ReplyingTo = None }, NoOp
-
-        | RestoreDraft (account, text, replyingTo, media, proofOfWork) ->
-            { model with
-                ComposeText = text; ReplyingTo = replyingTo; ComposerOpen = true; Uploaded = media
-                ComposerProofOfWork = proofOfWork; ComposeAs = Some account },
-            NoOp
-
-        | SetComposerProofOfWork bits ->
-            { model with ComposerProofOfWork = Some (ProofOfWork.clamp bits) }, NoOp
-
-        | CancelMining id ->
-            model, StopMining id
-
-        | MentionTyped None ->
-            { model with Mention = None }, NoOp
-
-        | MentionTyped (Some typed) ->
-            let mention =
-                match model.Mention with
-                // The same "@" typed further: the list starts again from the best match, and
-                // stays closed if Escape closed it
-                | Some mention when mention.Typed.Start = typed.Start ->
-                    { mention with Typed = typed; Selected = (if typed.Query = mention.Typed.Query then mention.Selected else 0) }
-                | _ -> { Mentions.Typed = typed; Selected = 0; Dismissed = false }
-            { model with Mention = Some mention }, NoOp
-
-        | MoveMentionChoice delta ->
-            { model with Mention = model.Mention |> Option.map (fun mention -> { mention with Selected = mention.Selected + delta }) }, NoOp
-
-        | DismissMention ->
-            { model with Mention = model.Mention |> Option.map (fun mention -> { mention with Dismissed = true }) }, NoOp
-
-        | MediaAdded (what, media) ->
-            let id = model.NextUploadId
-            // To the media servers of the account it writes as
-            let upload, extMsg =
-                match media, model.ComposeAs with
-                | Ok media, Some account -> { Id = id; Label = ClipboardMedia.describe media; Failure = None }, UploadMedia (account, id, media)
-                | Ok media, None -> { Id = id; Label = ClipboardMedia.describe media; Failure = Some "There is no account to upload it as." }, NoOp
-                | Error reason, _ -> { Id = id; Label = what; Failure = Some reason }, NoOp
-            { model with Uploads = model.Uploads @ [ upload ]; NextUploadId = id + 1 }, extMsg
-
-        | FilesDragged dragging ->
-            { model with DraggingFiles = dragging }, NoOp
-
-        | MediaUploaded (id, result) ->
-            match model.Uploads |> List.tryFind (fun upload -> upload.Id = id), result with
-            | None, _ -> model, NoOp
-            // Its address goes at the end of the text, on a line of its own
-            | Some _, Ok file ->
-                let text = model.ComposeText.TrimEnd()
-                { model with
-                    ComposeText = (if text = "" then file.Url else text + "\n" + file.Url)
-                    Uploads = model.Uploads |> List.filter (fun upload -> upload.Id <> id)
-                    Uploaded = model.Uploaded @ [ file ] },
-                NoOp
-            | Some _, Error reason ->
-                { model with
-                    Uploads = model.Uploads |> List.map (fun upload -> if upload.Id = id then { upload with Failure = Some reason } else upload) },
-                NoOp
-
-        | DismissUpload id ->
-            { model with Uploads = model.Uploads |> List.filter (fun upload -> upload.Id <> id) }, NoOp
+        | ComposeMsg composeMsg ->
+            let compose, extMsg = Compose.update (fun account -> Feed.canPublishAs account model.Feed) composeMsg model.Compose
+            let model = if obj.ReferenceEquals(compose, model.Compose) then model else { model with Compose = compose }
+            afterCompose extMsg model
 
     /// `updateHome`, after which the feed knows whether its column is open: one that closed drops
     /// its notes
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         let model, extMsg = updateHome msg model
         withFeedShown model, extMsg
-
-    /// What the compose box writes in answer to an event: a reply to a note or a comment (NIP-10,
-    /// NIP-22), a comment on an article (NIP-22)
-    let private answerName (parent: FeedEvent option) =
-        parent |> Option.map (Feed.replyName >> _.ToLowerInvariant()) |> Option.defaultValue "note"
-
-    /// Above the compose box while it writes a reply: the note it answers, or the article's title
-    let private replyBanner (parent: FeedEvent) dispatch =
-        let name =
-            parent.AuthorName
-            |> Option.defaultValue ((NostrService.formatAuthorId parent.Author)[..15] + "...")
-        let excerpt =
-            let oneLine =
-                parent.Article
-                |> Option.bind _.Title
-                |> Option.defaultValue parent.Content
-                |> _.ReplaceLineEndings(" ")
-            if oneLine.Length > 100 then oneLine.Substring(0, 97) + "..." else oneLine
-        let answering = if parent.Kind = Kind.Article then $"Commenting on {name}'s article" else $"Replying to {name}"
-        DockPanel.create [
-            DockPanel.dock Dock.Top
-            DockPanel.margin (Spacing.bottom 8.0)
-            DockPanel.children [
-                Button.create [
-                    Button.dock Dock.Right
-                    Button.content "x"
-                    Button.padding (Thickness(6.0, 0.0))
-                    Button.onClick (fun _ -> dispatch CancelReply)
-                ]
-                TextBlock.create (Attrs.caption @ Attrs.ellipsisText @ [
-                    TextBlock.verticalAlignment VerticalAlignment.Center
-                    TextBlock.text $"↩ {answering}: {excerpt}"
-                ])
-            ]
-        ]
-
-    /// The button that opens the compose box floats in the bottom left corner of the feed
-    let private composeButtonMargin = Thickness 20.0
-    let private composeButtonShadow = BoxShadows(BoxShadow.Parse "0 4 16 0 #A0000000")
-    let private composeButtonSize = 56.0
-
-    // The theme gives a hovered or pressed button its own background: these keep the button's
-    // color. Each button gets them in its own resources, which cannot be shared with another control.
-    let private keepColor (button: Button) =
-        button.Resources["ButtonBackgroundPointerOver"] <- Colors.composeButtonHover
-        button.Resources["ButtonBackgroundPressed"] <- Colors.composeButtonPressed
-        button.Resources["ButtonForegroundPointerOver"] <- Colors.buttonText
-        button.Resources["ButtonForegroundPressed"] <- Colors.buttonText
-
-    let private plusSign = lazy (Geometry.Parse "M 0,9 L 18,9 M 9,0 L 9,18")
-
-    /// Disabled, with the reason, without the account's secret key, as every action that needs it
-    let private composeButton (writer: AuthorId option) (canPublish: bool) dispatch =
-        Border.create [
-            Border.horizontalAlignment HorizontalAlignment.Left
-            Border.verticalAlignment VerticalAlignment.Bottom
-            Border.margin composeButtonMargin
-            Border.cornerRadius (CornerRadius (composeButtonSize / 2.0))
-            Border.boxShadows composeButtonShadow
-            Border.child (
-                Button.create [
-                    Button.width composeButtonSize
-                    Button.height composeButtonSize
-                    Button.padding Spacing.none
-                    Button.cornerRadius (CornerRadius (composeButtonSize / 2.0))
-                    Button.background Colors.composeButton
-                    Button.init keepColor
-                    Button.horizontalContentAlignment HorizontalAlignment.Center
-                    Button.verticalContentAlignment VerticalAlignment.Center
-                    // No account has its secret key here: none could sign it
-                    yield! Common.blockedBy
-                        (if writer.IsNone then Some "No account has its secret key here: none can publish notes."
-                         else Common.needsSecretKey canPublish "publish notes")
-                        "New note"
-                    Button.onClick ((fun _ -> writer |> Option.iter (OpenComposer >> dispatch)), SubPatchOptions.OnChangeOf (writer |> Option.map AuthorId.toHex |> Option.defaultValue ""))
-                    Button.content (
-                        Path.create [
-                            Path.data plusSign.Value
-                            Path.stroke Colors.buttonText
-                            Path.strokeThickness 3.0
-                            Path.strokeLineCap PenLineCap.Round
-                        ]
-                    )
-                ]
-            )
-        ]
-
-    // The compose box's text is as tall as the model says, and the box grows around it with what
-    // it shows besides: the note it answers, the notes it quotes. The bar along its bottom edge
-    // resizes the text:
-    // while it is dragged the text follows the pointer, and the height it ends at goes to the model.
-    let private composerName = "composer"
-    let private composerTextName = "composer-text"
-    let private minComposerHeight = 60.0
-    // Of the window's height, so the feed stays in view
-    let private maxComposerShare = 0.7
-
-    /// A drag of the resize bar: where the pointer and the text's height started
-    type private Resize = { StartY: float; StartHeight: float }
-
-    let private resizeCursor = lazy (new Cursor(StandardCursorType.SizeNorthSouth))
-
-    let private named (name: string) (controls: seq<Visual>) =
-        controls |> Seq.tryPick (function :? Border as border when border.Name = name -> Some border | _ -> None)
-
-    /// The text the bar resizes, in the compose box the bar is in
-    let private composerOf (bar: Border) =
-        bar.GetVisualAncestors () |> named composerName
-        |> Option.bind (fun composer -> composer.GetVisualDescendants () |> named composerTextName)
-
-    // In the window, so the bar moving with the box does not change it
-    let private pointerY (e: PointerEventArgs) (bar: Border) =
-        (e.GetPosition (TopLevel.GetTopLevel bar)).Y
-
-    let private resizeBar dispatch =
-        let finish (bar: Border) =
-            match bar.Tag, composerOf bar with
-            | :? Resize, Some composer ->
-                bar.Tag <- null
-                dispatch (ResizeComposer composer.Height)
-            | _ -> bar.Tag <- null
-        Border.create [
-            Border.dock Dock.Bottom
-            Border.height 14.0
-            // Transparent rather than none, so the whole bar takes the pointer
-            Border.background Brushes.Transparent
-            Border.cursor resizeCursor.Value
-            ToolTip.tip "Drag to resize"
-            Border.onPointerPressed (fun e ->
-                match e.Source with
-                | :? Border as bar when e.GetCurrentPoint(bar).Properties.IsLeftButtonPressed ->
-                    composerOf bar
-                    |> Option.iter (fun composer ->
-                        bar.Tag <- box { StartY = pointerY e bar; StartHeight = composer.Bounds.Height }
-                        e.Pointer.Capture bar
-                        e.Handled <- true)
-                | _ -> ())
-            Border.onPointerMoved (fun e ->
-                match e.Source with
-                | :? Border as bar ->
-                    match bar.Tag, composerOf bar with
-                    | :? Resize as resize, Some composer ->
-                        let maxHeight = max minComposerHeight ((TopLevel.GetTopLevel bar).Bounds.Height * maxComposerShare)
-                        let height = resize.StartHeight + pointerY e bar - resize.StartY
-                        composer.Height <- height |> max minComposerHeight |> min maxHeight
-                    | _ -> ()
-                | _ -> ())
-            Border.onPointerReleased (fun e ->
-                match e.Source with
-                | :? Border as bar ->
-                    finish bar
-                    e.Pointer.Capture null
-                | _ -> ())
-            Border.onPointerCaptureLost (fun e ->
-                match e.Source with
-                | :? Border as bar -> finish bar
-                | _ -> ())
-            Border.child (
-                // The handle, drawn only: the bar takes the pointer
-                Border.create [
-                    Border.width 40.0
-                    Border.height 4.0
-                    Border.cornerRadius (CornerRadius 2.0)
-                    Border.background Colors.mutedText
-                    Border.horizontalAlignment HorizontalAlignment.Center
-                    Border.verticalAlignment VerticalAlignment.Center
-                    Border.isHitTestVisible false
-                ]
-            )
-        ]
-
-    /// A note the compose box's text quotes (or an event, by its address): its short card, and a
-    /// button that takes it out of the text
-    let private quotePreview (store: DomainStore) (model: Model) dispatch (quote: Content.ContentPart) : IView =
-        let quoted = Feed.quoteKey quote |> Option.bind (fun key -> model.Feed.EventCache |> Map.tryFind key)
-        DockPanel.create [
-            DockPanel.children [
-                Button.create [
-                    Button.dock Dock.Right
-                    Button.verticalAlignment VerticalAlignment.Top
-                    Button.margin (Thickness(6.0, 2.0, 0.0, 0.0))
-                    Button.padding (Thickness(6.0, 0.0))
-                    Button.content "x"
-                    ToolTip.tip "Do not quote it"
-                    // The cards shift as one is taken out: the handler follows the quote
-                    Button.onClick (
-                        (fun _ -> dispatch (RemoveQuote quote)),
-                        SubPatchOptions.OnChangeOf (Feed.quoteKey quote |> Option.map System.Convert.ToHexString))
-                ]
-                Feed.shortQuoteCard (Feed.profileOf store model.Feed) quoted quote 2
-            ]
-        ]
-
-    // Text that starts a sentence
-    let private capitalized (text: string) =
-        if text = "" then text else string (System.Char.ToUpperInvariant text[0]) + text.Substring 1
-
-    /// A file pasted in the compose box: uploading, or why it was not uploaded, with an × that
-    /// takes the message away
-    let private uploadLine (upload: Upload) dispatch : IView =
-        match upload.Failure with
-        | None ->
-            TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [ TextBlock.text $"Uploading: {upload.Label}…" ])
-        | Some reason ->
-            DockPanel.create [
-                DockPanel.children [
-                    Button.create [
-                        Button.dock Dock.Right
-                        Button.content "✕"
-                        Button.padding (Thickness(6.0, 0.0))
-                        Button.verticalAlignment VerticalAlignment.Top
-                        Button.background Brushes.Transparent
-                        ToolTip.tip "Dismiss"
-                        Button.onClick (fun _ -> dispatch (DismissUpload upload.Id))
-                    ]
-                    // Not Attrs.caption, which has a foreground: of two, a patch keeps the first
-                    TextBlock.create (Attrs.wrappedText @ [
-                        TextBlock.fontSize FontSizes.small
-                        TextBlock.foreground Colors.error
-                        TextBlock.text $"Not uploaded: {upload.Label}. {capitalized (reason.TrimEnd '.')}."
-                    ])
-                ]
-            ]
-
-    /// The authors listed for the "@name" being typed, each with the reference choosing them puts
-    /// in the text, and the one picked. None listed once Escape closed the list.
-    let private mentionChoices (store: DomainStore) (model: Model) (writeRelaysOf: AuthorId -> string list) =
-        match model.Mention with
-        | Some mention when not mention.Dismissed ->
-            // The followed first: those of the account it writes as
-            let writer = Feed.actingAs (Feed.Actor.ofAccount model.ComposeAs) model.Feed
-            let isFollowed = Feed.follows writer
-            let shown =
-                Feed.knownProfiles store model.Feed
-                |> Mentions.suggestions isFollowed mention.Typed.Query
-                |> List.map (fun profile ->
-                    // With the picture the settings show
-                    Feed.profileOf store model.Feed profile.AuthorId |> Option.defaultValue profile,
-                    Mentions.reference (writeRelaysOf profile.AuthorId) profile.AuthorId)
-            // The arrows go round the list
-            let count = max 1 shown.Length
-            shown, ((mention.Selected % count) + count) % count
-        | _ -> [], 0
-
-    // A preview taller than this scrolls: the feed under the compose box stays in view
-    let private maxPreviewHeight = 360.0
-
-    /// The note as it will look, drawn by the feed's own card from the text as it is typed, as
-    /// `account` (the account shown) would publish it. It is not a note yet, and takes no clicks:
-    /// a click on a card opens its thread.
-    let private composePreview (store: DomainStore) (model: Model) (account: AuthorId option) dispatch : IView =
-        // Sent trimmed
-        let text = model.ComposeText.Trim()
-        let card : IView option =
-            match account with
-            | Some author when model.ComposerPreview && text <> "" ->
-                let draft : FeedEvent = {
-                    Id = EventId (Array.zeroCreate 32)
-                    Author = author
-                    AuthorName = None
-                    Content = text
-                    CreatedAt = System.DateTime.UtcNow
-                    Kind = Kind.Text
-                    ReplyTo = model.ReplyingTo |> Option.map _.Id
-                    Relays = []
-                    RawJson = ""
-                    ProofOfWork = None
-                    // What the note will say of the files uploaded for it
-                    Media = model.Uploaded |> List.map Blossom.imetaTag |> Content.mediaOf
-                    // The app writes no custom emoji yet
-                    Emoji = Map.empty
-                    Hashtags = []
-                    Root = None
-                    Article = None
-                    ReplyToAddress = None
-                    RootAddress = None
-                    RepostedAddress = None }
-                let row = Feed.feedRow store (Feed.actingAs (Feed.Actor.ofAccount (Some author)) model.Feed) draft
-                // The authors it mentions by name: the row has only those of the feed's cache,
-                // and a mention can be chosen among the store's
-                let profiles =
-                    Content.parseContent text
-                    |> List.choose (function Content.MentionPart (mentioned, _) -> Some mentioned | _ -> None)
-                    |> List.fold (fun profiles mentioned ->
-                        match Feed.profileOf store model.Feed mentioned with
-                        | Some profile -> Map.add (AuthorId.toBytes mentioned) profile profiles
-                        | None -> profiles) row.Profiles
-                // In place of the note's buttons
-                let bar =
-                    TextBlock.create (Attrs.tinyText @ [
-                        TextBlock.text $"Preview of your {answerName model.ReplyingTo}"
-                    ])
-                Some (Feed.noteCard (FeedMsg >> dispatch) { row with Profiles = profiles } 0 row.Author (Some bar) draft)
-            | _ -> None
-        Border.create [
-            Border.dock Dock.Bottom
-            Border.margin (Thickness(0.0, 8.0, 0.0, 0.0))
-            Border.isVisible model.ComposerPreview
-            Border.child (
-                ScrollViewer.create [
-                    ScrollViewer.maxHeight maxPreviewHeight
-                    // So the wheel scrolls it over the card, which takes no pointer
-                    ScrollViewer.background Brushes.Transparent
-                    ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Auto
-                    ScrollViewer.content (
-                        match card with
-                        | Some card -> Border.create [ Border.isHitTestVisible false; Border.child card ] :> IView
-                        | None ->
-                            TextBlock.create (Attrs.caption @ [
-                                TextBlock.margin (Thickness(0.0, 4.0))
-                                TextBlock.text "The note shows here as you type it."
-                            ]))
-                ])
-        ]
-
-    /// Files dropped on the compose box are uploaded as if pasted (`ClipboardMedia.attach`), and
-    /// while files are dragged over it, it says they can be dropped (`FilesDragged`). Other things
-    /// dragged, such as text, are refused. The drag events start at the control under the
-    /// pointer, the text box's too, and bubble up to the compose box: it hears them even when a
-    /// control under the pointer handled them.
-    let private acceptFileDrops (composer: Border) dispatch =
-        DragDrop.SetAllowDrop(composer, true)
-        let hasFiles (e: DragEventArgs) = e.DataTransfer.Contains DataFormat.File
-        let effectFor (e: DragEventArgs) = if hasFiles e then DragDropEffects.Copy else DragDropEffects.None
-        let handle (routedEvent: Interactivity.RoutedEvent<DragEventArgs>) (react: DragEventArgs -> unit) =
-            composer.AddHandler(routedEvent, System.EventHandler<DragEventArgs>(fun _ e -> react e), Interactivity.RoutingStrategies.Bubble, true)
-        handle DragDrop.DragEnterEvent (fun e ->
-            e.DragEffects <- effectFor e
-            if hasFiles e then dispatch (FilesDragged true))
-        handle DragDrop.DragOverEvent (fun e -> e.DragEffects <- effectFor e)
-        // Also when the pointer goes from one control of the compose box to another: the next
-        // control's DragEnter follows at once
-        handle DragDrop.DragLeaveEvent (fun _ -> dispatch (FilesDragged false))
-        handle DragDrop.DropEvent (fun e ->
-            dispatch (FilesDragged false)
-            e.DragEffects <- effectFor e
-            if hasFiles e then
-                e.Handled <- true
-                match e.DataTransfer.TryGetFiles() with
-                | NonNull files -> ClipboardMedia.attach files (MediaAdded >> dispatch) |> ignore
-                | Null -> ())
-
-    /// Over the compose box while files are dragged over it. It takes no pointer: the controls
-    /// under it still receive the drop, and hand it to the compose box.
-    let private dropHint (model: Model) : IView =
-        Border.create [
-            Border.isVisible model.DraggingFiles
-            Border.isHitTestVisible false
-            Border.cornerRadius Radius.medium
-            Border.borderThickness (Thickness 2.0)
-            Border.borderBrush Colors.primaryButton
-            Border.background Colors.dropHintBackground
-            Border.child (
-                TextBlock.create [
-                    TextBlock.text "Drop pictures or videos to upload them"
-                    TextBlock.fontSize FontSizes.medium
-                    TextBlock.horizontalAlignment HorizontalAlignment.Center
-                    TextBlock.verticalAlignment VerticalAlignment.Center
-                ])
-        ]
-
-    /// The button that chooses pictures or videos to upload in a file dialog (the desktop's own,
-    /// through its file chooser portal on Linux). Uploads are signed with the account's secret key.
-    let private attachButton (canPublish: bool) dispatch : IView =
-        Button.create [
-            Button.dock Dock.Left
-            Button.margin (Thickness(0.0, 0.0, 8.0, 0.0))
-            Button.content "Attach"
-            yield! Common.blockedBy (Common.needsSecretKey canPublish "upload files")
-                "Upload pictures or videos from your disk. You can also paste them, or drop them on the compose box."
-            Button.onClick (fun e ->
-                match e.Source with
-                | :? Visual as button ->
-                    match TopLevel.GetTopLevel button with
-                    | NonNull window -> ClipboardMedia.pick window.StorageProvider (MediaAdded >> dispatch) |> ignore
-                    | Null -> ()
-                | _ -> ())
-        ]
-
-    /// The bits of proof of work (NIP-13) the note being written gets: the account's, from
-    /// Settings > Content, unless changed here for this note
-    let private proofOfWorkChoice (model: Model) (defaultBits: int) (canPublish: bool) dispatch : IView =
-        StackPanel.create [
-            StackPanel.dock Dock.Left
-            StackPanel.orientation Orientation.Horizontal
-            StackPanel.spacing 6.0
-            StackPanel.margin (Thickness(8.0, 0.0, 0.0, 0.0))
-            StackPanel.verticalAlignment VerticalAlignment.Center
-            // The tooltip shows over the gap between the label and the box too
-            StackPanel.background Brushes.Transparent
-            ToolTip.tip $"Proof of work (NIP-13): the note's id starts with this many zero bits. Each bit doubles the time it takes to compute. 0 gives none. The account's is {defaultBits}, in its Settings > Publishing."
-            StackPanel.children [
-                TextBlock.create (Attrs.caption @ [
-                    TextBlock.verticalAlignment VerticalAlignment.Center
-                    TextBlock.text "PoW"
-                ])
-                Common.proofOfWorkInput
-                    (model.ComposerProofOfWork |> Option.defaultValue defaultBits)
-                    canPublish
-                    (SetComposerProofOfWork >> dispatch)
-            ]
-        ]
-
-    /// The events whose proof of work is being computed before they are published, each with
-    /// a button that stops it
-    let private miningView (mining: Mining list) dispatch : IView =
-        StackPanel.create [
-            Grid.row 1
-            StackPanel.spacing 6.0
-            StackPanel.margin (Spacing.bottom 10.0)
-            StackPanel.children [
-                for work in mining ->
-                    Border.create (Attrs.card @ [
-                        Border.child (
-                            DockPanel.create [
-                                DockPanel.children [
-                                    Button.create [
-                                        Button.dock Dock.Right
-                                        Button.margin (Thickness(10.0, 0.0, 0.0, 0.0))
-                                        Button.content "Cancel"
-                                        ToolTip.tip "Stops computing it: it is not published"
-                                        Button.onClick (fun _ -> dispatch (CancelMining work.Id))
-                                    ]
-                                    StackPanel.create [
-                                        StackPanel.spacing 6.0
-                                        StackPanel.verticalAlignment VerticalAlignment.Center
-                                        StackPanel.children [
-                                            TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [
-                                                TextBlock.text $"{work.What}: computing its proof of work ({work.Bits} bits) before publishing it…"
-                                            ])
-                                            ProgressBar.create [ ProgressBar.isIndeterminate true ]
-                                        ]
-                                    ]
-                                ]
-                            ]
-                        )
-                    ])
-            ]
-        ]
-
-    /// At the top of the compose box, whom it writes as: the account's picture and name, which a
-    /// click changes for another account's, while there are several. One without its secret key
-    /// is shown, disabled with the reason.
-    let private composeAsChoice (store: DomainStore) (model: Model) dispatch : IView =
-        let accounts = model.Feed.Accounts
-        let pictureOf (account: Feed.AccountView) size =
-            Feed.profilePicture size (Some account.Key) (Feed.profileOf store model.Feed account.Key) []
-        let current = model.ComposeAs |> Option.bind (fun account -> Feed.accountView account model.Feed)
-        // A component keeps what it was made with: the accounts and the one chosen are its key
-        let key =
-            let named = accounts |> List.map (fun account -> $"{AuthorId.toHex account.Key}:{account.Name}:{account.Picture}:{account.CanPublish}")
-            "compose-as:" + String.concat "," (Option.toList (current |> Option.map (_.Key >> AuthorId.toHex)) @ named)
-        Avalonia.FuncUI.Component.create (key, fun context ->
-            let isOpen = context.useState false
-            let label (account: Feed.AccountView) =
-                StackPanel.create [
-                    StackPanel.orientation Orientation.Horizontal
-                    StackPanel.spacing 8.0
-                    StackPanel.children [
-                        pictureOf account 22.0
-                        TextBlock.create (Attrs.ellipsisText @ [
-                            TextBlock.verticalAlignment VerticalAlignment.Center
-                            TextBlock.text account.Name
-                        ])
-                    ]
-                ]
-            DockPanel.create [
-                DockPanel.dock Dock.Top
-                DockPanel.margin (Spacing.bottom 8.0)
-                DockPanel.children [
-                    TextBlock.create (Attrs.caption @ [
-                        TextBlock.dock Dock.Left
-                        TextBlock.verticalAlignment VerticalAlignment.Center
-                        TextBlock.margin (Thickness(0.0, 0.0, 8.0, 0.0))
-                        TextBlock.text "As"
-                    ])
-                    Panel.create [
-                        Panel.horizontalAlignment HorizontalAlignment.Left
-                        Panel.children [
-                            Button.create [
-                                Button.padding (Thickness(6.0, 3.0))
-                                Button.isEnabled (accounts.Length > 1)
-                                ToolTip.tip "The account the note is published as. A click chooses another."
-                                Button.onClick (fun _ -> isOpen.Set true)
-                                Button.content (
-                                    StackPanel.create [
-                                        StackPanel.orientation Orientation.Horizontal
-                                        StackPanel.spacing 8.0
-                                        StackPanel.children [
-                                            match current with
-                                            | Some account -> label account
-                                            | None -> TextBlock.create [ TextBlock.text "No account" ]
-                                            TextBlock.create (Attrs.caption @ [
-                                                TextBlock.verticalAlignment VerticalAlignment.Center
-                                                TextBlock.isVisible (accounts.Length > 1)
-                                                TextBlock.text "▾"
-                                            ])
-                                        ]
-                                    ])
-                            ]
-                            Popup.create [
-                                Popup.isOpen isOpen.Current
-                                Popup.onClosed (fun _ -> isOpen.Set false)
-                                Popup.isLightDismissEnabled true
-                                // Drawn in the window, as the mentions' list: a popup window of its
-                                // own is placed by screen coordinates, which XWayland reports wrong
-                                Popup.shouldUseOverlayLayer true
-                                Popup.placement PlacementMode.BottomEdgeAlignedLeft
-                                Popup.child (
-                                    Border.create [
-                                        Border.background Colors.popupBackground
-                                        Border.borderBrush Colors.borderColor
-                                        Border.borderThickness 1.0
-                                        Border.cornerRadius Radius.medium
-                                        Border.padding 6.0
-                                        Border.child (
-                                            StackPanel.create [
-                                                StackPanel.spacing 2.0
-                                                StackPanel.minWidth 220.0
-                                                StackPanel.children [
-                                                    for account in accounts ->
-                                                        let chosen = current |> Option.exists (fun shown -> AuthorId.equals shown.Key account.Key)
-                                                        Button.create [
-                                                            Button.horizontalAlignment HorizontalAlignment.Stretch
-                                                            Button.horizontalContentAlignment HorizontalAlignment.Left
-                                                            Button.padding (Thickness(8.0, 4.0))
-                                                            Button.background (if chosen then Colors.primaryButton else Brushes.Transparent :> IBrush)
-                                                            yield! Common.blockedBy (Common.needsSecretKey account.CanPublish "publish notes") account.Name
-                                                            Button.onClick (fun _ ->
-                                                                isOpen.Set false
-                                                                dispatch (ComposeAs account.Key))
-                                                            Button.content (label account)
-                                                        ]
-                                                ]
-                                            ])
-                                    ])
-                            ]
-                        ]
-                    ]
-                ]
-            ]) :> IView
-
-    let private composeAreaView (store: DomainStore) (model: Model) (canPublish: bool) (defaultProofOfWork: int) (account: AuthorId option) (writeRelaysOf: AuthorId -> string list) dispatch =
-        let answer = answerName model.ReplyingTo
-        let mentioned, picked = mentionChoices store model writeRelaysOf
-        Border.create [
-            Grid.row 0
-            Border.name composerName
-            Border.margin (Spacing.bottom 10.0)
-            // No bottom padding: the resize bar is the bottom edge
-            Border.padding (Thickness(10.0, 10.0, 10.0, 0.0))
-            Border.cornerRadius Radius.medium
-            Border.background Colors.cardBackground
-            // In the color of the account it writes as, while there are several
-            Border.borderThickness 2.0
-            Border.borderBrush (
-                match account with
-                | Some account when model.Feed.Accounts.Length > 1 -> Feed.colorIn model.Feed.Accounts account
-                | _ -> Brushes.Transparent)
-            Border.init (fun composer -> acceptFileDrops composer dispatch)
-            Border.child (
-                // The compose box, and over it, while files are dragged over it, what they will do
-                Panel.create [
-                    Panel.children [
-                        DockPanel.create [
-                            DockPanel.children [
-                                composeAsChoice store model dispatch
-                                resizeBar dispatch
-                                DockPanel.create [
-                                    DockPanel.dock Dock.Bottom
-                                    DockPanel.margin (Thickness(0.0, 10.0, 0.0, 0.0))
-                                    DockPanel.children [
-                                        attachButton canPublish dispatch
-                                        Button.create [
-                                            Button.dock Dock.Left
-                                            Button.content (if model.ComposerPreview then "Hide preview" else "Preview")
-                                            ToolTip.tip "How the note will look, as you type it"
-                                            Button.onClick (fun _ -> dispatch ToggleComposerPreview)
-                                        ]
-                                        proofOfWorkChoice model defaultProofOfWork canPublish dispatch
-                                        StackPanel.create [
-                                            StackPanel.orientation Orientation.Horizontal
-                                            StackPanel.horizontalAlignment HorizontalAlignment.Right
-                                            StackPanel.children [
-                                                Button.create [
-                                                    Button.content "Cancel"
-                                                    Button.margin (Thickness(0.0, 0.0, 10.0, 0.0))
-                                                    Button.onClick (fun _ -> dispatch CancelCompose)
-                                                ]
-                                                Button.create (Attrs.primaryButton @ [
-                                                    Button.content $"Send {answer}"
-                                                    // A file still uploading would be missing from the note
-                                                    yield! Common.blockedUntil (Common.needsSecretKey canPublish "publish notes")
-                                                        (model.ComposeText.Trim().Length > 0 && not (isUploading model))
-                                                        "Sign it and publish it on your relays"
-                                                    Button.onClick (fun _ -> dispatch SendNote)
-                                                ])
-                                            ]
-                                        ]
-                                    ]
-                                ]
-                                // Over the buttons, the note as it will look. Always there, hidden unless
-                                // asked for: the text box after it keeps its place, and its caret.
-                                composePreview store model account dispatch
-                                // Under the text, the notes it quotes. Always there, hidden without any:
-                                // the text box after it keeps its place, and its caret.
-                                let quoted = quotedIn model.ComposeText
-                                StackPanel.create [
-                                    StackPanel.dock Dock.Bottom
-                                    StackPanel.spacing 4.0
-                                    StackPanel.margin (Thickness(0.0, 6.0, 0.0, 0.0))
-                                    StackPanel.isVisible (not quoted.IsEmpty)
-                                    StackPanel.children [ for quote in quoted -> quotePreview store model dispatch quote ]
-                                ]
-                                // The files pasted that are uploading, or were not uploaded. Always there too.
-                                StackPanel.create [
-                                    StackPanel.dock Dock.Bottom
-                                    StackPanel.spacing 4.0
-                                    StackPanel.margin (Thickness(0.0, 6.0, 0.0, 0.0))
-                                    StackPanel.isVisible (not model.Uploads.IsEmpty)
-                                    StackPanel.children [ for upload in model.Uploads -> uploadLine upload dispatch ]
-                                ]
-                                match model.ReplyingTo with
-                                | Some parent -> replyBanner parent dispatch
-                                | None -> ()
-                                // As tall as the model says: the bar resizes it
-                                Border.create [
-                                    Border.name composerTextName
-                                    Border.height model.ComposerHeight
-                                    Border.child (
-                                        // The text, and the list of authors for the "@name" being typed (see
-                                        // Mentions), which the popup shows under the "@"
-                                        Panel.create [
-                                            Panel.children [
-                                                TextBox.create [
-                                                    TextBox.acceptsReturn true
-                                                    TextBox.textWrapping TextWrapping.Wrap
-                                                    TextBox.verticalContentAlignment VerticalAlignment.Top
-                                                    TextBox.placeHolderText (if model.ReplyingTo.IsSome then $"Write your {answer}..." else "Type your message here...")
-                                                    TextBox.text model.ComposeText
-                                                    TextBox.onTextChanged (UpdateComposeText >> dispatch)
-                                                    // What the keys act on while the list is shown
-                                                    TextBox.tag (nonNull (box ({ Choices = List.map snd mentioned; Selected = picked } : Mentions.Menu)))
-                                                    TextBox.init (fun textBox ->
-                                                        // The compose box is created each time it opens: typing can start at once
-                                                        textBox.Loaded.Add (fun _ -> textBox.Focus () |> ignore)
-                                                        // The box pastes text only: a picture or video is uploaded, and its
-                                                        // address added to the text
-                                                        textBox.PastingFromClipboard.Add (fun e ->
-                                                            match TopLevel.GetTopLevel textBox |> Option.ofObj |> Option.bind (fun top -> Option.ofObj top.Clipboard) with
-                                                            | Some clipboard ->
-                                                                e.Handled <- true
-                                                                ClipboardMedia.paste clipboard textBox (MediaAdded >> dispatch) |> ignore
-                                                            | None -> ())
-                                                        Mentions.watch textBox (MentionTyped >> dispatch) (MoveMentionChoice >> dispatch) (fun () -> dispatch DismissMention))
-                                                ]
-                                                Popup.create [
-                                                    Popup.isOpen (not mentioned.IsEmpty)
-                                                    // Drawn in the window: a popup window of its own is placed by
-                                                    // screen coordinates, which XWayland reports wrong, and was
-                                                    // squeezed to a few pixels to fit the screen it thought it was in
-                                                    Popup.shouldUseOverlayLayer true
-                                                    // By the "@": Mentions.watch places its rectangle, and puts the
-                                                    // list under or above it, as tall as the room there
-                                                    Popup.placement PlacementMode.AnchorAndGravity
-                                                    Popup.placementAnchor PopupAnchor.BottomLeft
-                                                    Popup.placementGravity PopupGravity.BottomRight
-                                                    // Kept in the window from side to side
-                                                    Popup.placementConstraintAdjustment PopupPositionerConstraintAdjustment.SlideX
-                                                    Popup.child (Mentions.listView (Feed.follows (Feed.actingAs (Feed.Actor.ofAccount model.ComposeAs) model.Feed)) mentioned picked)
-                                                ]
-                                            ]
-                                        ])
-                                ]
-                            ]
-                        ]
-                        dropHint model
-                    ]
-                ]
-            )
-        ]
-
-    /// A feed's head: a column's (`frame`). Another author's feed than the column's account's
-    /// is named after them.
-    let private feedHeaderView (store: DomainStore) (model: Model) (feedOf: AuthorId) (column: Column) (frame: Common.ColumnFrame) : IView =
-        let count = Feed.feedList feedOf model.Feed |> Option.map _.Events.Length |> Option.defaultValue 0
-        let title =
-            if isAccount feedOf column then $"Feed ({count})"
-            else
-                let name =
-                    Feed.profileOf store model.Feed feedOf
-                    |> Option.bind Feed.profileName
-                    |> Option.defaultValue ((NostrService.formatAuthorId feedOf)[..15] + "...")
-                $"Feed of {name} ({count})"
-        Common.columnHeader title [] frame
-
-    /// What an author's or a relay's page shows of an account's lists, and whether they can change
-    type AccountLists = {
-        /// Why the follow list cannot change now, if it cannot: an author's page disables Follow
-        FollowBlocked: string option
-        /// The account's relay list
-        Relays: RelayList.Relay list
-        /// Why the relay list cannot change now, if it cannot: a relay's page disables its button
-        RelaysBlocked: string option
-        /// Why the mute list cannot change now, if it cannot: an author's page disables Mute
-        MuteBlocked: string option
-    }
-
-    /// The columns share Home's width, each no narrower than this share of it: more than fit so
-    /// scroll sideways
-    let private columnMinShare = 0.3
-
-    // The room between two columns, with a line down its middle: wide enough that a column's ✕
-    // reads as its own, not as the next column's, whose title starts right after the line
-    let private columnGap = 28.0
-
-    let private stripLayout : VirtualList.StripLayout = {
-        Gap = columnGap
-        Line = Colors.borderColor
-        MinShare = columnMinShare
-        // A column is dragged by its header
-        Handle = Common.columnHandle
-        Background = Colors.contentBackground
-    }
-
-    /// Scrolls the columns to show this one, once it is laid out
-    let private bringIntoView (column: Control) =
-        let bring () =
-            Avalonia.Threading.Dispatcher.UIThread.Post((fun () -> column.BringIntoView() |> ignore), Avalonia.Threading.DispatcherPriority.Background)
-        if column.IsLoaded then bring ()
-        else
-            let loaded : System.IDisposable option ref = ref None
-            loaded.Value <- Some (column.Loaded.Subscribe(fun _ ->
-                loaded.Value |> Option.iter _.Dispose()
-                bring ()))
-
-    /// A column scrolls into view when this number grows past what it was, and when it is made
-    /// with a number above 0: the last column opened, or found open already (`Revealed`)
-    let private revealed (request: int) : IAttr<Border> =
-        AttrBuilder<Border>.CreateProperty<int>(
-            "Home.revealed",
-            request,
-            ValueNone,
-            ValueSome (fun (column: Border, request: int) -> if request > 0 then bringIntoView column),
-            ValueNone,
-            fun () -> 0)
-
-    /// A column of the strip: its controls are kept by its key, whatever opens, closes or moves
-    /// beside it, and wherever it is dragged
-    type private ColumnRow = { Key: string; View: IView<Border> }
-
-    /// A column's frame: whether it scrolls into view now. The strip gives it its width and the
-    /// line that parts it from the next.
-    let private columnFrame (key: string) (reveal: int) (content: IView) : ColumnRow =
-        { Key = key
-          View =
-            Border.create [
-                // Under the column only while it is dragged over the others
-                Border.background Colors.contentBackground
-                revealed reveal
-                Border.child content
-            ] }
-
-    /// The account a column acts as, as its head shows it, while there are several accounts
-    let private columnAccount (store: DomainStore) (model: Model) (column: Column) : Common.ColumnAccount option =
-        match accountOf column with
-        | Some account when model.Feed.Accounts.Length > 1 ->
-            let view = Feed.accountView account model.Feed
-            let profile = Feed.profileOf store model.Feed account
-            Some {
-                Name = view |> Option.map _.Name |> Option.defaultValue ((NostrService.formatAuthorId account)[..15] + "...")
-                Color = Feed.colorIn model.Feed.Accounts account
-                Picture = Feed.profilePicture 22.0 (Some account) profile [] }
-        | _ -> None
-
-    /// What a column's head has besides its title (`Common.ColumnFrame`): its ✕, the button
-    /// that shows it alone, while there are others, and the account it acts as
-    let private frameOf (store: DomainStore) (model: Model) dispatch (column: Column) : Common.ColumnFrame =
-        { OnClose = fun () -> dispatch (CloseColumn column.Id)
-          CanMaximize = model.Columns.Length > 1
-          Maximized = maximized model = Some column.Id
-          OnMaximize = fun () -> dispatch (ToggleMaximized column.Id)
-          CanGoBack = not column.Back.IsEmpty
-          OnBack = fun () -> dispatch (GoBack column.Id)
-          Account = columnAccount store model column }
-
-    let private noLists : AccountLists = { FollowBlocked = None; Relays = []; RelaysBlocked = None; MuteBlocked = None }
-
-    let private pageView (store: DomainStore) (model: Model) (appRelays: RelayConfig list) (listsOf: AuthorId -> AccountLists) (welcome: IView option) (menuPage: Feed.Model -> AuthorId -> AppPage -> Common.ColumnFrame -> IView) (appSettings: Common.ColumnFrame -> IView) dispatch (column: Column) : IView =
-        let feedDispatch feedMsg = dispatch (ColumnFeedMsg (column.Id, feedMsg))
-        let frame = frameOf store model dispatch column
-        // Its cards act as its account, or as the one each is set to
-        let feed = Feed.actingAs column.Acting model.Feed
-        let account = accountOf column
-        let lists = account |> Option.map listsOf |> Option.defaultValue noLists
-        let followed = Feed.acting feed |> Option.map _.Followed |> Option.defaultValue Set.empty
-        match column.Page with
-        | FeedPage feedOf ->
-            DockPanel.create [
-                DockPanel.children [
-                    feedHeaderView store model feedOf column frame
-                    Feed.view store feed feedOf feedDispatch
-                ]
-            ]
-        | WelcomePage ->
-            DockPanel.create [
-                DockPanel.children [
-                    Common.columnHeader "Welcome" [] frame
-                    match welcome with
-                    | Some welcome -> welcome
-                    | None -> ()
-                ]
-            ]
-        | ThreadPage thread -> Thread.view store feed thread frame feedDispatch (fun msg -> dispatch (ThreadMsg (column.Id, msg)))
-        | AuthorPage page -> Author.view store feed followed lists.FollowBlocked lists.MuteBlocked page frame feedDispatch (fun msg -> dispatch (AuthorMsg (column.Id, msg)))
-        | RelayPage page -> RelayPage.view store feed appRelays lists.Relays lists.RelaysBlocked page frame feedDispatch (fun msg -> dispatch (RelayMsg (column.Id, msg)))
-        | NotesPage page -> NoteList.view store feed page frame feedDispatch (fun msg -> dispatch (NotesMsg (column.Id, msg)))
-        | ListPage page -> ListPage.view store feed followed account page frame feedDispatch (fun msg -> dispatch (ListMsg (column.Id, msg)))
-        | InfoPage ->
-            EventInfo.view store feed frame feedDispatch
-            |> Option.defaultWith (fun () -> TextBlock.create [] :> IView)
-        | MenuPage (account, page) -> menuPage feed account page frame
-        | AppSettingsPage -> appSettings frame
-
-    /// The columns, side by side, the feed's among them when it is open (the welcome screen takes
-    /// its place while there is no account). They share the width, and each moves when dragged
-    /// by its header. The column shown alone (`Maximized`) takes all of it, the others hidden.
-    /// Without any, a line says how to open one.
-    let private columnsView (store: DomainStore) (model: Model) (appRelays: RelayConfig list) (listsOf: AuthorId -> AccountLists) (welcome: IView option) menuPage appSettings dispatch : IView =
-        let revealOf (column: int) = if snd model.Revealed = column then fst model.Revealed else 0
-        // A column's page on the pages of its Back, which keep their controls, hidden, so that
-        // Back shows them as they were, scrolled where they were. Each page has controls of its
-        // own: another page shown in place of one gets new ones.
-        let layersOf (column: Column) =
-            let pages = List.rev (pagesIn column)
-            let keys =
-                pages
-                |> List.mapFold (fun (seen: Map<string, int>) page ->
-                    let key = pageKey page
-                    let count = seen.TryFind key |> Option.defaultValue 0
-                    $"{key}#{count}", seen.Add(key, count + 1)) Map.empty
-                |> fst
-            List.zip pages keys
-            |> List.mapi (fun index (page, key) ->
-                let shown = index = pages.Length - 1
-                let draw () =
-                    let drawn = if shown then column else { column with Page = page }
-                    pageView store model appRelays listsOf welcome menuPage appSettings dispatch drawn
-                ({ Key = key; Shown = shown; View = draw }: VirtualList.Layer))
-        let rows =
-            [ for column in model.Columns ->
-                  columnFrame (string column.Id) (revealOf column.Id) (VirtualList.stack (layersOf column) :> IView) ]
-        let moved (key: string) (index: int) = dispatch (MoveColumn (int key, index))
-        Panel.create [
-            Panel.children [
-                ScrollViewer.create [
-                    ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Auto
-                    // Each column scrolls its own
-                    ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Disabled
-                    // Every render draws each column again: what it shows comes from the whole model
-                    ScrollViewer.content (VirtualList.strip stripLayout (maximized model |> Option.map string) moved _.Key (fun _ _ -> false) _.View rows)
-                ]
-                TextBlock.create (Attrs.caption @ Attrs.wrappedText @ [
-                    TextBlock.isVisible model.Columns.IsEmpty
-                    TextBlock.horizontalAlignment HorizontalAlignment.Center
-                    TextBlock.verticalAlignment VerticalAlignment.Center
-                    TextBlock.textAlignment TextAlignment.Center
-                    TextBlock.text "No column is open. Choose a page in the sidebar: Home opens the feed."
-                ])
-            ]
-        ]
-
-    /// Home. `appRelays` are the shared relays, from the app's settings, which a relay's page
-    /// tells about. `writeRelaysOf` gives the relays an author writes to, which a mention of them
-    /// names. `proofOfWorkOf` gives an account's proof of work (its Settings), which a note
-    /// written as it gets unless the compose box changes it, and `mining` the events whose proof
-    /// of work is being computed. `listsOf` is what the author and relay pages of a column show
-    /// of its account's follow list and relay list. `welcome` is shown in the welcome column
-    /// (`WelcomePage`) while there is no account. `menuPage` draws an account's page of the
-    /// sidebar in its column, with what its head has besides its title, and `appSettings` the
-    /// app's settings.
-    let view (store: DomainStore) (model: Model) (proofOfWorkOf: AuthorId -> int) (mining: Mining list) (appRelays: RelayConfig list) (writeRelaysOf: AuthorId -> string list) (listsOf: AuthorId -> AccountLists) (welcome: IView option) (menuPage: Feed.Model -> AuthorId -> AppPage -> Common.ColumnFrame -> IView) (appSettings: Common.ColumnFrame -> IView) dispatch : IView =
-        // The account the compose box writes as, or the one it would open with
-        let writer = if model.ComposerOpen then model.ComposeAs else composeAccount model
-        let canPublish = writer |> Option.exists (fun account -> Feed.canPublishAs account model.Feed)
-        let defaultProofOfWork = writer |> Option.map proofOfWorkOf |> Option.defaultValue 0
-        Panel.create [
-            Panel.children [
-                Grid.create [
-                    Grid.margin Spacing.small
-                    // The compose box, when it is open, the events being given their proof of
-                    // work, then the columns
-                    Grid.rowDefinitions "Auto,Auto,*"
-                    Grid.children [
-                        // The columns come first among the children, so opening the compose box
-                        // does not recreate them and lose their scroll positions. Hidden, not
-                        // left out, under a picture or a video.
-                        Border.create [
-                            Grid.row 2
-                            Border.isVisible model.Viewer.IsNone
-                            Border.child (columnsView store model appRelays listsOf welcome menuPage appSettings dispatch)
-                        ]
-                        // A picture or a video, over the columns. Always there, so the compose box
-                        // after it keeps its place among the children.
-                        Border.create [
-                            Grid.row 2
-                            Border.isVisible model.Viewer.IsSome
-                            Border.child (
-                                match model.Viewer with
-                                | Some (PictureViewer page) -> Some (ImageViewer.view page (ImageMsg >> dispatch))
-                                | Some (VideoViewer page) -> Some (VideoPlayer.view page (VideoMsg >> dispatch))
-                                | None -> None)
-                        ]
-                        if model.ComposerOpen then
-                            composeAreaView store model canPublish defaultProofOfWork writer writeRelaysOf dispatch
-                        if not mining.IsEmpty then
-                            miningView mining dispatch
-                    ]
-                ]
-
-                // Over the feed, unless the compose box is open, a picture or a video covers it,
-                // or there is no account to write as
-                if not model.ComposerOpen && model.Viewer.IsNone && welcome.IsNone then
-                    composeButton writer canPublish dispatch
-            ]
-        ]

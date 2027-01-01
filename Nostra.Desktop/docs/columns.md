@@ -1,4 +1,4 @@
-# Columns (`Home.fs`, `VirtualList.strip`)
+# Columns (`Home.fs`, `HomeView.fs`, `VirtualList.strip`)
 
 Home is the whole content area: its columns side by side, the feed's, the pages of
 the sidebar's menu that are open and as many others as are open. They share Home's width (from
@@ -26,7 +26,7 @@ whole width. A picture or a video covers the columns instead.
   author's, "Feed" on their page), `WelcomePage` (the welcome screen, the column while there is no
   account), `MenuPage (account, page)` (an account's page of the sidebar other than Home, one
   column each: its model is the account's session in App, which draws it with the column's feed,
-  `Home.view`'s `menuPage`), `AppSettingsPage` (App settings, drawn by App, `appSettings`),
+  `HomeView.view`'s `menuPage`), `AppSettingsPage` (App settings, drawn by App, `appSettings`),
   `ThreadPage`, `AuthorPage`, `NotesPage` (an author's notes or articles, a hashtag's, a relay's),
   `RelayPage`, `ListPage` (a list an author published) and `InfoPage` (Event Info; the note is
   `Feed.EventInfo`, so there is one at most: another note's info takes its place, and its ✕ is
@@ -131,5 +131,5 @@ whole width. A picture or a video covers the columns instead.
   `Search.view`, `Settings.view`) take the `ColumnFrame` for their head and have no margin, as the
   other columns. In a column of 30% they are narrow: their rows wrap (Settings' tabs, Spam's
   buttons), and Messages has its box above its tabs.
-- Without an account, Home's column holds the welcome screen (`WelcomePage`, drawing `Home.view`'s
+- Without an account, Home's column holds the welcome screen (`WelcomePage`, drawing `HomeView.view`'s
   `welcome`), and what Search opens goes beside it.

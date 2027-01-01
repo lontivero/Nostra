@@ -86,7 +86,7 @@ module ListPage =
 
     // The kind of list, Info, which shows the event as it was signed, and the ✕ that closes the column
     let private header (event: FeedEvent) (frame: Common.ColumnFrame) feedDispatch : IView =
-        Common.columnHeader (Feed.kindName event.Kind) [
+        Common.columnHeader (NoteContent.kindName event.Kind) [
             EventLists.infoButton (EventId.toHex event.Id) true (fun opening -> feedDispatch (Feed.placed opening (Feed.ViewEventInfo event)))
         ] frame
 
@@ -207,7 +207,7 @@ module ListPage =
             // "Open with" opens the list (its naddr) with Settings > Content's applications, from
             // anywhere on the page that has no menu of its own
             DockPanel.background Avalonia.Media.Brushes.Transparent
-            DockPanel.contextMenu (Feed.openWithMenu feed.Applications (NostrService.codeOf event))
+            DockPanel.contextMenu (OpenWith.openWithMenu feed.Applications (NostrService.codeOf event))
             DockPanel.children [
                 header event frame feedDispatch
                 authorLine store feed event feedDispatch

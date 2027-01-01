@@ -17,7 +17,7 @@
   them (`MessagesRead`); and what the account's mute list hides (`Mutes`: `hides` an event, `hidesNotification`, see Mute list and bookmarks).
 - `Infrastructure/AccountStore.fs`: the accounts file (`~/.local/share/nostra/accounts.json` on
   Linux, next to Ndk's `events.jsonl`): each account's public key and nsec, and the account the
-  compose box wrote as last (`Current`, Home's `ComposeAs`).
+  compose box wrote as last (`Current`, `Compose.Model.Account`).
   Names and pictures come from the stored profiles. Written whole through a temporary file created
   with mode 0600; a file that cannot be read is moved aside (`setAside`) rather than overwritten.
 - `Infrastructure/SettingsStore.fs`: the settings file, `settings.json` next to the accounts file

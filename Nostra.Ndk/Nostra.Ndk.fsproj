@@ -7,6 +7,23 @@
     </PropertyGroup>
 
     <ItemGroup>
+        <Compile Include="SeenEvents.fs"/>
+        <Compile Include="EventStore.fs"/>
+        <Compile Include="EventIndex.fs"/>
+        <Compile Include="ImageCache.fs"/>
+        <Compile Include="RelayPool.fs"/>
+        <Compile Include="SpamFilter.fs"/>
+        <Compile Include="State.fs"/>
+        <Compile Include="Outbox.fs"/>
+        <Compile Include="Msg.fs"/>
+        <Compile Include="Effect.fs"/>
+        <Compile Include="Subscriptions.fs"/>
+        <Compile Include="Publishing.fs"/>
+        <Compile Include="Connections.fs"/>
+        <Compile Include="Logins.fs"/>
+        <Compile Include="Receiving.fs"/>
+        <Compile Include="Update.fs"/>
+        <Compile Include="EffectExecutor.fs"/>
         <Compile Include="Library.fs"/>
         <Compile Include="SpamRules.fs"/>
     </ItemGroup>

@@ -134,7 +134,7 @@ module Notifications =
         From: UserProfile option
         FromFollowed: bool
         /// The card of the note that replies, comments, quotes or mentions
-        Note: Feed.FeedRow option
+        Note: FeedRows.FeedRow option
         /// The note it is about, once loaded, and its author's profile
         About: FeedEvent option
         AboutAuthor: UserProfile option
@@ -150,11 +150,11 @@ module Notifications =
         a.Key = b.Key
         && (obj.ReferenceEquals(a.Notification, b.Notification) || a.Notification = b.Notification)
         && a.IsNew = b.IsNew
-        && Feed.sameOption Feed.sameProfile a.From b.From
+        && FeedRows.sameOption FeedRows.sameProfile a.From b.From
         && a.FromFollowed = b.FromFollowed
-        && Feed.sameOption Feed.sameRow a.Note b.Note
-        && Feed.sameOption Feed.sameEvent a.About b.About
-        && Feed.sameOption Feed.sameProfile a.AboutAuthor b.AboutAuthor
+        && FeedRows.sameOption FeedRows.sameRow a.Note b.Note
+        && FeedRows.sameOption FeedRows.sameEvent a.About b.About
+        && FeedRows.sameOption FeedRows.sameProfile a.AboutAuthor b.AboutAuthor
         && a.AboutIsYours = b.AboutIsYours
         && a.Pictures = b.Pictures
         && a.Applications = b.Applications
@@ -171,7 +171,7 @@ module Notifications =
               IsNew = isNewSince model.SeenBefore notification
               From = notification.From |> Option.bind profileOf
               FromFollowed = notification.From |> Option.exists (Feed.follows feed)
-              Note = Notification.note notification |> Option.map (cached >> Feed.feedRow store feed)
+              Note = Notification.note notification |> Option.map (cached >> FeedRows.feedRow store feed)
               About = about
               AboutAuthor = about |> Option.bind (fun note -> profileOf note.Author)
               AboutIsYours =
@@ -197,7 +197,7 @@ module Notifications =
             match author with
             | Some author -> Common.opensPage (AuthorId.toHex author) (fun opening -> dispatch (OpenAuthor (author, opening)))
             | None -> []
-        Feed.profilePicture size author profile (opensPage @ [ Border.verticalAlignment VerticalAlignment.Center ])
+        Pictures.profilePicture size author profile (opensPage @ [ Border.verticalAlignment VerticalAlignment.Center ])
         |> Common.withFollowBadge followed size
 
     // Icons of the notifications, drawn with round strokes in a box of 16 by 16
@@ -226,8 +226,8 @@ module Notifications =
             ]
             :> IView
         match action with
-        | Replied _ | Commented _ -> Feed.icon Feed.replyIcon replyColor 18.0 false :> IView
-        | Quoted _ -> Feed.icon Feed.quoteIcon quoteColor 18.0 true
+        | Replied _ | Commented _ -> NoteActions.icon NoteActions.replyIcon replyColor 18.0 false :> IView
+        | Quoted _ -> NoteActions.icon NoteActions.quoteIcon quoteColor 18.0 true
         | Mentioned _ -> glyph "@" mentionColor "A mention"
         | Reacted (emoji, Some picture) when pictures <> DoNotDisplay ->
             Border.create [
@@ -236,9 +236,9 @@ module Notifications =
                 Border.child (Common.customEmoji pictures 22.0 0.0 (emoji.Trim ':') picture)
             ]
         | Reacted (emoji, _) -> glyph emoji Colors.normalText $"A reaction: {emoji}"
-        | Reposted -> Feed.icon Feed.repostIcon Feed.repostColor 18.0 false
-        | Zapped _ -> Feed.icon zapIcon Colors.proofOfWork 18.0 true
-        | DirectMessage -> Feed.icon messageIcon messageColor 18.0 false
+        | Reposted -> NoteActions.icon NoteActions.repostIcon NoteActions.repostColor 18.0 false
+        | Zapped _ -> NoteActions.icon zapIcon Colors.proofOfWork 18.0 true
+        | DirectMessage -> NoteActions.icon messageIcon messageColor 18.0 false
 
     /// What the notification says it is, after the name of who did it in a short card
     let private actionText (card: Card) =
@@ -287,7 +287,7 @@ module Notifications =
         ])
 
     /// A reply, comment, quote or mention: what it is, over the note's card, which has its author
-    let private noteNotification feedDispatch (card: Card) (row: Feed.FeedRow) : IView =
+    let private noteNotification feedDispatch (card: Card) (row: FeedRows.FeedRow) : IView =
         StackPanel.create [
             StackPanel.spacing 2.0
             StackPanel.children [
@@ -310,7 +310,7 @@ module Notifications =
                         ]
                     ]
                 ]
-                Feed.noteCard feedDispatch row 0 row.Author None row.Event
+                NoteCard.noteCard feedDispatch row 0 row.Author None row.Event
             ]
         ]
 
@@ -403,7 +403,7 @@ module Notifications =
                                     ])
                                 | None -> ()
                                 match notification.About with
-                                | Some eventId -> Feed.shortQuoteCard (fun _ -> card.AboutAuthor) card.About (Content.EventPart (eventId, [], None)) 2
+                                | Some eventId -> NoteBody.shortQuoteCard (fun _ -> card.AboutAuthor) card.About (Content.EventPart (eventId, [], None)) 2
                                 | None -> ()
                             ]
                         ]
@@ -434,8 +434,8 @@ module Notifications =
             // note it is about.
             Border.contextMenu (
                 match card.Note, card.About with
-                | None, Some note -> Feed.openingMenu $"{card.Key}-about" (fun opening -> dispatch (OpenNote (note.Id, opening))) card.Applications (codeOf card)
-                | _ -> Feed.openWithMenu card.Applications (codeOf card))
+                | None, Some note -> OpenWith.openingMenu $"{card.Key}-about" (fun opening -> dispatch (OpenNote (note.Id, opening))) card.Applications (codeOf card)
+                | _ -> OpenWith.openWithMenu card.Applications (codeOf card))
             Border.child (
                 match card.Note with
                 | Some row -> noteNotification feedDispatch card row

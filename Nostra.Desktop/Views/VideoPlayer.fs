@@ -531,7 +531,7 @@ module VideoPlayer =
                 Button.content "Open in browser"
                 Button.padding (Thickness(10.0, 4.0))
                 ToolTip.tip "Open the video in the web browser"
-                Button.onClick (fun _ -> Feed.openUrlInBrowser model.Url)
+                Button.onClick (fun _ -> OpenWith.openUrlInBrowser model.Url)
             ]
         ] (fun () -> dispatch Back)
 
