@@ -108,6 +108,49 @@ module AppSessions =
             UICmd.ofAsyncPerform (storedNotifications account) model.Ndk (fun found -> StoredNotificationsFound (account, found))
         ]
 
+    /// Undoes `openSession`, and forgets the account: Ndk no longer logs in as it and closes its
+    /// subscriptions (and the relays nothing else needs); its search of words, which goes to its
+    /// search relays alone, is closed here. The sidebar drops it with its secret key, which
+    /// `saveAccounts` then leaves out of the accounts file, and what the other files kept of it
+    /// goes: its proof of work and client tag, its notifications seen, its messages read. Its
+    /// columns close before (`AppHome`'s `RemoveAccount`).
+    let closeSession (account: AuthorId) (model: Model) =
+        match accountOf account model with
+        | None -> model, Cmd.none
+        | Some removed ->
+            NdkClient.setSigner account None model.Ndk
+            sessionOf account model
+            |> Option.bind _.WordsSearch
+            |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
+            NdkClient.removeAccount account model.Ndk
+            let key = AuthorId.toHex account
+            let settingsKept = model.ProofOfWork.ContainsKey key || model.WithoutClientTag.Contains key
+            let closed =
+                { model with
+                    Navigation = Navigation.removeAccount account model.Navigation
+                    Sessions = model.Sessions.Remove key
+                    ProofOfWork = ProofOfWork.withAccount account 0 model.ProofOfWork
+                    WithoutClientTag = ClientTagChoice.withAccount account true model.WithoutClientTag
+                    NotificationsSeen = model.NotificationsSeen.Remove key
+                    MessagesRead = model.MessagesRead.Remove key }
+            // Each file only when it held something of the account
+            let saved (what: string) (save: unit -> Result<unit, string>) =
+                match save () with
+                | Ok () -> Cmd.none
+                | Error error ->
+                    let status = $"{what} could not be saved: {error}"
+                    eprintfn "%s" status
+                    Cmd.ofMsg (SetStatusMessage status)
+            closed,
+            Cmd.batch [
+                if settingsKept then saveSettings closed.SettingsFile (savedSettingsOf closed)
+                if model.NotificationsSeen.ContainsKey key then
+                    saved "What the notifications seen are" (fun () -> NotificationsStore.save closed.NotificationsFile closed.NotificationsSeen)
+                if model.MessagesRead.ContainsKey key then
+                    saved "What was read of the messages" (fun () -> MessagesStore.save closed.MessagesFile closed.MessagesRead)
+                Cmd.ofMsg (SetStatusMessage $"Removed the account {removed.Name}")
+            ]
+
     /// The accounts whose secret keys are saved with a password not typed yet, with their keys
     let lockedKeys (model: Model) =
         model.Navigation.Accounts
@@ -160,12 +203,23 @@ module AppSessions =
         | Navigation.AccountAdded account ->
             let model, cmd = openSession account model
             let model = { model with Home = Home.withNewAccount account model.Home }
-            let name = accountOf account model |> Option.map _.Name |> Option.defaultValue (formatAuthorId account)
             model,
             Cmd.batch [
                 cmd
                 Cmd.ofMsg (HomeMsg (Home.OpenPage (account, HomePage, Home.AtEnd)))
-                Cmd.ofMsg (SetStatusMessage $"Added the account {name}")
+                Cmd.ofMsg (SetStatusMessage $"Added the account {nameOf account model}")
+            ]
+        // A new account, of a key made here: its feed follows no one yet, and its Settings >
+        // Account has its key to copy and its profile to write
+        | Navigation.AccountCreated account ->
+            let model, cmd = openSession account model
+            let model = { model with Home = Home.withNewAccount account model.Home }
+            model,
+            Cmd.batch [
+                cmd
+                Cmd.ofMsg (HomeMsg (Home.OpenPage (account, HomePage, Home.AtEnd)))
+                Cmd.ofMsg (HomeMsg (Home.OpenPage (account, SettingsPage, Home.AtEnd)))
+                Cmd.ofMsg (SetStatusMessage $"Created the account {nameOf account model}: keep a copy of its secret key")
             ]
 
     /// This part's messages: `AppUpdate.update` sends it only those

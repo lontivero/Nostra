@@ -17,22 +17,6 @@ module AppSettings =
     open AppAuthors
     open AppHome
 
-    /// Writes the settings file, and says when it could not
-    let private saveSettings (file: string) (saved: SettingsStore.Saved) =
-        match SettingsStore.save file saved with
-        | Ok () -> Cmd.none
-        | Error error ->
-            let status = $"The settings could not be saved: {error}"
-            eprintfn "%s" status
-            Cmd.ofMsg (SetStatusMessage status)
-
-    /// What the settings file holds, as the app has it now
-    let private savedOf (model: Model) : SettingsStore.Saved =
-        { Pictures = model.AppSettings.Pictures
-          ProofOfWork = model.ProofOfWork
-          WithoutClientTag = model.WithoutClientTag
-          ZapAmounts = model.AppSettings.ZapAmounts }
-
     /// What the app's settings ask: the shared relays connected or not, the pictures shown, a
     /// relay's page. Their other changes are kept by the AppSettingsMsg branch of update.
     let private handleAppSettingsExternal (model: Model) (extMsg: Settings.ExternalMsg) =
@@ -59,7 +43,7 @@ module AppSettings =
             Cmd.ofMsg (HomeMsg (Home.feedMsgAt placement (Feed.placed opening (Feed.ViewRelay url))))
         | Settings.PicturesChanged pictures ->
             NdkClient.setProfilePictureDownloads (pictures.ProfilePictures = DisplayAndCache) model.Ndk
-            let saved = saveSettings model.SettingsFile { savedOf model with Pictures = pictures }
+            let saved = saveSettings model.SettingsFile { savedSettingsOf model with Pictures = pictures }
             // The feed's copy draws the notes
             Cmd.batch [ saved; Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.PicturesChanged pictures))) ]
         // The app's settings change nothing of an account's
@@ -114,6 +98,7 @@ module AppSettings =
                 Cmd.ofMsg (SetAccountKey (account, None, None))
                 Cmd.ofMsg (SetStatusMessage "Secret key forgotten")
             ]
+        | Settings.AccountRemovalConfirmed -> Cmd.ofMsg (RemoveAccount account)
         // The SettingsMsg branch of update keeps it, as it changes the model
         | Settings.ProofOfWorkChanged _ | Settings.NamesClientChanged _ | Settings.ApplicationsChanged _ | Settings.SaveSpamRules _ | Settings.ReloadSpamRules
         | Settings.ZapAmountsChanged _ -> Cmd.none
@@ -302,11 +287,11 @@ module AppSettings =
                 | Settings.ProofOfWorkChanged bits ->
                     let proofOfWork = ProofOfWork.withAccount account bits model.ProofOfWork
                     { withSettings model with ProofOfWork = proofOfWork },
-                    saveSettings model.SettingsFile { savedOf model with ProofOfWork = proofOfWork }
+                    saveSettings model.SettingsFile { savedSettingsOf model with ProofOfWork = proofOfWork }
                 | Settings.NamesClientChanged withClient ->
                     let withoutClientTag = ClientTagChoice.withAccount account withClient model.WithoutClientTag
                     { withSettings model with WithoutClientTag = withoutClientTag },
-                    saveSettings model.SettingsFile { savedOf model with WithoutClientTag = withoutClientTag }
+                    saveSettings model.SettingsFile { savedSettingsOf model with WithoutClientTag = withoutClientTag }
                 | _ ->
                     let cmd = handleSettingsExternal account model extMsg
                     let model = withSettings model
@@ -352,7 +337,7 @@ module AppSettings =
             | Settings.ZapAmountsChanged amounts ->
                 model,
                 Cmd.batch [
-                    saveSettings model.SettingsFile (savedOf model)
+                    saveSettings model.SettingsFile (savedSettingsOf model)
                     Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ZapAmountsChanged amounts))) ]
             | _ -> model, handleAppSettingsExternal model extMsg
         | _ -> model, Cmd.none

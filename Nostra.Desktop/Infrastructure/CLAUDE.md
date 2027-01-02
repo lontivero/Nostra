@@ -100,7 +100,8 @@
   `Owners` maps each subscription id to its account. `watch` polls a relay snapshot every second
   (`Snapshot`: the relays' statuses, counts, `RelaySubscriptions`, Ndk's `subscriptionsOn` for
   each connected relay, and `RelayLogins`, where an account logged in or tried to).
-  `setSigner` gives Ndk an account's secret key to log in with (NIP-42), or takes it back.
+  `setSigner` gives Ndk an account's secret key to log in with (NIP-42), or takes it back;
+  `removeAccount` does not (see Accounts: Adding and removing accounts).
   Ndk takes its all-EOSE and CLOSED callbacks when it is created (`createWith`), so they go through
   references (`AllEoseHandler`, `SubscriptionClosedHandler`) that `attach` sets.
   The spam filter is the rules of spam-rules.cel (see Spam rules in Settings), which `App.initWith`

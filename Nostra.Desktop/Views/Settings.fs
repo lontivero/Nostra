@@ -72,6 +72,8 @@ module Settings =
         KeyRefusal: string option
         // Whether the secret key is shown. It is hidden again when the tab or the account changes.
         ShowSecretKey: bool
+        // Whether the Remove account card asks to confirm, until the tab or the account changes
+        ConfirmingRemoval: bool
         // Which pictures are shown, and kept on disk. App saves them in the settings file.
         Pictures: PictureSettings
         // The spam rules (spam-rules.cel), which App writes and applies
@@ -120,6 +122,9 @@ module Settings =
         // The app's answer to a submitted key or password
         | SecretKeyAccepted
         | SecretKeyRefused of reason: string
+        // Remove account: it asks to confirm, or no longer; or it is confirmed
+        | ToggleRemoval
+        | ConfirmRemoval
         | ChoosePicture of PictureKind * PictureChoice
         | SetProofOfWork of bits: int
         | SetNamesClient of bool
@@ -151,6 +156,8 @@ module Settings =
         // The account's key, saved encrypted, is to be opened with this password, as App answers
         | UnlockSecretKeyWith of password: string
         | SecretKeyForgotten
+        // The account is to be removed from the app, with its secret key
+        | AccountRemovalConfirmed
         | PicturesChanged of PictureSettings
         // The applications events open with changed: App saves them in config.json
         | ApplicationsChanged of ExternalApp list
@@ -215,6 +222,7 @@ module Settings =
         KeyWork = None
         KeyRefusal = None
         ShowSecretKey = false
+        ConfirmingRemoval = false
         Pictures = pictures
         Applications = Applications.init apps
         ZapAmounts = ZapAmounts.defaults
@@ -236,6 +244,7 @@ module Settings =
             KeyWork = None
             KeyRefusal = None
             ShowSecretKey = false
+            ConfirmingRemoval = false
             MediaServers = MediaServers.init ()
             Follows = Follows.init ()
             Mutes = MuteEditor.init ()
@@ -251,7 +260,16 @@ module Settings =
         match msg with
         // The passwords typed are not left in a tab that is not shown
         | SwitchTab tab ->
-            { model with CurrentTab = tab; ShowSecretKey = false; KeyPassword = ""; KeyPasswordAgain = ""; SettingPassword = false }, NoOp
+            { model with
+                CurrentTab = tab; ShowSecretKey = false; KeyPassword = ""; KeyPasswordAgain = ""; SettingPassword = false
+                ConfirmingRemoval = false }, NoOp
+
+        | ToggleRemoval ->
+            { model with ConfirmingRemoval = not model.ConfirmingRemoval }, NoOp
+        // Asked to confirm first: a click alone removes nothing
+        | ConfirmRemoval when not model.ConfirmingRemoval -> model, NoOp
+        | ConfirmRemoval ->
+            { model with ConfirmingRemoval = false; ShowSecretKey = false }, AccountRemovalConfirmed
 
         | ToggleSecretKey ->
             { model with ShowSecretKey = not model.ShowSecretKey }, NoOp
@@ -649,6 +667,52 @@ module Settings =
                       (UpdateKeyPassword >> dispatch) (UpdateKeyPasswordAgain >> dispatch) (fun () -> dispatch SubmitSecretKey)
                   yield! refusal ]
 
+    /// Removes the account from the app, after a confirmation that says what is lost: its secret
+    /// key, when the app has one. The confirmation is always there, hidden until asked for, as
+    /// FuncUI matches controls by position.
+    let private removeAccountCard (model: Model) (account: Account) (accountsFile: string) dispatch : IView =
+        let keyLost =
+            match account.SecretKey, account.Encrypted with
+            | Some _, None -> Some $"Its secret key is deleted from {accountsFile}: copy it first (Secret key, above) unless you have it elsewhere."
+            | Some _, Some _ -> Some $"Its secret key, saved encrypted, is deleted from {accountsFile}: copy its nsec or ncryptsec first (Secret key, above) unless you have it elsewhere."
+            | None, Some _ -> Some $"Its secret key, saved encrypted, is deleted from {accountsFile}: unlock it above to copy it first, unless you have it elsewhere."
+            | None, None -> None
+        let confirmation =
+            match keyLost with
+            | Some lost -> $"Remove {account.Name}? {lost} Without it, no one can publish as this account again."
+            | None -> $"Remove {account.Name}? It has no secret key here: it can be added again from its public key."
+        infoCard "Remove account"
+            [ Button.create (Attrs.dangerButton @ [
+                  Button.content "Remove account"
+                  Button.isVisible (not model.ConfirmingRemoval)
+                  Button.onClick (fun _ -> dispatch ToggleRemoval)
+              ]) ]
+            "Removes the account from this app: its columns close, and the app forgets it, with its secret key if it has one here. Its notes, profile and lists stay on the relays."
+            [ StackPanel.create [
+                  StackPanel.spacing 8.0
+                  StackPanel.isVisible model.ConfirmingRemoval
+                  StackPanel.children [
+                      TextBlock.create (Attrs.wrappedText @ [
+                          TextBlock.foreground Colors.error
+                          TextBlock.text confirmation
+                      ])
+                      StackPanel.create [
+                          StackPanel.orientation Orientation.Horizontal
+                          StackPanel.spacing 8.0
+                          StackPanel.children [
+                              Button.create (Attrs.dangerButton @ [
+                                  Button.content "Remove"
+                                  Button.onClick (fun _ -> dispatch ConfirmRemoval)
+                              ])
+                              Button.create [
+                                  Button.content "Cancel"
+                                  Button.onClick (fun _ -> dispatch ToggleRemoval)
+                              ]
+                          ]
+                      ]
+                  ]
+              ] ]
+
     /// The account shown, as its author page shows it (Author.content: its banner, name, keys,
     /// lists and events), with its secret key after its public key and nprofile, and the buttons
     /// and form to edit its profile (ProfileEditor.fs). `followed` holds the accounts it follows,
@@ -666,7 +730,8 @@ module Settings =
                         // Room for the scroll bar
                         Border.margin (Thickness(0.0, 0.0, 16.0, 12.0))
                         Border.child (
-                            Author.content store feed followed None None (Some own) [ secretKeyCard model account accountsFile dispatch ] profile
+                            Author.content store feed followed None None (Some own)
+                                [ secretKeyCard model account accountsFile dispatch; removeAccountCard model account accountsFile dispatch ] profile
                                 (ProfileFeedMsg >> dispatch) (ProfileMsg >> dispatch))
                     ])
             ]

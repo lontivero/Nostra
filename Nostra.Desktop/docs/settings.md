@@ -18,7 +18,8 @@
   the nprofile, its nsec in bech32 and hex with a QR code. The nsec is masked until "Show"
   (`ShowSecretKey`, reset on tab or account change); a read-only account gets a box to enter its
   nsec or ncryptsec instead, and a locked one a box for its password. Its password is set,
-  changed and removed there (see Key passwords).
+  changed and removed there (see Key passwords). A "Remove account" card follows it, which asks
+  to confirm (see Accounts: Adding and removing accounts).
   `Settings.Model.Profile` is its `Author.Model`, set as its session opens; App reads its
   details again at each relay snapshot while the tab is shown (Settings' column open), and as its column
   opens (`accountPageDetails`), and ends its search with the account's lists (`accountListsSearched`).

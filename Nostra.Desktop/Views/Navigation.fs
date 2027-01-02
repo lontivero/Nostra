@@ -36,6 +36,9 @@ module Navigation =
         NewAccountPasswordAgain: string
         // While App encrypts or opens the key submitted (`ResolveAccountKey`)
         ResolvingKey: bool
+        // The public key (hex) of the secret key "New key" made, while the box holds it: the
+        // account added from it is a new one (`AccountCreated`). Typing forgets it.
+        Generated: string option
     }
 
     type Msg =
@@ -51,6 +54,9 @@ module Navigation =
         | UpdateNewAccountPassword of string
         | UpdateNewAccountPasswordAgain of string
         | AddAccount
+        // "New key": a new secret key, made here, is put in the box, to add its account as any
+        // nsec typed is (with a password or not)
+        | GenerateKey
         // What a NIP-05 address typed to add an account names (App's answer to `LookUpAccount`)
         | AccountAddressResolved of address: string * Result<AuthorId, string>
         // The key submitted to add an account, and how it is saved, or why not (App's answer to
@@ -70,6 +76,9 @@ module Navigation =
         // An account was added, or one already there given the secret key it lacked: App opens
         // its session if it has none, and its feed
         | AccountAdded of AuthorId
+        // A new account was added, from the key "New key" made: App opens its session, and its
+        // Settings > Account, where its key can be copied and its profile written
+        | AccountCreated of AuthorId
         // The key a NIP-05 address names is wanted, to add its account: App answers `AccountAddressResolved`
         | LookUpAccount of address: string
         // An nsec to encrypt with its password, or an ncryptsec to open with its: App does it off
@@ -90,6 +99,7 @@ module Navigation =
         NewAccountPassword = ""
         NewAccountPasswordAgain = ""
         ResolvingKey = false
+        Generated = None
     }
 
     /// The saved accounts, the first expanded. Without accounts, Home's welcome screen has the
@@ -128,10 +138,23 @@ module Navigation =
             | None -> { model with Accounts = model.Accounts @ [ added ] }
         { model with Expanded = model.Expanded.Add (AuthorId.toHex added.PublicKey) }, AccountAdded added.PublicKey
 
+    /// Without the account with that public key: its row, and its secret key with it
+    let removeAccount (key: AuthorId) (model: Model) =
+        { model with
+            Accounts = model.Accounts |> List.filter (fun account -> not (AuthorId.equals account.PublicKey key))
+            Expanded = model.Expanded.Remove (AuthorId.toHex key) }
+
     let private formClosed (model: Model) =
         { model with
             ShowAddAccount = false; NewAccountInput = ""; NewAccountError = None; LookingUp = None
-            NewAccountPassword = ""; NewAccountPasswordAgain = ""; ResolvingKey = false }
+            NewAccountPassword = ""; NewAccountPasswordAgain = ""; ResolvingKey = false; Generated = None }
+
+    /// `addAccount` from the form, which closes: an account of the key "New key" made is a new one
+    let private addFromForm (added: Account) (model: Model) =
+        let isNew = model.Generated = Some (AuthorId.toHex added.PublicKey)
+        match formClosed model |> addAccount added with
+        | model, AccountAdded key when isNew -> model, AccountCreated key
+        | added -> added
 
     let update (msg: Msg) (model: Model) : Model * ExternalMsg =
         match msg with
@@ -144,13 +167,24 @@ module Navigation =
         | ToggleAddAccount ->
             { formClosed model with ShowAddAccount = not model.ShowAddAccount }, NoOp
         | ToggleRelayTraffic -> model, RelayTrafficToggled
-        // Typing again forgets the address looked up. A box drawn again hears the text it is
-        // given, which changes nothing.
+        // Typing again forgets the address looked up, and the key "New key" made. A box drawn
+        // again hears the text it is given, which changes nothing.
         | UpdateNewAccountInput text when text = model.NewAccountInput -> model, NoOp
         | UpdateNewAccountInput text ->
-            { model with NewAccountInput = text; LookingUp = None }, NoOp
+            { model with NewAccountInput = text; LookingUp = None; Generated = None }, NoOp
         | UpdateNewAccountPassword text -> { model with NewAccountPassword = text }, NoOp
         | UpdateNewAccountPasswordAgain text -> { model with NewAccountPasswordAgain = text }, NoOp
+        | GenerateKey when model.LookingUp.IsSome || model.ResolvingKey -> model, NoOp
+        // In the box as an nsec typed would be, hidden: it goes no further until it is added,
+        // with the password typed under it or none
+        | GenerateKey ->
+            let secret = SecretKey.createNewRandom ()
+            { model with
+                NewAccountInput = Shareable.encodeNsec secret
+                NewAccountError = None
+                NewAccountPassword = ""
+                NewAccountPasswordAgain = ""
+                Generated = Some (AuthorId.toHex (SecretKey.getPubKey secret)) }, NoOp
         | AddAccount when model.LookingUp.IsSome || model.ResolvingKey -> model, NoOp
         | AddAccount ->
             let typed = TypedKey.read model.NewAccountInput
@@ -160,25 +194,25 @@ module Navigation =
             | None when KeyPasswords.wanted typed <> KeyPasswords.NoPassword ->
                 match KeyPasswords.submission typed model.NewAccountPassword model.NewAccountPasswordAgain with
                 | Ok (KeyPasswords.Plain secret) ->
-                    formClosed model |> addAccount (Account.create (SecretKey.getPubKey secret) (Some secret))
+                    model |> addFromForm (Account.create (SecretKey.getPubKey secret) (Some secret))
                 | Ok submission ->
                     { model with NewAccountError = None; ResolvingKey = true }, ResolveAccountKey submission
                 | Error reason ->
                     { model with NewAccountError = Some reason; NewAccountPassword = ""; NewAccountPasswordAgain = "" }, NoOp
             | None ->
                 match Account.parseKey model.NewAccountInput with
-                | Ok (publicKey, secretKey) -> formClosed model |> addAccount (Account.create publicKey secretKey)
+                | Ok (publicKey, secretKey) -> model |> addFromForm (Account.create publicKey secretKey)
                 | Error reason ->
                     { model with NewAccountInput = ""; NewAccountError = Some reason; NewAccountPassword = ""; NewAccountPasswordAgain = "" }, NoOp
         // Saved encrypted when it came with a password: its nsec is never written
         | AccountKeyResolved (Ok (secret, encrypted)) when model.ResolvingKey ->
-            formClosed model |> addAccount { Account.create (SecretKey.getPubKey secret) (Some secret) with Encrypted = encrypted }
+            model |> addFromForm { Account.create (SecretKey.getPubKey secret) (Some secret) with Encrypted = encrypted }
         | AccountKeyResolved (Error reason) when model.ResolvingKey ->
             { model with ResolvingKey = false; NewAccountError = Some reason; NewAccountPassword = ""; NewAccountPasswordAgain = "" }, NoOp
         | AccountKeyResolved _ -> model, NoOp
         // An address names a public key only: its account is read only
         | AccountAddressResolved (address, Ok publicKey) when model.LookingUp = Some address ->
-            formClosed model |> addAccount (Account.create publicKey None)
+            model |> addFromForm (Account.create publicKey None)
         | AccountAddressResolved (address, Error reason) when model.LookingUp = Some address ->
             { model with LookingUp = None; NewAccountError = Some $"{reason.TrimEnd '.'}." }, NoOp
         | AccountAddressResolved _ -> model, NoOp
@@ -307,7 +341,8 @@ module Navigation =
     /// Adds an account from what is typed: an nsec or an ncryptsec (NIP-49), which can publish,
     /// or an npub, hex public key or NIP-05 address, which can only read. An nsec can be given a
     /// password, typed twice: it is then saved encrypted, and never as it is. An ncryptsec needs
-    /// the password that opens it, and stays saved as it is. In the sidebar, and on Home's
+    /// the password that opens it, and stays saved as it is. "Generate a new key" puts a new
+    /// nsec in the box, for a new account, added the same way. In the sidebar, and on Home's
     /// welcome screen while there is no account (`placeholder`: what the box says while empty).
     let addAccountForm (placeholder: string) (model: Model) dispatch =
         let wanted = KeyPasswords.wanted (TypedKey.read model.NewAccountInput)
@@ -327,6 +362,10 @@ module Navigation =
                             args.Handled <- true
                             dispatch AddAccount)
                 ]
+                Common.note Colors.mutedText (
+                    model.Generated
+                    |> Option.map (fun _ ->
+                        "A new secret key, made here: no one else has it. Add the account, with a password or none, then keep a copy of the key (its Settings > Account shows it): it cannot be recovered."))
                 yield! Common.keyPasswordBoxes wanted model.NewAccountPassword model.NewAccountPasswordAgain
                     (UpdateNewAccountPassword >> dispatch) (UpdateNewAccountPasswordAgain >> dispatch) (fun () -> dispatch AddAccount)
                 Button.create (Attrs.primaryButton @ [
@@ -340,6 +379,14 @@ module Navigation =
                     Button.isEnabled (model.NewAccountInput.Trim().Length > 0 && not busy)
                     Button.onClick (fun _ -> dispatch AddAccount)
                 ])
+                Button.create [
+                    Button.horizontalAlignment HorizontalAlignment.Stretch
+                    Button.horizontalContentAlignment HorizontalAlignment.Center
+                    Button.content "Generate a new key"
+                    ToolTip.tip "Make a secret key for a new account, which no one else has. Nothing is published until the account publishes its profile or a note."
+                    Button.isEnabled (not busy)
+                    Button.onClick (fun _ -> dispatch GenerateKey)
+                ]
                 match model.NewAccountError with
                 | Some error ->
                     TextBlock.create (Attrs.wrappedText @ [
@@ -578,7 +625,7 @@ module Navigation =
                                     Button.margin (Thickness(0.0, 8.0, 0.0, 0.0))
                                     Button.padding (Thickness(15.0, 8.0))
                                     Button.background Brushes.Transparent
-                                    ToolTip.tip "Add an account: an nsec, which can publish, or an npub, nprofile, hex public key or NIP-05 address, which can only read"
+                                    ToolTip.tip "Add an account: an nsec, which can publish, or an npub, nprofile, hex public key or NIP-05 address, which can only read; or a new key, made here"
                                     Button.onClick (fun _ -> dispatch ToggleAddAccount)
                                     Button.content (
                                         TextBlock.create [

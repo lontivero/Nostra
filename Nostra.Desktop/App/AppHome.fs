@@ -281,6 +281,13 @@ module AppHome =
             let newHome, extMsg = Home.update subMsg model.Home
             let cmd = handleHomeExternal model extMsg
             { model with Home = newHome }, cmd
+        // Its columns close first, and what they asked of the relays, then its session
+        | RemoveAccount account when isAccount account model ->
+            let left = model.Navigation.Accounts |> List.map _.PublicKey |> List.filter (AuthorId.equals account >> not)
+            let newHome, extMsg = Home.update (Home.AccountRemoved (account, left)) model.Home
+            let homeCmd = handleHomeExternal model extMsg
+            let model, sessionCmd = AppSessions.closeSession account { model with Home = newHome }
+            model, Cmd.batch [ homeCmd; sessionCmd ]
         | NostrEventReceived (owner, event) ->
             let statsCmd = Cmd.ofMsg (UpdateStats (fun s -> { s with EventsReceived = s.EventsReceived + 1 }))
             // To the feeds that list its author (Ndk has already stored the event)

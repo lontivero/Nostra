@@ -9,7 +9,8 @@
    public key, a NIP-05 address or an ncryptsec (with its password, see Key passwords). An
    address is looked up first
    (`LookUpAccount`, App's `lookupNip05`, answered with `AccountAddressResolved`, ignored once
-   the text changed) and adds a read-only account (`AccountAdded`: its session opens).
+   the text changed) and adds a read-only account (`AccountAdded`: its session opens). "Generate
+   a new key" makes one (Adding and removing accounts, below).
 1. `StartSession` (sent once Ndk is attached) connects the relays and opens every account's
    session (`openSession`, see Multiple accounts), which runs `NdkClient.addAccount`,
    `setSigner` and `fetchAccountMetadata`, then sends the stored profile, contacts, relay list,
@@ -42,15 +43,17 @@
 Every account is live at once: there is no account shown, nothing switches.
 - Each account has a session (App's `Session`, in `Model.Sessions` by its key's hex; `sessionOf`,
   `withSession`, `mapSession`), opened once by `openSession` (at `StartSession`, or as it is added)
-  and kept while the app runs: its Notifications, Messages, Bookmarks, Articles (and its load),
-  Search (with its `Lookup` and `WordsSearch`), Settings (its own tabs), its subscription of gift
-  wraps and the follow lists asked for its web of trust. The messages of its pages name it
+  and kept while the app runs, or until the account is removed: its Notifications, Messages,
+  Bookmarks, Articles (and its load), Search (with its `Lookup` and `WordsSearch`), Settings
+  (its own tabs), its subscription of gift wraps and the follow lists asked for its web of trust.
+  The messages of its pages name it
   (`NotificationsMsg (account, msg)`, `MessagesMsg`, `BookmarksMsg`, `ArticlesMsg`, `SearchMsg`,
   `SettingsMsg`, and `FromNotifications`... for what their cards open), and so do the handlers
   (`handleSettingsExternal account`...). What is the app's (`AppSettingsMsg`,
   `handleAppSettingsExternal`) is in `Model.AppSettings`. An account's events (`NostrListReceived`
   by its author, `NotificationReceived`, `GiftWrapReceived`, `AccountMetadataEnded` by the
-  subscription's owner) go to its session. Removing an account is not done yet.
+  subscription's owner) go to its session; once it is removed (Adding and removing
+  accounts), the handlers drop what still comes for it, as they find no session.
 - Ndk holds every account (`NdkClient.addAccount`), with its own subscriptions (metadata,
   notifications, own reactions, messages), and logs in (NIP-42) as each with its key
   (`NdkClient.setSigner`, at `openSession`); `followSecretKey` (which wraps `update` like
@@ -68,10 +71,40 @@ Every account is live at once: there is no account shown, nothing switches.
   lists disable their boxes, with the reason in a note, and hide their rows' buttons, as they do
   while `Searching`.
 - `AppUpdate.update` wraps the real update (`updateModel`) with `saveAccounts`: when an update changes
-  what is saved (an account added, given or stripped of its key or its password, the account the
-  compose box wrote as), the file is rewritten.
+  what is saved (an account added, given or stripped of its key or its password, or removed, the
+  account the compose box wrote as), the file is rewritten.
   Secret keys are saved as nsec without encryption, unless the user gave the account a password
   (see Key passwords). Open gaps are listed in `Nostra.Desktop/multi-account-gaps.md`.
+
+## Adding and removing accounts
+
+- "Generate a new key", under the account form's "Add account" (`Navigation.GenerateKey`), puts
+  a new nsec in the form's box, hidden as a typed one is, with a note that says to keep a copy.
+  It is added as a typed nsec is, with a password or none (see Key passwords), so it never
+  reaches the disk unencrypted when given one. `Navigation.Model.Generated` holds its public
+  key while the box holds it (typing forgets it): the account added from it is a new one
+  (`AccountCreated` in place of `AccountAdded`), and App opens its Settings > Account besides
+  its feed, where its key can be copied and its profile written. Nothing is published for it.
+- Settings > Account's "Remove account" card (after the Secret key card) asks to confirm
+  (`Settings.ConfirmingRemoval`, forgotten with the tab or the account), saying what is lost: its
+  secret key, when the app has one, which the card above can copy. Confirmed, App's
+  `RemoveAccount` (in `AppHome`) closes its columns first, then its session
+  (`AppSessions.closeSession`).
+- Its columns (`Home.AccountRemoved`, with the accounts left): every column that acts as it
+  closes (its feed and pages, and what was opened from them), with what App asked for them; App
+  settings stays, acting as the first account left. The other columns lose its pages from their
+  Back and the cards set to act as it ("On behalf of"), and keep their instance otherwise. The
+  compose box writes as the first account left that can publish, or as none
+  (`Compose.withoutAccount`: an edit of its article is dropped), and a zap it was paying closes.
+  Without an account left, the welcome screen shows.
+- Its session (`closeSession`): Ndk loses its signer (`setSigner` None, which `removeAccount`
+  keeps) and the account (`NdkClient.removeAccount`, which closes the subscriptions it owns and
+  the relays nothing else needs); its search of words, sent to its search relays alone
+  (`subscribeOnly`, owned by no account), is closed here. Navigation drops it (`removeAccount`),
+  `saveAccounts` writes the file without it, and its proof of work and client tag
+  (settings.json), notifications seen and messages read go, each file written only when it held
+  some. What it published before, being mined or waiting for its members' relays, is still sent.
+  Ndk keeps its events, as other accounts may show them.
 
 ## Acting as an account
 
