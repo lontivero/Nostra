@@ -469,8 +469,11 @@ type Notification = {
     /// Who did it. None: an anonymous zap
     From: AuthorId option
     CreatedAt: DateTime
-    /// The note it is about: the one replied to, commented on, quoted, reacted to or zapped
+    /// The note it is about: the one replied to, commented on, quoted, reposted, reacted to or zapped
     About: EventId option
+    /// The address of what it is about, when the event names one (an article's, NIP-23): a
+    /// quote by naddr names it by its address alone, with no `About`
+    AboutAddress: string option
     Action: NotificationAction
 }
 

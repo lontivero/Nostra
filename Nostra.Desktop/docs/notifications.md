@@ -4,18 +4,19 @@ What others did that concerns an account (each its own
 page, in its session), each an
 event of someone else's that tags it ("p"), read by `NostrService.notificationOf`: replies (NIP-10;
 "Replied to your note", or "in a thread you are in" when the note it answers is someone else's;
-"your article" or "your comment" when it is about one, for reactions and zaps too),
-comments (NIP-22), quotes (a "q" tag naming the account as the author, or no author), mentions (a
-note that tags it without replying or quoting), reposts (NIP-18, kind 6: of the account's note,
-the author of the note the content holds, else the last "p" tag; `Reposted`, "reposted your
+"your article" or "your comment" when it is about one, for quotes, reposts, reactions and zaps
+too: the kind of the note it is about, or of the address it names, `AboutAddress`, before the
+note is loaded), comments (NIP-22), quotes (a "q" tag naming the account as the author, or no
+author; or the address of the account's article, an naddr quote, which names no note: `About` is
+None, and its card draws the article the note quotes), mentions (a note that tags it without
+replying or quoting), reposts (NIP-18, kind 6 of the account's note or kind 16 of its article:
+the author of the event the content holds, else the last "p" tag; `Reposted`, "reposted your
 note", drawn as a reaction is, with the feed's repost icon and green, `NoteActions.repostColor`),
 reactions (only when the last "p" tag is the
 account, as NIP-25 says: reactions copy the reacted note's other "p" tags), zaps (the receipt's "p"
 is who was paid; a zap of the profile has no note) and NIP-04 direct messages (kind 4), which the
 app does not read: the card points to Messages. Private messages (NIP-17) are not notifications:
-they have a page of their own (see Private messages). Generic reposts (kind 16, as of
-an article) are not notifications (`notificationKinds`). A note that quotes an article by its
-naddr notifies as a mention (`quotedNoteOf` reads the event id of a "q" tag only).
+they have a page of their own (see Private messages).
 The default spam rules do not judge reposts, reactions or zaps (they are for notes and comments):
 those of authors the account does not follow notify too.
 - `openSession` opens `subscribeNotifications` (ids prefixed "notifications-", a limit for each

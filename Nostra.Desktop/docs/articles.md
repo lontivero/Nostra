@@ -25,7 +25,8 @@
   Comment: `Feed.replyName`), a reaction, a bookmark, by its address (see Mute list and
   bookmarks), a repost and a quote (`acceptsReposts`). The repost is a generic one (NIP-18, kind
   16: `Repost.create`, with the article's "e", "a", "p" and "k" tags and the article in its
-  content), which the Articles page of the accounts that follow the reposter lists. The quote
+  content), which the Articles page of the accounts that follow the reposter lists, and which
+  notifies the article's author, as a quote does (see Notifications). The quote
   names its address (an naddr, `Feed.quoteReference`), so it shows the article as it is when read.
   An article is edited by publishing a new version with the same "d" tag: comments and
   reactions name its address ("a") besides the version's id, and count for every version (see

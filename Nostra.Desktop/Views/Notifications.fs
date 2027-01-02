@@ -247,16 +247,21 @@ module Notifications =
             | Some _ when card.AboutIsYours -> yours
             | Some _ -> inThread
             | None -> unknown
-        // What it is about: a note, or an article or a comment (NIP-23, NIP-22)
+        // What it is about: a note, or an article or a comment (NIP-23, NIP-22). Its address says
+        // an article is one before the article is loaded, and is all a quote by naddr names.
+        let kind =
+            card.About
+            |> Option.map _.Kind
+            |> Option.orElse (card.Notification.AboutAddress |> Option.bind Event.parseAddress |> Option.map (fun (kind, _, _) -> kind))
         let what =
-            match card.About with
-            | Some about when about.Kind = Kind.Article -> "article"
-            | Some about when about.Kind = Kind.Comment -> "comment"
+            match kind with
+            | Some Kind.Article -> "article"
+            | Some Kind.Comment -> "comment"
             | _ -> "note"
         match card.Notification.Action with
         | Replied _ -> about $"Replied to your {what}" "Replied in a thread you are in" "Replied to you"
         | Commented _ -> about $"Commented on your {what}" "Commented in a thread you are in" "Commented"
-        | Quoted _ -> "Quoted your note"
+        | Quoted _ -> $"Quoted your {what}"
         | Mentioned _ -> "Mentioned you"
         | Reacted _ -> $"reacted to your {what}"
         | Reposted -> $"reposted your {what}"
