@@ -44,7 +44,7 @@ module AppUpdate =
         | ArticlesMsg _ | FromArticles _ | ArticlesWanted _ | NotesWanted _ | ListedNoteReceived _
         | NotesLoadEnded _ | NotesClosed _ ->
             AppNoteLists.update msg model
-        | HomeMsg _ | NostrEventReceived _ | QueueNoteFetches _ | FetchQueuedNotes ->
+        | HomeMsg _ | NostrEventReceived _ | QueueNoteFetches _ | FetchQueuedNotes | RemoveAccount _ ->
             AppHome.update msg model
         | NotesWatched _ | CountsAnswered _ | CountsEventReceived _ ->
             AppCounts.update msg model

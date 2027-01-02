@@ -380,6 +380,8 @@ module App =
         // What a password opened of the locked accounts it was tried on: the unlock prompt's
         // password (None), or one account's in its Settings
         | AccountsUnlocked of fromSettingsOf: AuthorId option * (AuthorId * Result<SecretKey, string>) list
+        // An account is to be removed: its columns close, then its session (`AppSessions.closeSession`)
+        | RemoveAccount of AuthorId
         // Publishing
         | EventSent of EventId * Delivery
         | PublishResult of relayUrl: string * EventId * accepted: bool * reason: string
@@ -527,6 +529,22 @@ module App =
     /// The secret key of an account, when the app has it
     let secretOf (account: AuthorId) (model: Model) =
         accountOf account model |> Option.bind _.SecretKey
+
+    /// Writes the settings file, and says when it could not
+    let saveSettings (file: string) (saved: SettingsStore.Saved) =
+        match SettingsStore.save file saved with
+        | Ok () -> Cmd.none
+        | Error error ->
+            let status = $"The settings could not be saved: {error}"
+            eprintfn "%s" status
+            Cmd.ofMsg (SetStatusMessage status)
+
+    /// What the settings file holds, as the app has it now
+    let savedSettingsOf (model: Model) : SettingsStore.Saved =
+        { Pictures = model.AppSettings.Pictures
+          ProofOfWork = model.ProofOfWork
+          WithoutClientTag = model.WithoutClientTag
+          ZapAmounts = model.AppSettings.ZapAmounts }
 
     /// The profile Ndk holds for an author. Ndk does not pass on the events it stored when
     /// relays send them again, so known profiles are read from Ndk instead of waited for.

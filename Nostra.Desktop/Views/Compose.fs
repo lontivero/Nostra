@@ -227,6 +227,19 @@ module Compose =
                 ProofOfWork = aside.ProofOfWork; Open = true }
         | None -> empty
 
+    /// The compose box once an account is removed: an edit of one of its articles is dropped
+    /// (what the edit set aside comes back), and what was written as it is written as `next`,
+    /// or as no account
+    let withoutAccount (removed: AuthorId) (next: AuthorId option) (model: Model) =
+        let isRemoved = Option.exists (AuthorId.equals removed)
+        let model = if model.Editing.IsSome && isRemoved model.Account then cleared model else model
+        let model =
+            match model.Editing with
+            | Some ({ SetAside = Some aside } as edit) when isRemoved aside.Account ->
+                { model with Editing = Some { edit with SetAside = Some { aside with Account = next } } }
+            | _ -> model
+        if isRemoved model.Account then { model with Account = next } else model
+
     // The first value of an article's tag, as the compose box shows it to be edited
     let private tagValue (name: string) (article: Event) =
         article.Tags |> List.tryPick (function Tag (key, value :: _) when key = name -> Some value | _ -> None) |> Option.defaultValue ""

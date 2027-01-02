@@ -8,7 +8,8 @@ with a line in its color on its left (`Colors.accountColorAt`) while there are s
 on an account opens its feed (`Choose (account, HomePage)`), its chevron shows or hides its
 pages under it (`ToggleExpanded`, `Expanded`; the first account starts expanded): Articles,
 Notifications, Messages, Bookmarks, Search and Settings, its own (`accountPages`). "+ Add
-account" shows the form to add one (`addAccountForm`, with the key's passwords: see Key passwords). At the bottom, "App settings"
+account" shows the form to add one (`addAccountForm`, with the key's passwords: see Key passwords,
+and "Generate a new key": see Accounts); `removeAccount` drops one. At the bottom, "App settings"
 (`ChooseAppSettings`, see Settings), then the summary of the relays (events, relays,
 subscriptions), a button that opens and closes the relay traffic panel (`ToggleRelayTraffic`),
 lit while it is open.

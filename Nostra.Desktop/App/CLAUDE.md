@@ -7,15 +7,18 @@ only those before it):
   `Session`, the records of what the app asks of the relays (`FeedLoad`, `NotesLoad`, `Lookup`,
   `Counts`, `Delivery`, `MessageWrap`, `PendingMessage`), `init` and `initWith`, and what the parts
   share: `sessionOf`, `mapSession`, `accountOf`, `secretOf`, `openFrom` and `showPage` (what a
-  page's card opens shows in Home), `writeRelaysOf`, `readRelaysOf`, `hintsFor`, `cacheNotes`.
+  page's card opens shows in Home), `writeRelaysOf`, `readRelaysOf`, `hintsFor`, `cacheNotes`,
+  `saveSettings` and `savedSettingsOf` (settings.json).
 - `AppPublishing`: `publish` and `publishEvent` (proof of work, the client tag), the relays'
   answers (`Delivery`; `deliveryShown` tells Settings' list editors), uploads to media servers.
 - `AppFeeds`: what a feed asks of the relays (`startFeed`, `openFeed`, `stopFeed`; see Accounts).
 - `AppAuthors`: profiles as they arrive (`receiveProfile`), their pictures, `authorDetails`.
 - `AppNotifications`; `AppMessages` (NIP-17: gift wraps opened, messages sent); `AppSessions`
-  (`openSession`, the sidebar's messages, `StartSession`, the accounts' own lists as they arrive,
-  accounts' keys given, opened and unlocked: `SetAccountKey`, `unlockWith`, see Key passwords).
-- `AppNoteLists` (lists of notes, the Articles page); `AppHome` (`handleHomeExternal`); `AppCounts`;
+  (`openSession` and `closeSession`, the sidebar's messages, `StartSession`, the accounts' own
+  lists as they arrive, accounts' keys given, opened and unlocked: `SetAccountKey`, `unlockWith`,
+  see Key passwords).
+- `AppNoteLists` (lists of notes, the Articles page); `AppHome` (`handleHomeExternal`, and
+  `RemoveAccount`: its columns close, then `AppSessions.closeSession`, see Accounts); `AppCounts`;
   `AppPages` (threads, authors' and relays' pages, Event Info); `AppSearch`; `AppBookmarks`;
   `AppSettings` (both scopes: `SettingsMsg` and `AppSettingsMsg`); `AppRelays` (Ndk's snapshots,
   the relays' logs, the traffic panel).

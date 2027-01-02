@@ -15,6 +15,7 @@
         <Compile Include="ZapTests.fs" />
         <Compile Include="NotificationTests.fs" />
         <Compile Include="ArticleEditTests.fs" />
+        <Compile Include="AccountTests.fs" />
     </ItemGroup>
 
     <ItemGroup>

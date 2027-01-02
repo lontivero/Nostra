@@ -112,6 +112,9 @@ module Home =
         | OpenAppSettings of Placement
         // The ✕ of a column
         | CloseColumn of int
+        // An account is removed, and these are left, in the sidebar's order: the columns that
+        // act as it close, and what else acts as it acts as another
+        | AccountRemoved of AuthorId * left: AuthorId list
         // The Back of a column: it shows the page it showed before again
         | GoBack of column: int
         // The button left of a column's ✕: it is shown alone, in the whole width, or no longer
@@ -707,6 +710,47 @@ module Home =
                 // The column shown alone closed: the others show again
                 { closed with Maximized = maximized closed }, batchOf (msgs @ [ infoMsg ])
             | None -> model, NoOp
+
+        // The columns that act as the account close: its feed and pages, and what was opened
+        // from them. App settings stays, acting as the first account left. The other columns
+        // forget its pages in their Back and the cards set to act as it, the compose box writes
+        // as the first account left that can publish, and a zap it was paying closes. Without
+        // an account left, the welcome screen shows.
+        | AccountRemoved (account, left) ->
+            let isRemoved = AuthorId.equals account
+            let isItsPage (page: Page) = match page with MenuPage (shown, _) -> isRemoved shown | _ -> false
+            let isAppSettings (page: Page) = match page with AppSettingsPage -> true | _ -> false
+            let closes (column: Column) = isItsPage column.Page || (isAccount account column && not (isAppSettings column.Page))
+            let closing, kept = model.Columns |> List.partition closes
+            let kept =
+                kept
+                |> List.map (fun column ->
+                    let back = column.Back |> List.filter (isItsPage >> not)
+                    let onBehalfOf = column.Acting.OnBehalfOf |> Map.filter (fun _ other -> not (isRemoved other))
+                    // The same instance while it does not change: the feed compares it by reference
+                    let acting =
+                        if isAccount account column then { column.Acting with Account = List.tryHead left; OnBehalfOf = onBehalfOf }
+                        elif onBehalfOf.Count = column.Acting.OnBehalfOf.Count then column.Acting
+                        else { column.Acting with OnBehalfOf = onBehalfOf }
+                    if back.Length = column.Back.Length && obj.ReferenceEquals(acting, column.Acting) then column
+                    else { column with Back = back; Acting = acting })
+            let kept, nextColumnId =
+                if left.IsEmpty then
+                    { Id = model.NextColumnId; Page = WelcomePage; Back = []; Acting = Feed.Actor.none } :: kept, model.NextColumnId + 1
+                else kept, model.NextColumnId
+            let writer = left |> List.tryFind (fun other -> Feed.canPublishAs other model.Feed)
+            let zap, zapMsgs =
+                match model.Zap with
+                | Some zap when isRemoved zap.Account -> None, [ ZapClosed zap.Id ]
+                | zap -> zap, []
+            let removed, msgs =
+                withColumns kept
+                    { model with NextColumnId = nextColumnId; Compose = Compose.withoutAccount account writer model.Compose; Zap = zap }
+            // A note's info a closed column showed is the feed's: the feed forgets it
+            let removed, infoMsg =
+                if closing |> List.exists (pagesIn >> List.exists isInfo) then updateFeed AtEnd Feed.CloseEventInfo removed
+                else removed, NoOp
+            { removed with Maximized = maximized removed }, batchOf (msgs @ zapMsgs @ [ infoMsg ])
 
         | ArticleEdited article ->
             let key = FeedEvent.listKey article

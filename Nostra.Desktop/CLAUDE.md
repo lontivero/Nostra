@@ -38,7 +38,7 @@ One doc each in `docs/`: read the doc of the feature a change touches. A "(see X
 names the doc of X.
 
 - `accounts.md`: startup ("metadata first"), every account's session at once, what a column or a
-  card acts as, the account the compose box writes as.
+  card acts as, the account the compose box writes as, new keys generated, accounts removed.
 - `key-passwords.md`: secret keys saved with a password (NIP-49): locked accounts, the prompt
   that unlocks them, Settings > Account's Secret key card, the account form's passwords.
 - `columns.md`: Home's columns: their pages and Back, opening here or right of a column,

@@ -3,7 +3,8 @@
 Written 2026-12-22, against commit 029a42b (branch `desktop-on-ndk`), and updated the same day
 when adding and switching accounts was done, on 2026-12-23 when accounts were saved, and on
 2026-12-31 when every account became live at once, and on 2027-01-01 when secret keys could be
-saved with a password. Line numbers are left out: they change too often.
+saved with a password, and accounts could be removed and new keys generated. Line numbers are
+left out: they change too often.
 
 **Goal:** Nostra.Desktop must be a multi-account Nostr client. The user can have more than one
 account, see their feeds side by side, and what is done in a column is done as its account.
@@ -11,8 +12,9 @@ account, see their feeds side by side, and what is done in a column is done as i
 **Verdict:** usable. Every saved account is live at once, with its own session: its feed,
 notifications, messages, bookmarks, articles, search and Settings. Nothing switches. Columns
 act as an account, a card can be set to act as another ("On behalf of"), and the compose box
-names the account it writes as. Secret keys can be saved with a password (NIP-49). Removing
-accounts is still missing (see below).
+names the account it writes as. Secret keys can be saved with a password (NIP-49). Accounts can
+be removed, and new keys generated (see `docs/accounts.md`). A hex secret key is still not read
+(see below).
 
 ## What works
 
@@ -43,18 +45,21 @@ accounts is still missing (see below).
 - The accounts are saved whenever they change (`AppUpdate.saveAccounts`), and loaded at startup.
 - Each account's secret key can be saved with a password of its own (NIP-49 ncryptsec): the
   prompt at startup tries one password on every locked account (see `docs/key-passwords.md`).
+- An account can be removed (Settings > Account), and the account form generates new keys.
 
 ## Gaps
 
-### 1. Accounts can't be removed
+### 1. Removing accounts and generating keys (done, but for hex secret keys)
 
 - Secret keys are saved as nsec without encryption unless the user gives the account a password
   (done: NIP-49, with BouncyCastle's scrypt and XChaCha20-Poly1305). No password is asked for
   by default.
-- Accounts can't be removed, and a new key can't be generated. Removing one now means closing its
-  session (its subscriptions, Ndk's account and signer), its columns or their acting as it, and
-  cards set to act as it.
+- Done: Settings > Account removes an account, after a confirmation: its session, subscriptions,
+  Ndk's account and signer, its columns, the cards set to act as it, and what the files kept of
+  it. The account form generates a new key. See `docs/accounts.md`, Adding and removing accounts.
 - A hex string is always read as a public key: a hex secret key is not accepted.
+- Settings > Account's "Forget key" still removes the key at once, without the confirmation
+  Remove account asks for.
 
 ### 2. What an account keeps (done)
 
@@ -96,5 +101,5 @@ left.
 
 ## Suggested order
 
-1. Removing accounts and generating keys.
-2. One source for follow state (3), and removing `DomainStore.CurrentUser`.
+1. One source for follow state (3), and removing `DomainStore.CurrentUser`.
+2. Hex secret keys, and a confirmation for Forget key (1).
