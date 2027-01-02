@@ -22,8 +22,11 @@
   Search (an nevent or naddr opens as a thread), an author's "Articles" (see Lists of notes),
   the Articles page (see below) and quotes, by nevent (`isQuotable`) or naddr (see Quoted notes):
   the feed does not ask for them, and `classifyEvent` passes them on as notes. They take a comment (the Reply button, called
-  Comment: `Feed.replyName`), a reaction and a bookmark, by its address (see Mute list and
-  bookmarks), but no Repost or Quote (`acceptsReposts`).
+  Comment: `Feed.replyName`), a reaction, a bookmark, by its address (see Mute list and
+  bookmarks), a repost and a quote (`acceptsReposts`). The repost is a generic one (NIP-18, kind
+  16: `Repost.create`, with the article's "e", "a", "p" and "k" tags and the article in its
+  content), which the Articles page of the accounts that follow the reposter lists. The quote
+  names its address (an naddr, `Feed.quoteReference`), so it shows the article as it is when read.
   An article is edited by publishing a new version with the same "d" tag: comments and
   reactions name its address ("a") besides the version's id, and count for every version (see
   Threads). Event Info draws them as a note.
@@ -49,4 +52,5 @@ in a column of Home's (see Columns). What its cards open goes in its column or r
   (`followPages`) and each time it is chosen in the sidebar, keeping the older ones loaded, and again when the account's follow
   list arrives while it is open (at startup). Its stored
   notes (`storedNotesOf`) are the followed authors' articles and reposts of articles.
-- Generic reposts are read nowhere else: the feed and threads ask for kind 6 only.
+- Elsewhere, threads and counts read the generic reposts that name an article's address (its
+  thread's Reposts tab, the count beside Repost): the feed asks for kind 6 only.

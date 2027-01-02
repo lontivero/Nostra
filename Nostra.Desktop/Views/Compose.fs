@@ -141,9 +141,11 @@ module Compose =
         NoteContent.previewUrlsOf text
         |> List.filter (fun url -> System.Text.RegularExpressions.Regex.IsMatch(text, System.Text.RegularExpressions.Regex.Escape url + @"\s"))
 
-    let private quotes (eventId: EventId) (text: string) =
-        let key = EventId.toBytes eventId
-        quotedIn text |> List.exists (fun quoted -> NoteContent.quoteKey quoted = Some key)
+    // Whether a text quotes what a reference does: a note by its id, an article by its address
+    let private quotesAlready (reference: string) (text: string) =
+        let keysOf text = quotedIn text |> List.choose NoteContent.quoteKey |> List.map System.Convert.ToHexString
+        let wanted = keysOf reference
+        not wanted.IsEmpty && keysOf text |> List.exists (fun key -> List.contains key wanted)
 
     // A reference to a note in a text (NIP-21), with the blank lines or the spaces before it. Not
     // where a link goes ("[↗](nostr:...)"): the link stays.
@@ -163,11 +165,11 @@ module Compose =
     let startReply (account: AuthorId) (parent: FeedEvent) (model: Model) =
         { model with ReplyingTo = Some parent; Open = true; Account = Some account }
 
-    /// The compose box opens to quote a note, as the account the card acts as: its reference
-    /// is added under what was written, unless quoted already, with an empty line above it to
-    /// write in: the caret starts there
-    let startQuote (account: AuthorId) (eventId: EventId) (reference: string) (model: Model) =
-        if quotes eventId model.Text then { model with Open = true; Account = Some account }
+    /// The compose box opens to quote a note or an article, as the account the card acts as: its
+    /// reference (`Feed.quoteReference`) is added under what was written, unless quoted already,
+    /// with an empty line above it to write in: the caret starts there
+    let startQuote (account: AuthorId) (reference: string) (model: Model) =
+        if quotesAlready reference model.Text then { model with Open = true; Account = Some account }
         else { model with Text = model.Text.TrimEnd() + "\n\n" + reference; Open = true; Account = Some account }
 
     /// The compose box's message. `canPublishAs` says whether an account has its secret key

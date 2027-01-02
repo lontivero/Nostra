@@ -14,7 +14,8 @@ account, as NIP-25 says: reactions copy the reacted note's other "p" tags), zaps
 is who was paid; a zap of the profile has no note) and NIP-04 direct messages (kind 4), which the
 app does not read: the card points to Messages. Private messages (NIP-17) are not notifications:
 they have a page of their own (see Private messages). Generic reposts (kind 16, as of
-an article) are not notifications: only the Articles page reads them.
+an article) are not notifications (`notificationKinds`). A note that quotes an article by its
+naddr notifies as a mention (`quotedNoteOf` reads the event id of a "q" tag only).
 The default spam rules do not judge reposts, reactions or zaps (they are for notes and comments):
 those of authors the account does not follow notify too.
 - `openSession` opens `subscribeNotifications` (ids prefixed "notifications-", a limit for each

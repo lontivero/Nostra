@@ -871,9 +871,10 @@ module Feed =
     let acceptsActions (event: FeedEvent) =
         event.Kind = Kind.Text || event.Kind = Kind.Comment || event.Kind = Kind.Article
 
-    /// Whether it can be reposted and quoted too: a text note. Another kind's repost is another
-    /// kind of event (NIP-18's generic repost), which the app does not publish yet.
-    let acceptsReposts (event: FeedEvent) = event.Kind = Kind.Text
+    /// Whether it can be reposted and quoted too: a text note, or an article, whose repost is a
+    /// generic one (NIP-18, kind 16: `Repost.create`) and whose quote names its address
+    /// (`quoteReference`). Not a comment: it reads as part of the thread it is in.
+    let acceptsReposts (event: FeedEvent) = event.Kind = Kind.Text || event.Kind = Kind.Article
 
     /// Whether it can be bookmarked (NIP-51): a text note, or an article
     let acceptsBookmark (event: FeedEvent) = event.Kind = Kind.Text || event.Kind = Kind.Article
@@ -882,11 +883,16 @@ module Feed =
     let replyName (event: FeedEvent) = if event.Kind = Kind.Article then "Comment" else "Reply"
 
     /// How a new note quotes a note in its text (NIP-21): an nevent with its author, its kind
-    /// and two of the relays it came from, which publishing turns into "q" and "p" tags (NIP-18)
+    /// and two of the relays it came from, which publishing turns into "q" and "p" tags (NIP-18).
+    /// An article by its address (an naddr), so that the quote shows it as it is when it is read,
+    /// edited or not, and its "q" tag names the address.
     let quoteReference (model: Model) (note: FeedEvent) =
         // The cached copy has every relay it came from
         let note = model.EventCache |> Map.tryFind (EventId.toBytes note.Id) |> Option.defaultValue note
-        "nostr:" + Shareable.encodeNevent (note.Id, List.truncate 2 note.Relays, Some note.Author, Some note.Kind)
+        let relays = List.truncate 2 note.Relays
+        match note.Article with
+        | Some article -> "nostr:" + Shareable.encodeNaddr (note.Kind, note.Author, article.Identifier, relays)
+        | None -> "nostr:" + Shareable.encodeNevent (note.Id, relays, Some note.Author, Some note.Kind)
 
     /// A profile with the picture it is shown with: none when profile pictures are not shown, and
     /// not the copy Ndk saved on disk when they are not cached (the picture loads from its URL)

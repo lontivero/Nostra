@@ -349,11 +349,12 @@ module NostrService =
     /// - the note it replies to (`parent`), to go up the thread;
     /// - for a thread that starts with an event with an address (an article), the comments that
     ///   name it as their root ("A"), made on any of its versions; and for that event, what names
-    ///   its address ("a"): comments, replies and reactions to any of its versions (NIP-22, NIP-25).
+    ///   its address ("a"): comments, replies, reactions and reposts to any of its versions (NIP-22,
+    ///   NIP-25, NIP-18: an article's reposts are generic, kind 16).
     /// `address` is the note's own (`FeedEvent.address`), `rootAddress` its thread's
     /// (`FeedEvent.threadAddress`).
     let threadFilters (note: EventId) (root: EventId option) (parent: EventId option) (address: string option) (rootAddress: string option) =
-        let interactionKinds = [Kind.Text; Kind.Comment; Kind.Repost; Kind.Reaction; Kind.ZapReceipt]
+        let interactionKinds = [Kind.Text; Kind.Comment; Kind.Repost; Kind.GenericRepost; Kind.Reaction; Kind.ZapReceipt]
         let interactions =
             Filter.all
             |> Filter.kinds interactionKinds
@@ -796,6 +797,7 @@ module NostrService =
         | NewNote of content: string * media: Blossom.BlobDescriptor list
         /// A reply to a text note (NIP-10), or a comment on any other event (NIP-22): an article, a comment
         | Reply of parent: Event * relayHint: string * content: string * media: Blossom.BlobDescriptor list
+        /// A repost (NIP-18): of a text note, a kind 6; of an article, a generic repost (kind 16)
         | Repost of note: Event * relayHint: string
         /// One of the account's lists Settings changes (its follow list, kind 3; its relay list, kind
         /// 10002; its media servers, kind 10063...): all its tags and its content, dated after the
@@ -842,7 +844,7 @@ module NostrService =
         | Reply (parent, relayHint, content, media) ->
             Event.createComment parent relayHint content |> Markdown.withReferenceTags |> withMedia content media
         | Repost (note, relayHint) ->
-            Event.createRepost note relayHint
+            Nostra.Repost.create note relayHint
         | ReplaceableList (kind, tags, content, createdAt) ->
             { Event.create kind tags content with CreatedAt = createdAt }
         | Reaction (note, relayHint, content, emojiPicture) ->

@@ -88,11 +88,25 @@ let ``A failed upload keeps its reason until dismissed`` () =
 let ``A quote goes under the text once, and taking it out leaves the text`` () =
     let quoted = note bob 1.0 "quoted"
     let reference = "nostr:" + Shareable.encodeNevent (quoted.Id, [], Some quoted.Author, Some quoted.Kind)
-    let model = writing "my words" |> Compose.startQuote alice.Key quoted.Id reference
+    let model = writing "my words" |> Compose.startQuote alice.Key reference
     model.Text |> should equal ("my words\n\n" + reference)
-    (model |> Compose.startQuote alice.Key quoted.Id reference).Text |> should equal model.Text
+    (model |> Compose.startQuote alice.Key reference).Text |> should equal model.Text
     let removed = model |> run update [ Compose.RemoveQuote (Compose.quotedIn model.Text).Head ]
     removed.Text |> should equal "my words"
+
+[<Fact>]
+let ``An article can be reposted and is quoted by its address, under the text once`` () =
+    let article = Event.create Kind.Article [ Tag ("d", [ "my-article" ]) ] "# Title" |> signed bob 1.0 |> shown
+    let comment = Event.create Kind.Comment [] "a comment" |> signed bob 1.0 |> shown
+    Feed.acceptsReposts article |> should equal true
+    Feed.acceptsReposts comment |> should equal false
+    let reference = Feed.quoteReference (Feed.init ()) article
+    match Shareable.decode (reference.Substring "nostr:".Length) with
+    | Some (NAddr (kind, author, identifier, _)) -> (kind, hex author, identifier) |> should equal (Kind.Article, hex bob.Key, "my-article")
+    | other -> failwith $"not an naddr: {other}"
+    let model = writing "my words" |> Compose.startQuote alice.Key reference
+    model.Text |> should equal ("my words\n\n" + reference)
+    (model |> Compose.startQuote alice.Key reference).Text |> should equal model.Text
 
 [<Fact>]
 let ``Typing asks for the quoted notes, and for the preview's links only while it is shown`` () =

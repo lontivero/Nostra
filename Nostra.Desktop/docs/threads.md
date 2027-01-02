@@ -29,9 +29,10 @@ Each zap, repost and reaction has an Info button (`Feed.InspectEvent`, see Event
   them too. Replies and reactions are counted under the address too (`NoteInteractions.addReply`,
   `addReaction`), and the thread shows the article's from every version (`ofEvent`): the edited
   article keeps its comments. Its replies tab is "Comments".
-- Comment and article cards have Reply (Comment, on an article) and React; Repost and Quote are
-  hidden (`Feed.acceptsActions`, `acceptsReposts`), and so is a comment's bookmark
-  (`acceptsBookmark`). Replying to anything but a text
+- Comment cards have Reply and React; Repost and Quote are hidden (`Feed.acceptsActions`,
+  `acceptsReposts`), and so is their bookmark (`acceptsBookmark`). Article cards have all of them,
+  Reply called Comment (see Articles). An article's thread asks for generic reposts (kind 16) too,
+  by its address (`threadFilters`). Replying to anything but a text
   note publishes a comment (`Publication.Reply`, `Event.createComment`), named so in the compose
   box ("Commenting on X's article", "Send comment"). `publishEvent` hands it to the feed at once,
   as a reply.

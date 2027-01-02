@@ -44,8 +44,9 @@ feed for what its text quotes and links to (`Compose.QuotesWanted`, `PreviewsWan
   the box would move the caret or add a line, from the `Mentions.Menu` the view keeps in the
   box's `Tag`. The items are not focusable and act on the press, so the box keeps the focus.
 - Quote (`Feed.StartQuote`, `Compose.startQuote`) adds the note's nevent (`Feed.quoteReference`, with its author, kind
-  and 2 relays) under the text, after an empty line where the caret starts. Publishing turns each
-  note the text quotes into a "q" tag and a "p" tag for its author (`Markdown.referenceTags`).
+  and 2 relays; an article's naddr, with 2 relays) under the text, after an empty line where the
+  caret starts, unless the text quotes it already. Publishing turns each note the text quotes into
+  a "q" tag (of its address, for an naddr) and a "p" tag for its author (`Markdown.referenceTags`).
 - Under the text, a short card (`NoteBody.shortQuoteCard`; an article's title) for each note the text
   quotes, or article by naddr, pasted ones too, with an × that takes it out of the text (`RemoveQuote`). Those not loaded are asked for
   (`Feed.QuotesWanted`), as quoted notes: they stay out of the feed.
