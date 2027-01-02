@@ -80,6 +80,25 @@ type ``Reposts (NIP-18)``() =
         Repost.sharedAddress repost |> should equal (Event.addressOf article)
 
     [<Fact>]
+    let ``A note is reposted with a kind 6, and an article with a generic repost that names its kind and address`` () =
+        let shared = note "worth sharing"
+        let article = Event.create Kind.Article [ Tag ("d", [ "my-article" ]) ] "# Title" |> Event.sign author
+        let ofNote = Repost.create shared "wss://relay.example.com" |> Event.sign reposter
+        let ofArticle = Repost.create article "wss://relay.example.com" |> Event.sign reposter
+        ofNote.Kind |> should equal Kind.Repost
+        ofArticle.Kind |> should equal Kind.GenericRepost
+        Repost.sharedEvent ofArticle |> Option.map EventId.toHex |> should equal (Some (EventId.toHex article.Id))
+        Repost.heldEvent ofArticle |> Option.map (fun held -> EventId.toHex held.Id) |> should equal (Some (EventId.toHex article.Id))
+        Repost.sharedAuthor ofArticle |> Option.map AuthorId.toHex |> should equal (Some (hexOf author))
+        Repost.sharedKind ofArticle |> should equal (Some Kind.Article)
+        Repost.sharedAddress ofArticle |> should equal (Event.addressOf article)
+        // Where each can be found
+        ofArticle.Tags
+        |> List.filter (function Tag (("e" | "a"), _) -> true | _ -> false)
+        |> List.map (function Tag (_, values) -> List.item 1 values)
+        |> should equal [ "wss://relay.example.com"; "wss://relay.example.com" ]
+
+    [<Fact>]
     let ``A note is no repost`` () =
         let text = note "just a note"
         Repost.isKind text.Kind |> should equal false

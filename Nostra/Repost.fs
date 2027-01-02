@@ -3,14 +3,20 @@ namespace Nostra
 open Thoth.Json.Net
 
 /// Reposts (NIP-18): of a text note (kind 6, `Event.createRepost`), or of another event, such as
-/// an article (a generic repost, kind 16). An "e" tag names the event shared, a "p" tag its
-/// author, a generic repost's "k" tag its kind and "a" tag its address when it has one. Its
-/// content may hold the event, in JSON.
+/// an article (a generic repost, kind 16, `Event.createGenericRepost`). An "e" tag names the event
+/// shared, a "p" tag its author, a generic repost's "k" tag its kind and "a" tag its address when
+/// it has one. Its content may hold the event, in JSON.
 [<RequireQualifiedAccess>]
 module Repost =
 
     /// Whether events of a kind are reposts: of a text note (6) or generic (16)
     let isKind (kind: Kind) = kind = Kind.Repost || kind = Kind.GenericRepost
+
+    /// A repost of an event: of a text note, a kind 6; of any other (an article...), a generic
+    /// repost, kind 16, as NIP-18 asks. `relayHint` is a relay where the event can be found, or "".
+    let create (event: Event) (relayHint: string) =
+        if event.Kind = Kind.Text then Event.createRepost event relayHint
+        else Event.createGenericRepost event relayHint
 
     // The event a repost's content holds, signed or not
     let private contentOf (repost: Event) =

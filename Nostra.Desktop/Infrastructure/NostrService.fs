@@ -199,9 +199,10 @@ module NostrService =
         | _ -> OtherEvent
 
     /// The kinds of events that tell someone something (see `notificationOf`): replies, quotes
-    /// and mentions (notes), comments (NIP-22), reposts (NIP-18), reactions, zap receipts, and
-    /// NIP-04's direct messages. Private messages (NIP-17) have a page of their own.
-    let notificationKinds = [ Kind.Text; Kind.Comment; Kind.Repost; Kind.Reaction; Kind.ZapReceipt; Kind.Encrypted ]
+    /// and mentions (notes), comments (NIP-22), reposts (NIP-18: of a note, and generic ones, of
+    /// an article), reactions, zap receipts, and NIP-04's direct messages. Private messages
+    /// (NIP-17) have a page of their own.
+    let notificationKinds = [ Kind.Text; Kind.Comment; Kind.Repost; Kind.GenericRepost; Kind.Reaction; Kind.ZapReceipt; Kind.Encrypted ]
 
     /// Whether an event may tell someone something: it is of a notification kind, and tags
     /// someone ("p"). Cheaper than `notificationOf`, which it comes before.
@@ -211,7 +212,7 @@ module NostrService =
 
     // The note of the account a note quotes (NIP-18): a "q" tag that names the account as the
     // quoted note's author, or names no author. A "q" tag of an addressable event names it by
-    // its address, which is not a note.
+    // its address, which is not a note (see quotedAddressOf).
     let private quotedNoteOf (accountHex: string) (event: Event) =
         event.Tags
         |> List.tryPick (function
@@ -221,47 +222,60 @@ module NostrService =
                 | _ -> EventId.parse quoted |> Result.toOption
             | _ -> None)
 
+    // The address of the account's event (an article) a note quotes by its naddr (NIP-18): a
+    // "q" tag of an address whose author is the account, written as `Event.address` writes it
+    let private quotedAddressOf (account: AuthorId) (event: Event) =
+        event.Tags
+        |> List.tryPick (function
+            | Tag ("q", quoted :: _) ->
+                Event.parseAddress quoted
+                |> Option.filter (fun (_, author, _) -> AuthorId.equals author account)
+                |> Option.map (fun (kind, author, identifier) -> Event.address kind author identifier)
+            | _ -> None)
+
     /// What an event of someone else's tells the account it tags ("p"), seen on `relays`:
     /// - a note that replies (NIP-10) to the account's note or in a thread it is in, that quotes
-    ///   its note, or that only names it; a comment (NIP-22);
-    /// - a repost of its note (`Repost.sharedAuthor`);
+    ///   its note or its article (by nevent or naddr), or that only names it; a comment (NIP-22);
+    /// - a repost of its note, or a generic one of its article (`Repost.sharedAuthor`);
     /// - a reaction to its note: NIP-25 makes the last "p" tag the reacted note's author, and
     ///   reactions also copy the other "p" tags of the note;
     /// - a zap of its note or of the account: the receipt's "p" tag names who was paid, and its
     ///   author is the zap's server, not who paid;
     /// - a direct message (NIP-04).
-    /// None for the account's own events, and for those that do not tag it.
+    /// None for the account's own events, and for those that do not tag it. A repost, a reaction
+    /// or a zap of an article names its address too (`AboutAddress`).
     let notificationOf (relays: string list) (account: AuthorId) (event: Event) : Notification option =
         let accountHex = AuthorId.toHex account
         let tagged = event.Tags |> List.choose (function Tag ("p", key :: _) -> Some (key.ToLowerInvariant()) | _ -> None)
-        let notification from about action =
-            Some { Id = event.Id; From = from; CreatedAt = event.CreatedAt; About = about; Action = action }
+        let notification from about address action =
+            Some { Id = event.Id; From = from; CreatedAt = event.CreatedAt; About = about; AboutAddress = address; Action = action }
         let byOthers = not (AuthorId.equals event.PubKey account)
         if not (List.contains accountHex tagged) then None
         else
             match event.Kind with
             | Kind.Text when byOthers ->
                 let note = toFeedEvent relays event
-                match note.ReplyTo, quotedNoteOf accountHex event with
-                | Some parent, _ -> notification (Some event.PubKey) (Some parent) (Replied note)
-                | None, Some quoted -> notification (Some event.PubKey) (Some quoted) (Quoted note)
-                | None, None -> notification (Some event.PubKey) None (Mentioned note)
+                match note.ReplyTo, quotedNoteOf accountHex event, quotedAddressOf account event with
+                | Some parent, _, _ -> notification (Some event.PubKey) (Some parent) None (Replied note)
+                | None, Some quoted, _ -> notification (Some event.PubKey) (Some quoted) None (Quoted note)
+                | None, None, Some address -> notification (Some event.PubKey) None (Some address) (Quoted note)
+                | None, None, None -> notification (Some event.PubKey) None None (Mentioned note)
             | Kind.Comment when byOthers ->
                 let note = toFeedEvent relays event
-                notification (Some event.PubKey) note.ReplyTo (Commented note)
-            | Kind.Repost when byOthers && Repost.sharedAuthor event |> Option.exists (AuthorId.equals account) ->
+                notification (Some event.PubKey) note.ReplyTo None (Commented note)
+            | Kind.Repost | Kind.GenericRepost when byOthers && Repost.sharedAuthor event |> Option.exists (AuthorId.equals account) ->
                 Repost.sharedEvent event
-                |> Option.bind (fun note -> notification (Some event.PubKey) (Some note) Reposted)
+                |> Option.bind (fun note -> notification (Some event.PubKey) (Some note) (Repost.sharedAddress event) Reposted)
             | Kind.Reaction when byOthers && Nostra.Reaction.reactedAuthor event |> Option.exists (AuthorId.equals account) ->
                 reactionOf event
-                |> Option.bind (fun reaction -> reaction.Note |> Option.bind (fun note -> notification (Some event.PubKey) (Some note) (Reacted (NoteInteractions.emoji reaction, reaction.EmojiPicture))))
+                |> Option.bind (fun reaction -> reaction.Note |> Option.bind (fun note -> notification (Some event.PubKey) (Some note) reaction.Address (Reacted (NoteInteractions.emoji reaction, reaction.EmojiPicture))))
             | Kind.ZapReceipt ->
                 let zap = Nostra.Zap.ofReceipt event
                 match zap.AmountMillisats with
                 | Some millisats when not (zap.Sender |> Option.exists (AuthorId.equals account)) ->
-                    notification zap.Sender zap.Event (Zapped (millisats / 1000L, zap.Comment))
+                    notification zap.Sender zap.Event zap.Address (Zapped (millisats / 1000L, zap.Comment))
                 | _ -> None
-            | Kind.Encrypted when byOthers -> notification (Some event.PubKey) None DirectMessage
+            | Kind.Encrypted when byOthers -> notification (Some event.PubKey) None None DirectMessage
             | _ -> None
 
     let private newSubscriptionId (prefix: string) =
@@ -349,11 +363,12 @@ module NostrService =
     /// - the note it replies to (`parent`), to go up the thread;
     /// - for a thread that starts with an event with an address (an article), the comments that
     ///   name it as their root ("A"), made on any of its versions; and for that event, what names
-    ///   its address ("a"): comments, replies and reactions to any of its versions (NIP-22, NIP-25).
+    ///   its address ("a"): comments, replies, reactions and reposts to any of its versions (NIP-22,
+    ///   NIP-25, NIP-18: an article's reposts are generic, kind 16).
     /// `address` is the note's own (`FeedEvent.address`), `rootAddress` its thread's
     /// (`FeedEvent.threadAddress`).
     let threadFilters (note: EventId) (root: EventId option) (parent: EventId option) (address: string option) (rootAddress: string option) =
-        let interactionKinds = [Kind.Text; Kind.Comment; Kind.Repost; Kind.Reaction; Kind.ZapReceipt]
+        let interactionKinds = [Kind.Text; Kind.Comment; Kind.Repost; Kind.GenericRepost; Kind.Reaction; Kind.ZapReceipt]
         let interactions =
             Filter.all
             |> Filter.kinds interactionKinds
@@ -707,8 +722,9 @@ module NostrService =
         subscriptionId.StartsWith "notifications-" || subscriptionId.StartsWith "messages-"
 
     /// Subscribes, for the account, to what tags it ("p"): the newest notes and comments,
-    /// reposts, reactions and zap receipts, and what comes after. Each kind has a limit of its own, so
-    /// reactions, the most numerous, leave room for the replies. Ndk keeps them open until the
+    /// reposts (of notes, and generic ones, of articles), reactions and zap receipts, and what
+    /// comes after. Each kind has a limit of its own, so reactions, the most numerous, leave room
+    /// for the replies. Ndk keeps them open until the
     /// account is removed. Relays send what Ndk stored again, and Ndk ignores it: the stored
     /// notifications are read from Ndk. Messages are asked apart (`subscribeMessages`).
     let subscribeNotifications (ndk: NdkClient.NdkClient) (account: AuthorId) =
@@ -716,7 +732,7 @@ module NostrService =
             Filter.all |> Filter.kinds kinds |> Filter.referenceAuthor [ account ] |> Filter.limit count
         NdkClient.subscribe (Some account) (newSubscriptionId "notifications")
             [ tagging [ Kind.Text; Kind.Comment ] 100
-              tagging [ Kind.Repost ] 50
+              tagging [ Kind.Repost; Kind.GenericRepost ] 50
               tagging [ Kind.Reaction ] 100
               tagging [ Kind.ZapReceipt ] 50 ]
             ndk
@@ -820,6 +836,7 @@ module NostrService =
         | NewNote of content: string * media: Blossom.BlobDescriptor list
         /// A reply to a text note (NIP-10), or a comment on any other event (NIP-22): an article, a comment
         | Reply of parent: Event * relayHint: string * content: string * media: Blossom.BlobDescriptor list
+        /// A repost (NIP-18): of a text note, a kind 6; of an article, a generic repost (kind 16)
         | Repost of note: Event * relayHint: string
         /// One of the account's lists Settings changes (its follow list, kind 3; its relay list, kind
         /// 10002; its media servers, kind 10063...): all its tags and its content, dated after the
@@ -866,7 +883,7 @@ module NostrService =
         | Reply (parent, relayHint, content, media) ->
             Event.createComment parent relayHint content |> Markdown.withReferenceTags |> withMedia content media
         | Repost (note, relayHint) ->
-            Event.createRepost note relayHint
+            Nostra.Repost.create note relayHint
         | ReplaceableList (kind, tags, content, createdAt) ->
             { Event.create kind tags content with CreatedAt = createdAt }
         | Reaction (note, relayHint, content, emojiPicture) ->

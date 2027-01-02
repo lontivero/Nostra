@@ -285,6 +285,23 @@ module Event =
             [ Tag ("e", [ EventId.toHex note.Id; relayHint ]); Tag.authorTag note.PubKey ]
             (serialize note)
 
+    /// A generic repost (NIP-18, kind 16) of an event other than a text note, such as an article.
+    /// `relayHint` is a relay where the event can be found, or "". An "e" tag names the event, a
+    /// "p" tag its author, "k" its kind, and an "a" tag its address when it has one (`addressOf`),
+    /// so that the repost counts for all its versions. Its content holds the event, as a repost
+    /// of a note does.
+    [<CompiledName("CreateGenericRepost")>]
+    let createGenericRepost (event: Event) (relayHint: string) =
+        create
+            Kind.GenericRepost
+            [ Tag ("e", [ EventId.toHex event.Id; relayHint ])
+              match addressOf event with
+              | Some address -> Tag ("a", [ address; relayHint ])
+              | None -> ()
+              Tag.authorTag event.PubKey
+              Tag ("k", [ string (int event.Kind) ]) ]
+            (serialize event)
+
     [<CompiledName("CreateChannel")>]
     let createChannelMessage (replyTo: EventId) content =
         create Kind.ChannelMessage [ Tag.rootEventRefTag replyTo ] content

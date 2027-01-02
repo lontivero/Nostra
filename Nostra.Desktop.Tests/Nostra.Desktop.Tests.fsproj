@@ -13,6 +13,7 @@
         <Compile Include="ComposeTests.fs" />
         <Compile Include="KeyPasswordTests.fs" />
         <Compile Include="ZapTests.fs" />
+        <Compile Include="NotificationTests.fs" />
     </ItemGroup>
 
     <ItemGroup>

@@ -550,7 +550,7 @@ module Home =
         | Feed.StartReply (account, parent) ->
             { model with Compose = Compose.startReply account parent model.Compose }, [ fromFeed placement extMsg ]
         | Feed.StartQuote (account, note) ->
-            { model with Compose = Compose.startQuote account note.Id (Feed.quoteReference model.Feed note) model.Compose }, []
+            { model with Compose = Compose.startQuote account (Feed.quoteReference model.Feed note) model.Compose }, []
         // A card of a column set to act as another account, or as the column's again
         | Feed.ActingChanged (note, account) ->
             match placement with

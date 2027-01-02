@@ -5,8 +5,8 @@ A note card with buttons shows, beside them, its replies (beside Reply), reposts
 each hidden at zero
 (`FeedRow.Counts`, by the id of each note the row draws, as a quoted note has buttons of its own:
 `FeedRows.countsFor`; `FeedRows.countsOf`: the same counts as its thread's, replies at every depth,
-`Feed.replyTree`, muted ones left out). A repost's card counts its note. An article, which takes no
-Repost here, shows its reposts beside the repost icon, without a button, as its thread does. Asked only for the notes on
+`Feed.replyTree`, muted ones left out). A repost's card counts its note. An article's reposts are
+generic ones (kind 16), counted by its address as the rest of what is done with it. Asked only for the notes on
 screen, as Amethyst does: asking for every note shown would cost about 11 KB a note, and fill the store.
 - `WatchedNotes` (UI thread only): each card's buttons hold a `watcher` of its note, an empty
   component that watches it while its controls exist (its effect is disposed when it leaves the
