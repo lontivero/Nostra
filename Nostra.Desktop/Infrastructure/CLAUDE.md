@@ -63,7 +63,8 @@
   `ScaledImageLoader` (one for every picture) reads that folder first, and
   writes what it downloads there. A picture asked for again while it loads waits for that load
   (`Shared`): the library's memory cache did not, as the controls ask from the thread pool all at
-  once. A file is removed some days after it was downloaded
+  once. It downloads with `NostrService.pictureClient`, `maxDownloads` (8) at once: everything on
+  screen started at once, and a photo of 18 MB took the bandwidth of the avatars beside it. A file is removed some days after it was downloaded
   (`keptFor`: note pictures, video frames and custom emoji 15 days, the others 7; reading it does not keep it longer) by
   `removeExpired`, which App's `RemoveExpiredPictures` runs at `StartSession` and every hour after.
 - `Infrastructure/PictureDecoding.fs`: every picture of a note, a profile or the image viewer is
@@ -135,6 +136,9 @@
   (`zapOf`, from `Zap.ofReceipt`), zap invoices (`zapInvoice`, `Lnurl.zapInvoice` with a client of its own, and `subscribeZapReceipts`, see Zaps), signing `Publication`s (with proof of work), NIP-05 (`lookupNip05`, `Nip05.lookup` with a client of its own), relay information documents
   (`fetchRelayDocument`, NIP-11: `RelayInformation.fetch`, its JSON indented), URL previews and full-size pictures
   for the image viewer (`downloadPicture`), uploads to the account's media servers (`uploadMedia`),
+  the client of every picture download (`pictureClient`: a User-Agent, as some hosts refuse a
+  request without one or drop it; HTTP/2; 10 s to connect and 30 s in all, where the pictures
+  library waited 100 s),
   and the NIP-19 code other apps know an event of the feed by (`codeOf`, see Open with).
   - A link to a post on X (`tweetId`) is read with X's oEmbed API (publish.x.com/oembed): x.com's
     pages have their meta tags only for the crawlers X knows. Its picture is X's media preview

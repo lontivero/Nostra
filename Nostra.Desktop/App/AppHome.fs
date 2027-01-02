@@ -85,13 +85,14 @@ module AppHome =
         | Home.RequestArticles articles ->
             let addressed = articles |> List.map (fun (author, identifier, relays) -> Event.address Kind.Article author identifier, relays)
             cacheArticles fetchQuotedArticles addressed model
-        | Home.RequestEvents eventIds ->
+        | Home.RequestEvents notes ->
             // Notes Ndk holds are shown directly; only the others are fetched
+            let eventIds = notes |> List.map (fun (eventId, _, _) -> eventId)
             let storedNotes =
                 if eventIds.IsEmpty then []
                 else NdkClient.query [ Filter.all |> Filter.ids eventIds ] model.Ndk |> List.filter isQuotable
             let storedIds = storedNotes |> List.map (fun event -> EventId.toBytes event.Id) |> Set.ofList
-            let missing = eventIds |> List.filter (fun eventId -> not (storedIds.Contains (EventId.toBytes eventId)))
+            let missing = notes |> List.filter (fun (eventId, _, _) -> not (storedIds.Contains (EventId.toBytes eventId)))
             Cmd.batch [
                 if not missing.IsEmpty then
                     Cmd.ofMsg (QueueNoteFetches missing)
@@ -272,7 +273,7 @@ module AppHome =
             let newHome, extMsg = Home.update (Home.FeedMsg (Feed.EventReceived event)) model.Home
             let cmd = handleHomeExternal model extMsg
             { model with Home = newHome }, Cmd.batch [cmd; statsCmd]
-        | QueueNoteFetches eventIds ->
+        | QueueNoteFetches notes ->
             // Relays limit how many subscriptions a client keeps open, and the notes shown at
             // startup ask for theirs all at once: requests that come close together share one
             let fetchSoon =
@@ -280,8 +281,8 @@ module AppHome =
                     UICmd.ofAsyncPerform (fun () -> Async.Sleep 300) () (fun () -> FetchQueuedNotes)
                 else
                     Cmd.none
-            { model with NotesToFetch = model.NotesToFetch @ eventIds }, fetchSoon
+            { model with NotesToFetch = model.NotesToFetch @ notes }, fetchSoon
         | FetchQueuedNotes ->
-            model.NotesToFetch |> List.distinctBy EventId.toBytes |> fetchEvents model.Ndk (cacheOwner model)
+            fetchEvents model.Ndk (cacheOwner model) model.NotesToFetch
             { model with NotesToFetch = [] }, Cmd.none
         | _ -> model, Cmd.none

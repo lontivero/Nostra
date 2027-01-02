@@ -68,7 +68,10 @@ module Subscriptions =
 
     /// The id of the subscription Ndk asks the application's relays with for the relay lists
     /// (NIP-65) the outbox model needs
-    let relayListsSubscription : SubscriptionId = "ndk-relay-lists"
+    let relayListsSubscription : SubscriptionId = State.relayListsSubscription
+
+    // The users a subscription's routes lack the relay lists of (`Subscription.LacksRelayLists`)
+    let private lacking (routes: Outbox.ReadRoutes) = routes.Unknown |> List.map AuthorId.toBytes |> Set.ofList
 
     /// Where the outbox model routes a subscription, from what Ndk holds now. None for one that
     /// does not go by it.
@@ -100,12 +103,20 @@ module Subscriptions =
             let filter = Filter.all |> Filter.kinds [ Kind.RelayList ] |> Filter.authors (waiting @ fresh)
             send relayListsSubscription (Subscription.create Application [] [ filter ]) { state with RelayListsAsked = asked }
 
-    /// Closes the request for relay lists once every relay answered it
+    /// Closes the request for relay lists once every relay answered it. The subscriptions that
+    /// waited for it (`allRelaysReceivedEose`) and that every relay they go to has answered are
+    /// answered then: the relays the lists named got them as they arrived, and are waited for.
     let internal closeAnsweredRelayLists (state: LibraryState) =
         match state.Subscriptions |> Map.tryFind relayListsSubscription with
         | Some subscription when allRelaysReceivedEose relayListsSubscription state ->
-            { state with Subscriptions = Map.remove relayListsSubscription state.Subscriptions },
-            closeSubscriptions (Map.ofList [ relayListsSubscription, subscription ]) state
+            let closed = { state with Subscriptions = Map.remove relayListsSubscription state.Subscriptions }
+            let answered =
+                [ for KeyValue (subId, waited) in closed.Subscriptions do
+                    if not waited.LacksRelayLists.IsEmpty
+                       && allRelaysReceivedEose subId closed
+                       && not (allRelaysReceivedEose subId state) then
+                        AllEoseReceived subId ]
+            closed, closeSubscriptions (Map.ofList [ relayListsSubscription, subscription ]) state @ answered
         | _ -> state, []
 
     /// Subscribes, as `send` does, with these options. One that goes by the outbox model also
@@ -118,7 +129,7 @@ module Subscriptions =
                 Stored = options.Stored }
         match routesOf subscription state with
         | Some routes ->
-            let sent, effects = send subId { subscription with Routes = routes.Routes } state
+            let sent, effects = send subId { subscription with Routes = routes.Routes; LacksRelayLists = lacking routes } state
             let asked, more = askRelayLists routes.Unknown sent
             asked, effects @ more
         | None ->
@@ -148,7 +159,7 @@ module Subscriptions =
         |> Map.fold (fun (s: LibraryState, effects) subId subscription ->
             match routesOf subscription s with
             | Some routes when valuesOf routes.Routes <> valuesOf subscription.Routes ->
-                let rerouted = { subscription with Routes = routes.Routes }
+                let rerouted = { subscription with Routes = routes.Routes; LacksRelayLists = lacking routes }
                 let changes =
                     [ for relay in s.RelayPool.Relays.Values do
                         match relay.Status, relay.Client with

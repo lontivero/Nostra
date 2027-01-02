@@ -85,7 +85,11 @@ Mute list and bookmarks).
 - Quoted notes are drawn as cards inside the note, two levels deep (`maxQuoteDepth`). The level
   below is a short card with the author and first lines, and so is a quote that has not arrived.
   `Feed.Model.QuotedNotes` maps each quoted note to its depth: a quoted note asks for its own
-  quotes one level deeper. A repost's note is drawn at the repost's level, so its depth is 0
+  quotes one level deeper. A quote not in Ndk is asked for once (`Feed.RequestEvents`, App's
+  `QueueNoteFetches`, `NostrService.fetchEvents`) with the relays and author its nevent names:
+  on the app's relays, those named, and by the outbox model where its author writes (a filter of
+  its id and author). Asked of the app's relays alone, a note of a stranger's on relays the app
+  does not use never came. A repost's note is drawn at the repost's level, so its depth is 0
   (`quotesBelow`), and a row (`FeedRows.feedRow`) counts the levels of what it carries from there
   too: counted from the repost, the cards two levels under a repost's note had no counts.
   Highlights (kind 9802) and articles can be quoted too (`isQuotable`).

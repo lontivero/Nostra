@@ -3,6 +3,7 @@ namespace Nostra.Desktop
 open System.Collections.Concurrent
 open System.Collections.Generic
 open System.IO
+open System.Threading
 open System.Threading.Tasks
 open Avalonia
 open Avalonia.Media.Imaging
@@ -25,13 +26,35 @@ open AsyncImageLoader.Loaders
 /// A picture asked for again while it loads waits for that load. The library's memory cache did
 /// not: the controls ask from the thread pool, all at once, and a custom emoji written six times
 /// in a note was downloaded six times.
+///
+/// Pictures are downloaded with the app's picture client (`NostrService.pictureClient`: its
+/// User-Agent, its timeouts), `maxDownloads` at once, the others waiting for their turn: every
+/// picture on screen started at once, and a phone's photo of 18 MB shared the bandwidth with
+/// the profile pictures beside it, which all came late.
 type ScaledImageLoader(maxSize: int, cacheFolder: string) =
-    inherit RamCachedWebImageLoader()
+    inherit RamCachedWebImageLoader(NostrService.pictureClient.Value, false)
+
+    static let maxDownloads = 8
+    static let downloads = new SemaphoreSlim(maxDownloads)
 
     static let decode (bytes: byte[]) =
         try
             Some (PictureDecoding.decode PictureDecoding.Whole bytes)
         with _ -> None
+
+    // The picture's bytes, or null when it could not be downloaded, as the library's download
+    static let download (url: string) : Task<byte[] | null> =
+        task {
+            do! downloads.WaitAsync()
+            try
+                try
+                    let! bytes = NostrService.pictureClient.Value.GetByteArrayAsync url
+                    return (bytes: byte[] | null)
+                with _ ->
+                    return null
+            finally
+                downloads.Release() |> ignore
+        }
 
     // The loads under way, by source
     let loading = ConcurrentDictionary<string, Lazy<Task<Bitmap | null>>>()
@@ -69,7 +92,7 @@ type ScaledImageLoader(maxSize: int, cacheFolder: string) =
                 | Some bytes -> return (bytes: byte[] | null)
                 | None -> return null
             }
-        | None -> base.LoadDataFromExternalAsync url
+        | None -> download url
 
     member private this.LoadCached(url: string, folder: string) : Task<Bitmap | null> =
         task {

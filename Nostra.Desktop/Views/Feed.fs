@@ -207,7 +207,9 @@ module Feed =
     type ExternalMsg =
         | NoOp
         | RequestProfile of AuthorId
-        | RequestEvents of EventId list
+        // Notes by their id, each with the relays and the author its code names (an nevent's;
+        // none for a note1): they may be there only
+        | RequestEvents of (EventId * string list * AuthorId option) list
         // Articles notes quote by their address (an naddr): their author, "d" tag and the relays
         // the naddr names
         | RequestArticles of (AuthorId * string * string list) list
@@ -436,7 +438,7 @@ module Feed =
             |> List.choose (fun part -> quoteKey part |> Option.map (fun key -> key, part))
             |> List.distinctBy (fst >> System.Convert.ToHexString)
             |> List.filter (fun (key, _) -> not (model.EventCache.ContainsKey key || model.QuotedNotes.ContainsKey key))
-        let notes = wanted |> List.choose (function _, Content.EventPart (eventId, _, _) -> Some eventId | _ -> None)
+        let notes = wanted |> List.choose (function _, Content.EventPart (eventId, relays, author) -> Some (eventId, relays, author) | _ -> None)
         let articles =
             wanted |> List.choose (function _, Content.AddressPart (_, author, identifier, relays) -> Some (author, identifier, relays) | _ -> None)
         { model with QuotedNotes = wanted |> List.fold (fun quoted (key, _) -> Map.add key depth quoted) model.QuotedNotes },

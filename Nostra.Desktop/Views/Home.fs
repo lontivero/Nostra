@@ -142,7 +142,8 @@ module Home =
         /// The account bookmarks a note (true) or no longer: its bookmarks change
         | ChangeBookmark of account: AuthorId * BookmarkList.Item * bookmarked: bool
         | RequestProfile of AuthorId
-        | RequestEvents of EventId list
+        // Notes by their id, with the relays and the author their code names (`Feed.RequestEvents`)
+        | RequestEvents of (EventId * string list * AuthorId option) list
         // Articles notes quote by their address: their author, "d" tag and the relays the naddr names
         | RequestArticles of (AuthorId * string * string list) list
         // With the proof of work the compose box gave it, if it changed it
@@ -220,7 +221,7 @@ module Home =
         match feedMsg with
         | Feed.NoOp -> NoOp
         | Feed.RequestProfile author -> RequestProfile author
-        | Feed.RequestEvents eventIds -> RequestEvents eventIds
+        | Feed.RequestEvents notes -> RequestEvents notes
         | Feed.RequestArticles articles -> RequestArticles articles
         | Feed.RequestUrlPreview url -> RequestUrlPreview url
         | Feed.StartReply (account, parent) -> PrepareReply (account, parent)
