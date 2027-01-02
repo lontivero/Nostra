@@ -64,6 +64,8 @@ names the doc of X.
 - `open-with.md`: opening events in other apps (App settings > Content).
 - `media-servers.md`: the account's Blossom servers, and uploads from the compose box.
 - `follows.md`: the follow list, and how Settings' published lists work (`PublishedList`).
+- `tag-feeds.md`: tag feeds (NIP-51 interest sets): Settings > Feeds, the sidebar's right click
+  that chooses what an account's Home shows, their notes.
 - `profile.md`: editing the account's profile.
 - `mute-bookmarks.md`: NIP-51 lists with private items, what a mute list hides, the Bookmarks page.
 - `relays.md`: the account's relay lists (NIP-65, message relays, search relays), the shared relays.

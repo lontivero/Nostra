@@ -21,12 +21,6 @@ module NoteActions =
     open Feed
     open FeedRows
 
-    /// A menu item checked or not, as a radio button: the account a card acts as
-    let private menuChecked (isChecked: bool) : Types.IAttr<MenuItem> list = [
-        Builder.AttrBuilder<MenuItem>.CreateProperty<MenuItemToggleType>(MenuItem.ToggleTypeProperty, MenuItemToggleType.Radio, ValueNone)
-        Builder.AttrBuilder<MenuItem>.CreateProperty<bool>(MenuItem.IsCheckedProperty, isChecked, ValueNone)
-    ]
-
     /// "On behalf of": the accounts the card can act as, the column's first. One chosen makes the
     /// card act as it in its column, until the column's is chosen again. Hidden with one account,
     /// and always there: FuncUI matches the menu's items by position.
@@ -48,7 +42,7 @@ module NoteActions =
                             | Signing.Ready -> name
                             | Signing.Locked -> $"{name} · locked"
                             | Signing.NoKey -> $"{name} · read only")
-                        yield! menuChecked (sameKey (Some account.Key) acting)
+                        yield! Common.menuChecked (sameKey (Some account.Key) acting)
                         MenuItem.onClick ((fun _ -> dispatch (ActAs (event, actsAs))), SubPatchOptions.OnChangeOf changesWith)
                     ]
             ]

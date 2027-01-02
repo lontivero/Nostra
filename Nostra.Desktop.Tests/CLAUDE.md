@@ -19,6 +19,8 @@ once built); the pre-commit hook runs them with the others.
 - `AccountTests.fs`: accounts generated (the sidebar's form, `Navigation.update`) and removed:
   `Home.update`'s columns and compose box, Settings > Account's confirmation, and what App writes
   (`AppUpdate.update`: the accounts file, settings.json).
+- `TagFeedTests.fs`: tag feeds: Settings > Feeds (`TagFeeds.update`: created, refused, changed,
+  deleted), a tag feed's notes (`Feed.update`), Home's choice (`Home.update`) and what App saves.
 - `NotificationTests.fs`: `NostrService.notificationOf`: what an event tells the account it tags
   (quotes by nevent or naddr, mentions, generic reposts of its article).
 - Prefer a test here to an `.fsx` check (see `Nostra.Desktop/docs/scripted-checks.md`) when what

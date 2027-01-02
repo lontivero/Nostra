@@ -136,6 +136,15 @@ module App =
                 |> List.partition (fun author -> answered.Contains (AuthorId.toHex author))
             [ known, latest; added, start ] |> List.filter (fst >> List.isEmpty >> not)
 
+    /// What a tag feed a column shows asks of the relays: the notes tagged with its set's
+    /// hashtags, as they come (see Tag feeds)
+    type TagFeedLoad = {
+        Feed: FeedOf
+        /// The hashtags asked for: the set's when the feed started, asked again when they change
+        Hashtags: string list
+        Notes: SubscriptionId option
+    }
+
     /// What each account has of its own, live while the app runs, whether a column shows it or
     /// not: its pages of the sidebar and what they ask of the relays
     type Session = {
@@ -181,6 +190,8 @@ module App =
         StatusMessage: string
         // What each feed the columns show asks of the relays, by the hex of whose feed it is
         Feeds: Map<string, FeedLoad>
+        // What each tag feed a column shows asks of the relays, by `FeedOf.key`
+        TagFeeds: Map<string, TagFeedLoad>
         // Published events still waiting for answers, by event id (hex)
         Deliveries: Map<string, Delivery>
         // Notes to fetch together in one subscription, once the requests made close in time are in,
@@ -451,7 +462,7 @@ module App =
                 Map.empty
         let navigation = Navigation.init () |> Navigation.withSavedAccounts saved
         let home =
-            Home.init ()
+            { Home.init () with HomeFeeds = settings.HomeFeeds }
             |> Home.update (Home.FeedMsg (Feed.PicturesChanged settings.Pictures)) |> fst
             |> Home.update (Home.FeedMsg (Feed.ApplicationsChanged config.Applications)) |> fst
             |> Home.update (Home.FeedMsg (Feed.ZapAmountsChanged settings.ZapAmounts)) |> fst
@@ -475,6 +486,7 @@ module App =
           Stats = { EventsReceived = 0; EventsStored = 0; RelaysConnected = 0; ActiveSubscriptions = 0 }
           StatusMessage = status
           Feeds = Map.empty
+          TagFeeds = Map.empty
           Deliveries = Map.empty
           NotesToFetch = []
           NotifiedNotesToFetch = []
@@ -544,7 +556,8 @@ module App =
         { Pictures = model.AppSettings.Pictures
           ProofOfWork = model.ProofOfWork
           WithoutClientTag = model.WithoutClientTag
-          ZapAmounts = model.AppSettings.ZapAmounts }
+          ZapAmounts = model.AppSettings.ZapAmounts
+          HomeFeeds = model.Home.HomeFeeds }
 
     /// The profile Ndk holds for an author. Ndk does not pass on the events it stored when
     /// relays send them again, so known profiles are read from Ndk instead of waited for.

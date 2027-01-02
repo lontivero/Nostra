@@ -52,6 +52,10 @@ module AppEvents =
             if (event.Kind = Kind.MuteList || event.Kind = Kind.Bookmarks)
                && NdkClient.accounts ndk |> List.exists (AuthorId.equals event.PubKey) then
                 dispatch (NostrListReceived event)
+            // An account's tag feeds (NIP-51 interest sets), and its deletions of them: Settings > Feeds
+            if (event.Kind = Kind.InterestSet || not (InterestSet.deletedBy event).IsEmpty)
+               && NdkClient.accounts ndk |> List.exists (AuthorId.equals event.PubKey) then
+                dispatch (NostrListReceived event)
             match classifyEvent relayUrl event with
             // What Search looks for, whatever its kind: it opens as a thread, not in the feed
             | _ when isLookupSubscription subscriptionId -> dispatch (LookupEventReceived (subscriptionId, relayUrl, event))

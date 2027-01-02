@@ -42,7 +42,7 @@ module FeedView =
         | Some top -> held |> List.filter (fun note -> note.CreatedAt >= top.CreatedAt)
         | None -> held
 
-    let private newNotesBanner (feedOf: AuthorId) (count: int) dispatch =
+    let private newNotesBanner (feed: FeedOf) (count: int) dispatch =
         Button.create (Attrs.primaryButton @ [
             Button.horizontalAlignment HorizontalAlignment.Center
             Button.verticalAlignment VerticalAlignment.Top
@@ -50,13 +50,13 @@ module FeedView =
             Button.padding (Thickness(14.0, 6.0))
             Button.cornerRadius (CornerRadius 16.0)
             Button.content (if count = 1 then "↑ 1 new note" else $"↑ {count} new notes")
-            Button.onClick ((fun _ -> dispatch (ShowNewNotes feedOf)), SubPatchOptions.OnChangeOf (AuthorId.toHex feedOf))
+            Button.onClick ((fun _ -> dispatch (ShowNewNotes feed)), SubPatchOptions.OnChangeOf (FeedOf.key feed))
         ])
 
-    /// The feed of `feedOf`: the notes of the authors it follows, newest first, its cards acting
-    /// as the account the model acts as (`actingAs`), whose mute list hides some
-    let view (store: DomainStore) (model: Model) (feedOf: AuthorId) dispatch =
-        let list = feedList feedOf model |> Option.defaultWith (fun () -> FeedList.empty feedOf)
+    /// A feed: the notes of an author and whom they follow, or a tag feed's, newest first, its
+    /// cards acting as the account the model acts as (`actingAs`), whose mute list hides some
+    let view (store: DomainStore) (model: Model) (feed: FeedOf) dispatch =
+        let list = feedList feed model |> Option.defaultWith (fun () -> FeedList.empty feed)
         let rows =
             list.Events |> List.filter (isMuted model >> not) |> List.map (feedRow store model)
 
@@ -69,9 +69,9 @@ module FeedView =
                         match args.Source with
                         | :? ScrollViewer as scroller ->
                             let atTop = scroller.Offset.Y < topMargin
-                            if atTop <> list.IsAtTop then dispatch (AtTopChanged (feedOf, atTop))
+                            if atTop <> list.IsAtTop then dispatch (AtTopChanged (feed, atTop))
                         | _ -> ()),
-                    SubPatchOptions.OnChangeOf (list.IsAtTop, AuthorId.toHex feedOf))
+                    SubPatchOptions.OnChangeOf (list.IsAtTop, FeedOf.key feed))
                 scrollToTopOn list.ScrollToTopRequests
                 ScrollViewer.content (VirtualList.create _.Key sameRow (feedRowView dispatch) rows)
             ]
@@ -83,6 +83,6 @@ module FeedView =
 
                 match newNotes model list with
                 | [] -> ()
-                | fresh -> newNotesBanner feedOf fresh.Length dispatch
+                | fresh -> newNotesBanner feed fresh.Length dispatch
             ]
         ]

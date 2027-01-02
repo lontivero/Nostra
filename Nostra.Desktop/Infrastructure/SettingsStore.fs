@@ -5,8 +5,8 @@ open Thoth.Json.Net
 
 /// The settings file, settings.json, next to the accounts file: what Settings > Content chose for
 /// each kind of picture, the proof of work of each account's events and whether they name the app,
-/// and the amounts a zap offers (App settings > Zaps). A setting the file does not have, or has a
-/// value the app does not know for, keeps its default.
+/// the amounts a zap offers (App settings > Zaps) and the tag feed each account's Home shows. A
+/// setting the file does not have, or has a value the app does not know for, keeps its default.
 module SettingsStore =
 
     type Saved = {
@@ -19,9 +19,12 @@ module SettingsStore =
         WithoutClientTag: Set<string>
         /// The amounts, in sats, a note's zap button offers (see `ZapAmounts`)
         ZapAmounts: int64 list
+        /// The tag feed each account's Home shows, by the hex of its public key: the "d" tag of its
+        /// set (see Tag feeds). An account left out shows the accounts it follows.
+        HomeFeeds: Map<string, string>
     }
 
-    let defaults = { Pictures = PictureSettings.defaults; ProofOfWork = Map.empty; WithoutClientTag = Set.empty; ZapAmounts = ZapAmounts.defaults }
+    let defaults = { Pictures = PictureSettings.defaults; ProofOfWork = Map.empty; WithoutClientTag = Set.empty; ZapAmounts = ZapAmounts.defaults; HomeFeeds = Map.empty }
 
     /// The settings file of the app whose accounts are saved in `accountsFile`
     let pathNextTo (accountsFile: string) =
@@ -55,6 +58,9 @@ module SettingsStore =
                 for account in saved.WithoutClientTag -> account, Encode.bool false
             ]
             "zapAmounts", Encode.list [ for sats in saved.ZapAmounts -> Encode.int64 sats ]
+            "homeFeeds", Encode.object [
+                for KeyValue (account, identifier) in saved.HomeFeeds -> account, Encode.string identifier
+            ]
         ]
         |> Encode.toString 2
 
@@ -103,12 +109,21 @@ module SettingsStore =
             Decode.succeed ZapAmounts.defaults
         ]
 
+    // An entry that is not a text is left out: that account's Home shows the accounts it follows
+    let private homeFeedsDecoder : Decoder<Map<string, string>> =
+        Decode.oneOf [
+            Decode.keyValuePairs (Decode.oneOf [ Decode.string |> Decode.map Some; Decode.succeed None ])
+            |> Decode.map (List.choose (function account, Some identifier -> Some (account, identifier) | _ -> None) >> Map.ofList)
+            Decode.succeed Map.empty
+        ]
+
     let private savedDecoder : Decoder<Saved> =
         Decode.object (fun get ->
             { Pictures = get.Optional.Field "pictures" picturesDecoder |> Option.defaultValue PictureSettings.defaults
               ProofOfWork = get.Optional.Field "proofOfWork" proofOfWorkDecoder |> Option.defaultValue Map.empty
               WithoutClientTag = get.Optional.Field "clientTag" withoutClientTagDecoder |> Option.defaultValue Set.empty
-              ZapAmounts = get.Optional.Field "zapAmounts" zapAmountsDecoder |> Option.defaultValue ZapAmounts.defaults })
+              ZapAmounts = get.Optional.Field "zapAmounts" zapAmountsDecoder |> Option.defaultValue ZapAmounts.defaults
+              HomeFeeds = get.Optional.Field "homeFeeds" homeFeedsDecoder |> Option.defaultValue Map.empty })
 
     let decode (json: string) : Result<Saved, string> =
         Decode.fromString savedDecoder json

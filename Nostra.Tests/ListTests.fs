@@ -116,3 +116,63 @@ type ``Mute lists and bookmarks (NIP-51)``() =
         |> Option.map (fun (kind, key, identifier) -> kind, AuthorId.toHex key, identifier)
         |> should equal (Some (Kind.Article, AuthorId.toHex author, "on-relays"))
         Event.parseAddress "30023:not-a-key:x" |> should equal None
+
+type ``Interest sets (NIP-51, kind 30015)``() =
+
+    let signed (secret: SecretKey) (tags: Tag list) = Event.create Kind.InterestSet tags "" |> Event.sign secret
+
+    [<Fact>]
+    let ``A set made here reads back with its "d", its title and its hashtags`` () =
+        let secret = SecretKey.createNewRandom ()
+        let set = signed secret (InterestSet.create "bitcoin" "Bitcoin" [ "bitcoin"; "lightning" ]) |> InterestSet.ofEvent
+        set |> should equal (Some ({ Identifier = "bitcoin"; Title = "Bitcoin"; Hashtags = [ "bitcoin"; "lightning" ] }: InterestSet.InterestSet))
+
+    [<Fact>]
+    let ``Its hashtags are read lowercase, without their "#", each once`` () =
+        let secret = SecretKey.createNewRandom ()
+        let tags = [ Tag ("d", [ "n" ]); Tag ("t", [ "#NixOS" ]); Tag ("t", [ "nixos" ]); Tag ("t", [ " " ]); Tag ("t", [ "Nostr" ]) ]
+        (signed secret tags |> InterestSet.ofEvent).Value.Hashtags |> should equal [ "nixos"; "nostr" ]
+
+    [<Fact>]
+    let ``Without a title it is named by its "name", or else by its "d"`` () =
+        let secret = SecretKey.createNewRandom ()
+        (signed secret [ Tag ("d", [ "n" ]); Tag ("name", [ "Old" ]) ] |> InterestSet.ofEvent).Value.Title |> should equal "Old"
+        (signed secret [ Tag ("d", [ "n" ]) ] |> InterestSet.ofEvent).Value.Title |> should equal "n"
+
+    [<Fact>]
+    let ``An event of another kind, or without a "d", is no set`` () =
+        let secret = SecretKey.createNewRandom ()
+        Event.create Kind.Bookmarks [ Tag ("d", [ "n" ]) ] "" |> Event.sign secret |> InterestSet.ofEvent |> should equal None
+        signed secret [ Tag ("t", [ "nostr" ]) ] |> InterestSet.ofEvent |> should equal None
+
+    [<Fact>]
+    let ``New hashtags replace its own, and its other tags stay as published`` () =
+        let tags = [ Tag ("d", [ "n" ]); Tag ("t", [ "nostr" ]); Tag ("image", [ "https://example.com/a.png" ]) ]
+        InterestSet.withHashtags [ "nixos"; "nostr" ] tags
+        |> should equal [ Tag ("d", [ "n" ]); Tag ("image", [ "https://example.com/a.png" ]); Tag ("t", [ "nixos" ]); Tag ("t", [ "nostr" ]) ]
+
+    [<Fact>]
+    let ``A text's hashtags are its words, with or without "#", each once`` () =
+        InterestSet.hashtagsIn "#NixOS, nostr  #bitcoin #nostr" |> should equal [ "nixos"; "nostr"; "bitcoin" ]
+        InterestSet.hashtag "two words" |> should equal None
+
+    [<Fact>]
+    let ``A new set's "d" comes from its title, and is none of those taken`` () =
+        InterestSet.identifierFor "Bitcoin & Lightning" [] |> should equal "bitcoin-lightning"
+        InterestSet.identifierFor "Bitcoin" [ "bitcoin"; "bitcoin-2" ] |> should equal "bitcoin-3"
+        InterestSet.identifierFor "!!!" [] |> should equal "tags"
+
+    [<Fact>]
+    let ``A deletion by address deletes its author's sets, not another's`` () =
+        let secret = SecretKey.createNewRandom ()
+        let author = SecretKey.getPubKey secret
+        let other = SecretKey.getPubKey (SecretKey.createNewRandom ())
+        let version = signed secret (InterestSet.create "bitcoin" "Bitcoin" [ "bitcoin" ])
+        let request =
+            Event.createAddressDeletionRequest [ InterestSet.address author "bitcoin"; InterestSet.address other "nostr" ] [ version.Id ] ""
+            |> Event.sign secret
+        request.Kind |> should equal Kind.Delete
+        request.Tags |> should contain (Tag ("a", [ InterestSet.address author "bitcoin" ]))
+        request.Tags |> List.filter (function Tag ("k", _) -> true | _ -> false) |> should equal [ Tag ("k", [ "30015" ]) ]
+        InterestSet.deletedBy request |> should equal [ "bitcoin" ]
+        Tag.findEvents request.Tags |> List.map EventId.toHex |> should equal [ EventId.toHex version.Id ]

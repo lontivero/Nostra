@@ -19,9 +19,9 @@ module AppFeeds =
 
     /// The newest note a feed lists (held back while it is scrolled down too), or `feedStart`:
     /// its subscription asks for what came since, of the authors the relays answered for
-    let private latestOf (feedOf: AuthorId) (model: Model) =
+    let private latestOf (feed: FeedOf) (model: Model) =
         let newest =
-            Feed.feedList feedOf model.Home.Feed
+            Feed.feedList feed model.Home.Feed
             |> Option.map (fun list -> [ list.HeldEvents; list.Events ] |> List.choose List.tryHead)
             |> Option.defaultValue []
         match newest with
@@ -39,7 +39,7 @@ module AppFeeds =
     /// days of the others (`FeedLoad.notesSince`).
     let private subscribeFeedNotes (load: FeedLoad) (model: Model) =
         load.Notes |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
-        let authors = load |> FeedLoad.notesSince (feedStart ()) (latestOf load.FeedOf model)
+        let authors = load |> FeedLoad.notesSince (feedStart ()) (latestOf (Follows load.FeedOf) model)
         { load with Notes = subscribeEventsOnly model.Ndk (feedOwner load.FeedOf model) authors }
 
     /// Whom an author follows: an account's list as the app has it, else the one Ndk holds
@@ -93,21 +93,97 @@ module AppFeeds =
                 $"Loaded {contacts.Length} contacts, {storedNotes.Length} stored notes. Fetching metadata for {authorsNeedingMetadata.Length} authors..."
         { model with Feeds = model.Feeds |> Map.add key load }, Cmd.batch (storedNoteCmds @ [ Cmd.ofMsg (SetStatusMessage status) ])
 
-    /// A feed, as a column opens on it: from whom its author follows now. A follow list that
-    /// arrives later fills it again (`NostrContactsReceived`).
-    let openFeed (feedOf: AuthorId) (model: Model) =
-        startFeed feedOf (followsOf feedOf model) model
+    /// The set of one of an account's tag feeds, as its Settings > Feeds has it: None while its
+    /// sets have not come, and once it is deleted
+    let tagFeedSet (account: AuthorId) (identifier: string) (model: Model) =
+        sessionOf account model |> Option.bind (fun session -> TagFeeds.tryFind identifier session.Settings.TagFeeds)
+
+    /// How many notes of a tag feed are shown at first, of those Ndk stored; each relay sends
+    /// `tagFeedAsked` at most
+    let private tagFeedShown = 200
+    let private tagFeedAsked = 100
+
+    /// Fills a tag feed a column shows with the notes Ndk stored that are tagged with its set's
+    /// hashtags (the spam filter's accepted, replies left out), and subscribes it to them, for the
+    /// last 2 days: a hashtag added has notes older than the feed's newest. Ndk passes on only what
+    /// it had not, which the stored notes read here hold. Without its set yet, it lists nothing
+    /// until the set comes (`refreshTagFeeds`). A load made before for the feed is closed.
+    let private startTagFeed (feed: FeedOf) (account: AuthorId) (identifier: string) (model: Model) =
+        let key = FeedOf.key feed
+        model.TagFeeds |> Map.tryFind key |> Option.iter (fun load ->
+            load.Notes |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk))
+        let title, hashtags =
+            match tagFeedSet account identifier model with
+            | Some set -> set.Title, set.Hashtags
+            | None -> identifier, []
+        // Its list lists their notes from now on
+        let feedModel, _ = Feed.update (Feed.FeedTags (feed, title, hashtags)) model.Home.Feed
+        let model = { model with Home = { model.Home with Feed = feedModel } }
+        // Without hashtags, the filter would ask for everyone's notes
+        let stored =
+            if hashtags.IsEmpty then []
+            else
+                let notes =
+                    NdkClient.query [ Filter.all |> Filter.kinds [ Kind.Text ] |> Filter.tags [ Tag ("t", tagFeedValues hashtags) ] |> Filter.limit (2 * tagFeedShown) ] model.Ndk
+                    |> List.filter (isReply >> not)
+                NdkClient.accepted notes model.Ndk |> List.truncate tagFeedShown
+        let load = { Feed = feed; Hashtags = hashtags; Notes = subscribeTagFeed model.Ndk account hashtags (feedStart ()) tagFeedAsked }
+        { model with TagFeeds = model.TagFeeds |> Map.add key load },
+        Cmd.batch (stored |> List.map (fun event -> Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.EventReceived (toFeedEvent [] event))))))
+
+    /// A feed, as a column opens on it: an author's, from whom they follow now (a follow list that
+    /// arrives later fills it again, `NostrContactsReceived`), or a tag feed, from its set's hashtags
+    let openFeed (feed: FeedOf) (model: Model) =
+        match feed with
+        | Follows author -> startFeed author (followsOf author model) model
+        | Tagged (account, identifier) -> startTagFeed feed account identifier model
 
     /// Stops a feed, as the last column that showed it closes: its subscriptions close. The feed
     /// dropped its notes (`Feed.withFeeds`).
-    let stopFeed (feedOf: AuthorId) (model: Model) =
-        let key = AuthorId.toHex feedOf
-        match model.Feeds |> Map.tryFind key with
-        | Some load ->
-            load.Notes |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
-            load.Metadata |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
-            { model with Feeds = model.Feeds |> Map.remove key }
-        | None -> model
+    let stopFeed (feed: FeedOf) (model: Model) =
+        let key = FeedOf.key feed
+        match feed with
+        | Follows _ ->
+            match model.Feeds |> Map.tryFind key with
+            | Some load ->
+                load.Notes |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
+                load.Metadata |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
+                { model with Feeds = model.Feeds |> Map.remove key }
+            | None -> model
+        | Tagged _ ->
+            match model.TagFeeds |> Map.tryFind key with
+            | Some load ->
+                load.Notes |> Option.iter (fun subscription -> NdkClient.unsubscribe subscription model.Ndk)
+                { model with TagFeeds = model.TagFeeds |> Map.remove key }
+            | None -> model
+
+    /// After an account's tag feeds changed: each of its tag feeds a column shows starts again
+    /// when its set's hashtags or title changed, or came. A set that is gone once the account's
+    /// relays answered (deleted here or elsewhere, or never found) no longer shows in its Home,
+    /// which shows the accounts it follows.
+    let refreshTagFeeds (account: AuthorId) (model: Model) =
+        let stale =
+            model.TagFeeds
+            |> Map.toList
+            |> List.choose (fun (_, load) ->
+                match load.Feed with
+                | Tagged (owner, identifier) when AuthorId.equals owner account ->
+                    let title = Feed.feedList load.Feed model.Home.Feed |> Option.bind _.Title
+                    match tagFeedSet account identifier model with
+                    | Some set when set.Hashtags <> load.Hashtags || title <> Some set.Title -> Some (load.Feed, identifier)
+                    | _ -> None
+                | _ -> None)
+        let model, cmds =
+            stale |> List.fold (fun (model, cmds) (feed, identifier) ->
+                let model, cmd = startTagFeed feed account identifier model
+                model, cmd :: cmds) (model, [])
+        let searched =
+            sessionOf account model |> Option.exists (fun session -> session.Settings.TagFeeds.Status = AccountList.Searched)
+        let gone =
+            match Home.homeFeedOf account model.Home with
+            | Some identifier when searched && (tagFeedSet account identifier model).IsNone -> [ Cmd.ofMsg (HomeMsg (Home.ChooseFeed (account, None))) ]
+            | _ -> []
+        model, Cmd.batch (List.rev cmds @ gone)
 
     /// This part's messages: `AppUpdate.update` sends it only those
     let update (msg: Msg) (model: Model) : Model * Cmd<Msg> =

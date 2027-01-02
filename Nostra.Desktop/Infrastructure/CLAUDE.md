@@ -10,7 +10,7 @@
   `Encrypted`, the ncryptsec of a key saved with a password, and `Account.locked`, `signing`,
   `isLocked`: see Key passwords), `Signing` (`Ready`, `Locked`, `NoKey`: what an account can
   sign),
-  `FeedEvent` (with `Media`, what its "imeta" tags say of the files it links to: `Content.mediaOf`, and `Emoji`, the pictures of its custom emoji: `CustomEmoji.ofTags`, and `Hashtags` and `Root`, its "t" tags and its thread, which a mute list can hide, and `Article`, what an article's tags say, see Articles, and `ReplyToAddress` and `RootAddress`, the addresses a comment's "a" and "A" tags name, and `RepostedAddress`, the address a repost's "a" tag names; `FeedEvent.address` an article's own, `threadAddress` its thread's, `listKey` what a list shows once), `AppPage`, `NoteSource` (what a list of notes shows), the relay and stats types, `AccountList` (what Settings' lists of the account share: their search `Status`, `isNewer`), and what others did with a note:
+  `FeedEvent` (with `Media`, what its "imeta" tags say of the files it links to: `Content.mediaOf`, and `Emoji`, the pictures of its custom emoji: `CustomEmoji.ofTags`, and `Hashtags` and `Root`, its "t" tags and its thread, which a mute list can hide, and `Article`, what an article's tags say, see Articles, and `ReplyToAddress` and `RootAddress`, the addresses a comment's "a" and "A" tags name, and `RepostedAddress`, the address a repost's "a" tag names; `FeedEvent.address` an article's own, `threadAddress` its thread's, `listKey` what a list shows once), `AppPage`, `NoteSource` (what a list of notes shows), `FeedOf` (whose feed a column shows: an account's follows' or one of its tag feeds, `FeedOf.key`), the relay and stats types, `AccountList` (what Settings' lists of the account share: their search `Status`, `isNewer`), and what others did with a note:
   `Reaction`, `Zap` (with the invoice it paid and who signed its receipt; a zap of a profile names
   no note, and counts for none), `NoteRepost` (each names its note by its id, `Note`, its "a" address, `Address`,
   or both: some name an article by its address alone, 3 of 4 reactions to one), collected per note in
@@ -37,7 +37,8 @@
   (`pathNextTo`): App settings > Content's choice for each kind of picture, and each account's proof
   of work ("proofOfWork": bits by the hex of its public key, left out at 0) and whether its events
   name the app ("clientTag": false by the hex of its public key, left out when they do), and the
-  amounts the zap button offers ("zapAmounts", see Zaps). Written
+  amounts the zap button offers ("zapAmounts", see Zaps), and the tag feed each account's Home
+  shows ("homeFeeds": the "d" of its set by the hex of its public key, see Tag feeds). Written
   when a choice changes; a setting it lacks, or a value the app does not know, keeps its default.
 - `Infrastructure/AppConfig.fs`: the relays the app uses, which the code never names:
   "sharedRelays" (App settings > Relays' shared relays) and "searchRelays" (what Search looks on while
@@ -134,7 +135,7 @@
   `subscriptionPurpose` (what one of the app's subscriptions is for, in words, by its id's prefix:
   a new kind of subscription needs a line there),
   `classifyEvent` (a follow list read with `FollowList.follows`, a relay list with `RelayList.relays`), `notificationOf` (with `mayNotify`, its cheap check), reactions, reposts and zap receipts
-  (`zapOf`, from `Zap.ofReceipt`), zap invoices (`zapInvoice`, `Lnurl.zapInvoice` with a client of its own, and `subscribeZapReceipts`, see Zaps), signing `Publication`s (with proof of work), NIP-05 (`lookupNip05`, `Nip05.lookup` with a client of its own), relay information documents
+  (`zapOf`, from `Zap.ofReceipt`), zap invoices (`zapInvoice`, `Lnurl.zapInvoice` with a client of its own, and `subscribeZapReceipts`, see Zaps), `subscribeTagFeed` (see Tag feeds), signing `Publication`s (with proof of work; `AddressDeletion` deletes by address), NIP-05 (`lookupNip05`, `Nip05.lookup` with a client of its own), relay information documents
   (`fetchRelayDocument`, NIP-11: `RelayInformation.fetch`, its JSON indented), URL previews and full-size pictures
   for the image viewer (`downloadPicture`), uploads to the account's media servers (`uploadMedia`),
   the client of every picture download (`pictureClient`: a User-Agent, as some hosts refuse a

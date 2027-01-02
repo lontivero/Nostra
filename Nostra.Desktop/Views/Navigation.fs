@@ -66,6 +66,11 @@ module Navigation =
         | ToggleRelayTraffic
         // A locked account's lock was clicked: the prompt for passwords shows
         | UnlockClicked
+        // A right click on an account chose what its Home shows: the accounts it follows (None),
+        // or one of its tag feeds, by the "d" tag of its set
+        | ChooseFeed of AuthorId * identifier: string option
+        // Its menu's "Tag feeds…": Settings > Feeds, where they are made
+        | EditTagFeeds of AuthorId
 
     type ExternalMsg =
         | NoOp
@@ -88,6 +93,18 @@ module Navigation =
         | RelayTrafficToggled
         // The prompt that unlocks the locked accounts is wanted
         | UnlockWanted
+        // What the account's Home shows was chosen: its column shows it, or opens on it
+        | FeedChosen of AuthorId * identifier: string option
+        // The account's Settings > Feeds is wanted
+        | TagFeedsWanted of AuthorId
+
+    /// What an account's Home can show, which a right click on it chooses from: its tag feeds,
+    /// by the "d" tag of their sets and their titles, and the one it shows (None: the accounts
+    /// it follows)
+    type AccountFeeds = {
+        Tagged: (string * string) list
+        Shown: string option
+    }
 
     let init () = {
         Accounts = []
@@ -161,6 +178,8 @@ module Navigation =
         | Choose (account, page) -> model, PageChosen (account, page)
         | ChooseAppSettings -> model, AppSettingsChosen
         | UnlockClicked -> model, UnlockWanted
+        | ChooseFeed (account, identifier) -> model, FeedChosen (account, identifier)
+        | EditTagFeeds account -> model, TagFeedsWanted account
         | ToggleExpanded account ->
             let key = AuthorId.toHex account
             { model with Expanded = if model.Expanded.Contains key then model.Expanded.Remove key else model.Expanded.Add key }, NoOp
@@ -404,7 +423,38 @@ module Navigation =
     /// lists its pages under it, or hides them; a locked account's 🔒 shows the prompt that
     /// unlocks it. `compact`: its picture alone, its name in its tip, the count over the
     /// picture's corner.
-    let private accountRow (compact: bool) (account: Account) (expanded: bool) (feedOpen: bool) (unread: int) (showsPictures: bool) dispatch : IView =
+    /// The title of the tag feed an account's Home shows, if it shows one
+    let private shownTagFeed (feeds: AccountFeeds) =
+        feeds.Shown
+        |> Option.bind (fun shown -> feeds.Tagged |> List.tryFind (fst >> (=) shown))
+        |> Option.map snd
+
+    /// An account's right click: what its Home shows, the one shown checked, then its tag feeds'
+    /// Settings. FuncUI matches the items by position and keeps their handlers: each is patched
+    /// when the feed it chooses changes.
+    let private feedsMenu (account: AuthorId) (feeds: AccountFeeds) dispatch : IView<ContextMenu> =
+        let key = AuthorId.toHex account
+        let item (identifier: string option) (title: string) (tip: string) =
+            MenuItem.create ([
+                MenuItem.header title
+                ToolTip.tip tip
+                MenuItem.onClick ((fun _ -> dispatch (ChooseFeed (account, identifier))), SubPatchOptions.OnChangeOf (key, identifier))
+            ] @ Common.menuChecked (feeds.Shown = identifier)) :> IView
+        ContextMenu.create [
+            ContextMenu.viewItems [
+                item None "Followed" "The notes of the accounts it follows, and its own"
+                for identifier, title in feeds.Tagged do
+                    item (Some identifier) title $"Its tag feed {title}: the notes tagged with its hashtags, whoever wrote them"
+                Separator.create []
+                MenuItem.create [
+                    MenuItem.header (if feeds.Tagged.IsEmpty then "New tag feed…" else "Tag feeds…")
+                    ToolTip.tip "Its Settings > Feeds: the feeds of the notes tagged with hashtags, made and changed there"
+                    MenuItem.onClick ((fun _ -> dispatch (EditTagFeeds account)), SubPatchOptions.OnChangeOf key)
+                ]
+            ]
+        ]
+
+    let private accountRow (compact: bool) (account: Account) (feeds: AccountFeeds) (expanded: bool) (feedOpen: bool) (unread: int) (showsPictures: bool) dispatch : IView =
         let shownUnread = if expanded then 0 else unread
         let badge = Common.countBadge shownUnread (if shownUnread = 1 then "1 new notification or message" else $"{shownUnread} new notifications and messages")
         let signing = Account.signing account
@@ -416,7 +466,10 @@ module Navigation =
               | Signing.Ready -> ()
               | Signing.Locked -> "Locked: its secret key is saved encrypted with a password, not typed yet"
               | Signing.NoKey -> "Read only: this account has no secret key here"
-              "A click opens its feed" ]
+              match shownTagFeed feeds with
+              | Some title -> $"A click opens its Home: its tag feed {title}"
+              | None -> "A click opens its Home: the notes of the accounts it follows"
+              "A right click chooses what it shows: the accounts it follows, or a tag feed" ]
             |> String.concat "\n"
         DockPanel.create [
             DockPanel.margin (Thickness(0.0, 4.0, 0.0, 0.0))
@@ -458,6 +511,7 @@ module Navigation =
                     Button.background (if feedOpen then Colors.selectedBackground else Brushes.Transparent)
                     ToolTip.tip tip
                     Button.onClick ((fun _ -> dispatch (Choose (account.PublicKey, HomePage))), SubPatchOptions.OnChangeOf (AuthorId.toHex account.PublicKey))
+                    Button.contextMenu (feedsMenu account.PublicKey feeds dispatch)
                     Button.content (
                         if compact then
                             Panel.create [
@@ -491,11 +545,12 @@ module Navigation =
                                                         TextBlock.foreground (if feedOpen then Colors.selectedText else Colors.normalText)
                                                         TextBlock.maxWidth 110.0
                                                     ])
-                                                    TextBlock.create [
-                                                        TextBlock.text (match signing with Signing.Ready -> "Home" | Signing.Locked -> "Locked" | Signing.NoKey -> "Read only")
+                                                    TextBlock.create (Attrs.ellipsisText @ [
+                                                        TextBlock.text (match signing with Signing.Ready -> (match shownTagFeed feeds with Some title -> $"Home: {title}" | None -> "Home") | Signing.Locked -> "Locked" | Signing.NoKey -> "Read only")
                                                         TextBlock.fontSize FontSizes.small
                                                         TextBlock.foreground Colors.mutedText
-                                                    ]
+                                                        TextBlock.maxWidth 110.0
+                                                    ])
                                                 ]
                                             ]
                                         ]
@@ -522,14 +577,15 @@ module Navigation =
         ]
 
     /// `showsPictures`: whether profile pictures are shown (the app's settings, Content).
-    /// `unreadOf` gives an account's new notifications and unread private messages.
+    /// `unreadOf` gives an account's new notifications and unread private messages, `feedsOf`
+    /// what its Home can show (its right click's menu).
     /// `trafficShown`: whether the relay traffic panel is open, which the relays' summary toggles.
     /// `isOpen`: whether an account's page has its column in Home: its item is lit, and its row
     /// for its Home. `appSettingsOpen`: whether the app's settings have theirs.
     /// `compact`: the sidebar shows its icons alone, narrower (`Dimensions.compactSidebarWidth`),
     /// their names in their tips, as Home's columns want the room; not while the form to add an
     /// account is open, which needs it.
-    let view (model: Model) (stats: ConnectionStats) (showsPictures: bool) (unreadOf: AuthorId -> int * int) (trafficShown: bool) (isOpen: AuthorId -> AppPage -> bool) (appSettingsOpen: bool) (compact: bool) dispatch =
+    let view (model: Model) (stats: ConnectionStats) (showsPictures: bool) (unreadOf: AuthorId -> int * int) (feedsOf: AuthorId -> AccountFeeds) (trafficShown: bool) (isOpen: AuthorId -> AppPage -> bool) (appSettingsOpen: bool) (compact: bool) dispatch =
         let compact = compact && not model.ShowAddAccount
         let statsLines =
             [ $"EVENTS RECV {stats.EventsReceived}"
@@ -612,7 +668,7 @@ module Navigation =
                                             StackPanel.create [
                                                 StackPanel.orientation Orientation.Vertical
                                                 StackPanel.children [
-                                                    accountRow compact account expanded (isOpen key HomePage) (unread + unreadMessages) showsPictures dispatch
+                                                    accountRow compact account (feedsOf key) expanded (isOpen key HomePage) (unread + unreadMessages) showsPictures dispatch
                                                     if expanded then
                                                         accountPages compact key (isOpen key) unread unreadMessages dispatch
                                                 ]

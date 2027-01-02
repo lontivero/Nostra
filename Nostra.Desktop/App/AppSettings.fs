@@ -117,6 +117,36 @@ module AppSettings =
                 ]
             | _ ->
                 Cmd.ofMsg (toMediaServers (MediaServers.DeliveryChanged "Not published: the account has no secret key here."))
+        // Published as the media servers are: to the enabled relays too, connected or not
+        | Settings.TagFeedChanged (tags, publishedAt) ->
+            let shown = toTagFeeds account << TagFeeds.DeliveryChanged
+            match accountOf account model with
+            | Some { SecretKey = Some _ } ->
+                let enabledRelays = model.AppSettings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
+                let bits = accountProofOfWork account model
+                Cmd.batch [
+                    if bits > 0 then
+                        Cmd.ofMsg (shown $"Computing its proof of work ({bits} bits) before publishing it…")
+                    publish model account tagFeedWhat (ReplaceableList (Kind.InterestSet, tags, "", publishedAt)) bits enabledRelays
+                        (Cmd.ofMsg (shown "Not published: there is no relay to send it to."))
+                ]
+            | _ -> Cmd.ofMsg (shown "Not published: the account has no secret key here.")
+        // A deletion request of its set (NIP-09), and its Home no longer shows it
+        | Settings.TagFeedDeleted (identifier, versions, deletedAt) ->
+            let shown = toTagFeeds account << TagFeeds.DeliveryChanged
+            let home =
+                if Home.homeFeedOf account model.Home = Some identifier then Cmd.ofMsg (HomeMsg (Home.ChooseFeed (account, None)))
+                else Cmd.none
+            match accountOf account model with
+            | Some { SecretKey = Some _ } ->
+                let enabledRelays = model.AppSettings.Relays.Relays |> List.filter _.Enabled |> List.map _.Url
+                Cmd.batch [
+                    home
+                    publish model account tagFeedWhat (AddressDeletion ([ InterestSet.address account identifier ], versions, deletedAt)) (accountProofOfWork account model) enabledRelays
+                        (Cmd.ofMsg (shown "Not deleted from the relays: there is no relay to send the request to."))
+                ]
+            | _ -> Cmd.batch [ home; Cmd.ofMsg (shown "Not deleted from the relays: the account has no secret key here.") ]
+        | Settings.TagFeedChosen identifier -> Cmd.ofMsg (HomeMsg (Home.ChooseFeed (account, Some identifier)))
         | Settings.FollowListChanged (tags, content, publishedAt) ->
             match accountOf account model with
             | Some { PublicKey = account; SecretKey = Some _ } ->
@@ -298,6 +328,10 @@ module AppSettings =
                     match subMsg with
                     // The account's page is read again as it shows
                     | Settings.SwitchTab Settings.AccountTab -> model, Cmd.batch [ cmd; accountPageDetails model ]
+                    // Its tag feeds shown start again as their sets change (`AppFeeds.refreshTagFeeds`)
+                    | Settings.TagFeedsMsg _ ->
+                        let model, refreshed = AppFeeds.refreshTagFeeds account model
+                        model, Cmd.batch [ cmd; refreshed ]
                     | _ -> model, cmd
             | None -> model, Cmd.none
         | AppSettingsMsg subMsg ->

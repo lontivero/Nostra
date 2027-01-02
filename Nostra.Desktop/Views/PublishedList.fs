@@ -74,6 +74,12 @@ module PublishedList =
         else
             model
 
+    /// The version made here, as it was signed: the list learns its id, which a deletion names.
+    /// Its tags are not compared: signing adds the client's and proof of work's.
+    let signed (event: Event) (model: Model) =
+        if model.PublishedAt = Some event.CreatedAt && model.PublishedId.IsNone then { model with PublishedId = Some event.Id }
+        else model
+
     /// The relays answered for the account's lists, or took too long
     let searchEnded (model: Model) = { model with Status = AccountList.Searched }
 
