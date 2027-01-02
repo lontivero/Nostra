@@ -292,6 +292,27 @@ module NoteSource =
         | FollowedArticles, FollowedArticles -> true
         | _ -> false
 
+/// What a feed lists, newest first, as the relays send it: the notes of an author and of whom they
+/// follow, or those tagged with the hashtags of one of an account's tag feeds (a NIP-51 interest
+/// set, by its "d" tag; see Tag feeds)
+type FeedOf =
+    | Follows of AuthorId
+    | Tagged of account: AuthorId * identifier: string
+
+module FeedOf =
+    /// What names it in maps: an author's feed by the hex of their key, as before tag feeds
+    let key (feed: FeedOf) =
+        match feed with
+        | Follows author -> AuthorId.toHex author
+        | Tagged (account, identifier) -> $"tags:{AuthorId.toHex account}:{identifier}"
+
+    /// Whose feed it is: the author whose follows it lists, or the account whose tag feed it is
+    let owner (feed: FeedOf) =
+        match feed with
+        | Follows author | Tagged (author, _) -> author
+
+    let same (a: FeedOf) (b: FeedOf) = key a = key b
+
 /// A reaction (NIP-25) to a note: an emoji, or "+" and "-" for a like and a dislike, or a custom
 /// emoji (NIP-30): its shortcode between colons, with its picture. It names the note by its id,
 /// its address (an article's), or both.

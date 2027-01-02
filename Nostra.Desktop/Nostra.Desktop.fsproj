@@ -92,6 +92,7 @@
         <Compile Include="Views\AccountRelays.fs" />
         <Compile Include="Views\RelayTagList.fs" />
         <Compile Include="Views\MediaServers.fs" />
+        <Compile Include="Views\TagFeeds.fs" />
         <Compile Include="Views\Follows.fs" />
         <Compile Include="Views\PrivateList.fs" />
         <Compile Include="Views\MuteEditor.fs" />

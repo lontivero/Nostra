@@ -54,6 +54,14 @@ module AppHome =
         match extMsg with
         | Home.NoOp -> Cmd.none
         | Home.Batch extMsgs -> extMsgs |> List.map (handleHomeExternal model) |> Cmd.batch
+        // Saved in settings.json: the app starts with it. `model` is Home's before the change.
+        | Home.HomeFeedChosen (account, identifier) ->
+            let hex = AuthorId.toHex account
+            let homeFeeds =
+                match identifier with
+                | Some identifier -> model.Home.HomeFeeds |> Map.add hex identifier
+                | None -> model.Home.HomeFeeds |> Map.remove hex
+            saveSettings model.SettingsFile { savedSettingsOf model with HomeFeeds = homeFeeds }
         // The account's Settings > Follows holds its list: it changes it and App publishes it. A
         // new follow names a relay they write to, where to find them (NIP-02).
         | Home.ChangeFollow (account, author, true) ->

@@ -5,9 +5,9 @@
 - Settings' tabs (`Settings.SettingsTab`, declared in their order) are shared by two scopes
   (`Settings.Scope`, `Scope.tabs`; `Settings.view scope`). An account's Settings
   (`AccountSettings`, "Settings of X", in its session) has Account, which it opens on, Relays
-  (its lists: Your relays, Message relays, Search relays), Follows, Muted (see Mute list and
-  bookmarks), Media and Publishing (its proof of work and client tag). App settings
-  (`AppSettings`, App's `Model.AppSettings`, a column of its own) have Relays (the shared
+  (its lists: Your relays, Message relays, Search relays), Follows, Feeds (its tag feeds, see Tag
+  feeds), Muted (see Mute list and bookmarks), Media and Publishing (its proof of work and client
+  tag). App settings (`AppSettings`, App's `Model.AppSettings`, a column of its own) have Relays (the shared
   relays), Spam (see Spam rules in Settings), Content (pictures, Open with), Zaps (the amounts
   the zap button offers, see Zaps) and Appearance
   (empty yet). A tab the scope lacks shows its first. `Settings.Model` still holds both parts:

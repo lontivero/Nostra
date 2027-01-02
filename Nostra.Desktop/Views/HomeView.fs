@@ -22,12 +22,15 @@ module HomeView =
     open ComposeBox
 
     /// A feed's head: a column's (`frame`). Another author's feed than the column's account's
-    /// is named after them.
-    let private feedHeaderView (store: DomainStore) (model: Model) (feedOf: AuthorId) (column: Column) (frame: Common.ColumnFrame) : IView =
-        let count = Feed.feedList feedOf model.Feed |> Option.map _.Events.Length |> Option.defaultValue 0
+    /// is named after them, and a tag feed by its title.
+    let private feedHeaderView (store: DomainStore) (model: Model) (feed: FeedOf) (column: Column) (frame: Common.ColumnFrame) : IView =
+        let list = Feed.feedList feed model.Feed
+        let count = list |> Option.map _.Events.Length |> Option.defaultValue 0
         let title =
-            if isAccount feedOf column then $"Feed ({count})"
-            else
+            match feed with
+            | Tagged _ -> $"""{list |> Option.bind _.Title |> Option.defaultValue "Tag feed"} ({count})"""
+            | Follows feedOf when isAccount feedOf column -> $"Feed ({count})"
+            | Follows feedOf ->
                 let name =
                     Feed.profileOf store model.Feed feedOf
                     |> Option.bind Pictures.profileName
@@ -136,11 +139,11 @@ module HomeView =
         let lists = account |> Option.map listsOf |> Option.defaultValue noLists
         let followed = Feed.acting feed |> Option.map _.Followed |> Option.defaultValue Set.empty
         match column.Page with
-        | FeedPage feedOf ->
+        | FeedPage shown ->
             DockPanel.create [
                 DockPanel.children [
-                    feedHeaderView store model feedOf column frame
-                    FeedView.view store feed feedOf feedDispatch
+                    feedHeaderView store model shown column frame
+                    FeedView.view store feed shown feedDispatch
                 ]
             ]
         | WelcomePage ->

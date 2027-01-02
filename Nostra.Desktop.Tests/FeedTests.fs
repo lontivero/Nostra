@@ -11,14 +11,14 @@ let private alice, bob, carol = person (), person (), person ()
 /// Alice's feed, which lists Bob's notes and her own
 let private feed () =
     Feed.init ()
-    |> Feed.withFeeds [ alice.Key ]
+    |> Feed.withFeeds [ Follows alice.Key ]
     |> run Feed.update [ Feed.FeedAuthors (alice.Key, [ bob.Key ]) ]
 
 let private listed (model: Feed.Model) =
-    (Feed.feedList alice.Key model |> Option.get).Events |> List.map _.Content
+    (Feed.feedList (Follows alice.Key) model |> Option.get).Events |> List.map _.Content
 
 let private held (model: Feed.Model) =
-    (Feed.feedList alice.Key model |> Option.get).HeldEvents |> List.map _.Content
+    (Feed.feedList (Follows alice.Key) model |> Option.get).HeldEvents |> List.map _.Content
 
 let private isCached (note: FeedEvent) (model: Feed.Model) = model.EventCache.ContainsKey (EventId.toBytes note.Id)
 
@@ -52,13 +52,13 @@ type ``A feed's notes``() =
 
     [<Fact>]
     let ``A note that arrives while the feed is scrolled down waits for Show, which scrolls to the top`` () =
-        let scrolled = feed () |> run Feed.update [ Feed.EventReceived (note bob 10.0 "shown"); Feed.AtTopChanged (alice.Key, false); Feed.EventReceived (note bob 1.0 "new") ]
+        let scrolled = feed () |> run Feed.update [ Feed.EventReceived (note bob 10.0 "shown"); Feed.AtTopChanged (Follows alice.Key, false); Feed.EventReceived (note bob 1.0 "new") ]
         listed scrolled |> should equal [ "shown" ]
         held scrolled |> should equal [ "new" ]
-        let shown = scrolled |> run Feed.update [ Feed.ShowNewNotes alice.Key ]
+        let shown = scrolled |> run Feed.update [ Feed.ShowNewNotes (Follows alice.Key) ]
         listed shown |> should equal [ "new"; "shown" ]
         held shown |> should be Empty
-        (Feed.feedList alice.Key shown |> Option.get).ScrollToTopRequests |> should equal 1
+        (Feed.feedList (Follows alice.Key) shown |> Option.get).ScrollToTopRequests |> should equal 1
 
     [<Fact>]
     let ``Unfollowing an author takes their notes out of the feed`` () =

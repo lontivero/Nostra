@@ -5,7 +5,8 @@ Multiple accounts). It lists every account (`accountRow`: picture, name, "Read o
 its key, "Locked" and a 🔒 that shows the unlock prompt while its key waits for its password,
 and while collapsed its new notifications and unread messages in one count), each
 with a line in its color on its left (`Colors.accountColorAt`) while there are several. A click
-on an account opens its feed (`Choose (account, HomePage)`), its chevron shows or hides its
+on an account opens its Home (`Choose (account, HomePage)`), a right click chooses what its Home
+shows (`feedsMenu`: the accounts it follows or a tag feed, see Tag feeds), its chevron shows or hides its
 pages under it (`ToggleExpanded`, `Expanded`; the first account starts expanded): Articles,
 Notifications, Messages, Bookmarks, Search and Settings, its own (`accountPages`). "+ Add
 account" shows the form to add one (`addAccountForm`, with the key's passwords: see Key passwords,
@@ -54,6 +55,7 @@ with a password (`Unlock.fs`), while one is locked and it was not put off.
   made when the image is created), and for pages of details `infoCard` (a card with a title,
   actions and a description), `sideBySide`, `withQrCode` (a QR code beside fields) and
   `besideFields` (another picture there, such as the hidden secret key's placeholder).
+  `menuChecked` is a menu's choice among others, checked as a radio button.
   `emojiFont` and `emojiShown` draw an emoji alone in color (see Reactions). `note` is a line of
   small text in a color, hidden (not left out) when there is none.
   `blockedBy` (and `blockedUntil`, for an action that also waits for a text or an upload) is how
@@ -144,6 +146,7 @@ The features' docs are in `Nostra.Desktop/docs/` (listed in `Nostra.Desktop/CLAU
 - `Unlock.fs`: `key-passwords.md`.
 - `Settings.fs`: `settings.md`. `AccountRelays.fs`, `Relays.fs`, `RelayTagList.fs`: `relays.md`.
   `Follows.fs`, `PublishedList.fs`: `follows.md`. `MediaServers.fs`: `media-servers.md`.
+  `TagFeeds.fs`: `tag-feeds.md`.
   `ProfileEditor.fs`: `profile.md`. `PrivateList.fs`, `MuteEditor.fs`, `Bookmarks.fs`:
   `mute-bookmarks.md`. `SpamRulesEditor.fs`: `spam-rules-editor.md`. `Applications.fs`: `open-with.md`.
 - `RelayPage.fs`, `SubscriptionViews.fs`: `relay-pages.md`. `TrafficPanel.fs`: `relay-traffic.md`.

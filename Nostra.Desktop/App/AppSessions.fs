@@ -88,6 +88,14 @@ module AppSessions =
             [ for kind in [ Kind.BlossomServerList; Kind.Contacts; Kind.RelayList; Kind.Metadata; Kind.SearchRelays; Kind.MuteList; Kind.Bookmarks ] do
                   yield! storedList kind |> Option.map NostrListReceived |> Option.toList
               yield! storedList Kind.DirectMessageRelays |> Option.map MessageRelaysReceived |> Option.toList ]
+        // Its tag feeds, every version Ndk holds (Settings > Feeds keeps the newest of each), and
+        // its deletions of them, whichever came first
+        let storedSets =
+            NdkClient.query
+                [ Filter.all |> Filter.authors [ account ] |> Filter.kinds [ Kind.InterestSet ]
+                  Filter.all |> Filter.authors [ account ] |> Filter.kinds [ Kind.Delete ] |> Filter.tags [ Tag ("k", [ string (int Kind.InterestSet) ]) ] ]
+                model.Ndk
+            |> List.map NostrListReceived
         // The messages sent before the app first opened the account's count as read
         let read, isNewRead =
             match model.MessagesRead |> Map.tryFind (AuthorId.toHex account) with
@@ -102,7 +110,7 @@ module AppSessions =
             UICmd.ofAsyncPerform (storedMessages account (secretOf account model)) model.Ndk (fun (messages, unopened) ->
                 ChatMessagesOpened (account, messages, unopened, true))
             Cmd.ofMsg (SettingsMsg (account, Settings.ProfileMsg (Author.DetailsFound (account, authorDetails account (Some account) model))))
-            yield! (storedAccountMsgs @ storedLists @ storedReactions) |> List.map Cmd.ofMsg
+            yield! (storedAccountMsgs @ storedLists @ storedSets @ storedReactions) |> List.map Cmd.ofMsg
             // The relays answer at all-EOSE (AccountMetadataEnded), or not at all
             UICmd.ofAsyncPerform (fun () -> Async.Sleep 10000) () (fun () -> AccountListsSearchEnded account)
             UICmd.ofAsyncPerform (storedNotifications account) model.Ndk (fun found -> StoredNotificationsFound (account, found))
@@ -184,6 +192,15 @@ module AppSessions =
         | Navigation.LookUpAccount address ->
             model,
             UICmd.ofAsyncPerform lookupNip05 address (fun found -> NavigationMsg (Navigation.AccountAddressResolved (address, found)))
+        // What an account's Home shows, chosen by a right click on it: its column shows it
+        | Navigation.FeedChosen (account, identifier) -> model, Cmd.ofMsg (HomeMsg (Home.ChooseFeed (account, identifier)))
+        // Its Settings, on the tab of its tag feeds
+        | Navigation.TagFeedsWanted account ->
+            model,
+            Cmd.batch [
+                Cmd.ofMsg (SettingsMsg (account, Settings.SwitchTab Settings.FeedsTab))
+                Cmd.ofMsg (HomeMsg (Home.OpenPage (account, SettingsPage, Home.AtEnd)))
+            ]
         // An account's page chosen in the sidebar: its column of Home's opens after the others,
         // or scrolls into view when it is open. What opening and closing it does is `followPages`'.
         | Navigation.PageChosen (account, page) ->
@@ -261,6 +278,9 @@ module AppSessions =
                 | Kind.RelayList -> model, Cmd.ofMsg (toAccountRelays account (AccountRelays.ListReceived event))
                 | Kind.Metadata -> model, Cmd.ofMsg (toProfileEditor account (ProfileEditor.ProfileReceived event))
                 | Kind.SearchRelays -> model, Cmd.ofMsg (toSearchRelays account (RelayTagList.ListReceived event))
+                // Its tag feeds, and its deletions of them
+                | Kind.InterestSet -> model, Cmd.ofMsg (toTagFeeds account (TagFeeds.SetReceived event))
+                | Kind.Delete -> model, Cmd.ofMsg (toTagFeeds account (TagFeeds.DeletionReceived event))
                 // Read with the account's key: the private items of its mute list and bookmarks
                 | Kind.MuteList ->
                     model, Cmd.ofMsg (toMutes account (MuteEditor.ListReceived (event, privateItemsOf (secretOf account model) event)))

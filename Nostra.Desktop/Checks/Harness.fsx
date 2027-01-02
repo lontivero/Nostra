@@ -616,12 +616,16 @@ type Running(setup: Setup) =
 module Model =
     let private isFeedOf (key: KeyPair) (column: Home.Column) =
         match column.Page with
-        | Home.FeedPage feedOf -> AuthorId.equals feedOf key.Public
+        | Home.FeedPage (Follows feedOf) -> AuthorId.equals feedOf key.Public
         | _ -> false
 
     /// The notes of an account's feed (or any author's a column shows), newest first
     let feedNotes (key: KeyPair) (model: App.Model) =
-        Feed.feedList key.Public model.Home.Feed |> Option.map _.Events |> Option.defaultValue []
+        Feed.feedList (Follows key.Public) model.Home.Feed |> Option.map _.Events |> Option.defaultValue []
+
+    /// The notes of one of an account's tag feeds, by the "d" tag of its set, newest first
+    let tagFeedTexts (key: KeyPair) (identifier: string) (model: App.Model) =
+        Feed.feedList (Tagged (key.Public, identifier)) model.Home.Feed |> Option.map (_.Events >> List.map _.Content) |> Option.defaultValue []
 
     let feedTexts (key: KeyPair) (model: App.Model) = feedNotes key model |> List.map _.Content
 
@@ -636,7 +640,8 @@ module Model =
 
     let private pageName (page: Home.Page) =
         match page with
-        | Home.FeedPage feedOf -> $"Feed {(AuthorId.toHex feedOf)[..7]}"
+        | Home.FeedPage (Follows feedOf) -> $"Feed {(AuthorId.toHex feedOf)[..7]}"
+        | Home.FeedPage (Tagged (account, identifier)) -> $"Tag feed {identifier} {(AuthorId.toHex account)[..7]}"
         | Home.MenuPage (account, page) -> $"{page} {(AuthorId.toHex account)[..7]}"
         | other -> (string other).Split([| ' '; '\n' |], 2)[0]
 

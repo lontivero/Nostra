@@ -292,7 +292,7 @@ module NostrService =
     // What each kind of subscription is for, by the prefix of its id (see newSubscriptionId). The
     // longer prefix first: "account-metadata-" before "metadata-".
     let private purposes = [
-        "account-metadata-", "The account's profile, follow list, relay list, media servers, message relays, search relays, mute list and bookmarks"
+        "account-metadata-", "The account's profile, follow list, relay list, media servers, message relays, search relays, mute list, bookmarks and tag feeds"
         "metadata-", "The profiles and relay lists of the accounts followed"
         "events-", "The home feed: notes and reposts of the accounts followed"
         "follows-", "The follow lists of the accounts followed, for the web of trust"
@@ -304,6 +304,7 @@ module NostrService =
         "author-", "The author whose page is shown"
         NdkClient.relayFeedPrefix + "-", "The notes this relay has, whoever posted them: the spam filter hides none of them"
         "notes-", "A list of notes: an author's, a hashtag's, or the articles of the accounts followed"
+        "tags-", "A tag feed: the notes tagged with its hashtags, whoever wrote them"
         "lookup-", "What Search looks for"
         "search-", "What Search looks for in what notes and profiles say (NIP-50), on the search relays"
         "notifications-", "The account's notifications: replies, comments, quotes, mentions, reposts, reactions and zaps"
@@ -597,6 +598,30 @@ module NostrService =
             NdkClient.subscribe account subscriptionId filters ndk
             Some subscriptionId
 
+    /// The "t" values a tag feed asks relays for: each hashtag lowercase, as NIP-24 writes them
+    /// and sets keep them, and capitalized, as some clients write what was typed ("Bitcoin").
+    /// Relays match tags as written.
+    let tagFeedValues (hashtags: string list) =
+        hashtags
+        |> List.collect (fun tag -> [ tag; (if tag = "" then tag else string (Char.ToUpperInvariant tag[0]) + tag[1..]) ])
+        |> List.distinct
+
+    /// A tag feed's notes (see Tag feeds): the text notes tagged with its hashtags, since `since`,
+    /// at most `count` from each relay, then as they come, on the relays the account reads, as a
+    /// hashtag's list of notes asks. The spam filter judges them. None without hashtags.
+    let subscribeTagFeed (ndk: NdkClient.NdkClient) (account: AuthorId) (hashtags: string list) (since: DateTime) (count: int) : SubscriptionId option =
+        if hashtags.IsEmpty then None
+        else
+            let filter =
+                Filter.all
+                |> Filter.kinds [ Kind.Text ]
+                |> Filter.tags [ Tag ("t", tagFeedValues hashtags) ]
+                |> Filter.since since
+                |> Filter.limit count
+            let subscriptionId = newSubscriptionId "tags"
+            NdkClient.subscribeOn (Some account) subscriptionId [] [ filter ] ndk
+            Some subscriptionId
+
     /// A feed's notes' subscription (`subscribeEventsOnly`)
     let isFeedNotesSubscription (subscriptionId: SubscriptionId) =
         subscriptionId.StartsWith "events-"
@@ -699,10 +724,22 @@ module NostrService =
             |> Filter.authors [author]
             |> Filter.limit 1
 
+        // Its tag feeds (NIP-51 interest sets), and its deletions of them (NIP-09)
+        let interestSetsFilter =
+            Filter.all
+            |> Filter.kinds [ Kind.InterestSet ]
+            |> Filter.authors [author]
+
+        let interestSetDeletionsFilter =
+            Filter.all
+            |> Filter.kinds [ Kind.Delete ]
+            |> Filter.authors [author]
+            |> Filter.tags [ Tag ("k", [ string (int Kind.InterestSet) ]) ]
+
         NdkClient.subscribe
             (Some author)
             (newSubscriptionId "account-metadata")
-            [metadataFilter; contactsFilter; relayListFilter; mediaServersFilter; messageRelaysFilter; searchRelaysFilter; muteListFilter; bookmarksFilter]
+            [metadataFilter; contactsFilter; relayListFilter; mediaServersFilter; messageRelaysFilter; searchRelaysFilter; muteListFilter; bookmarksFilter; interestSetsFilter; interestSetDeletionsFilter]
             ndk
 
     /// Fetch the relay lists of authors, which say where events reach them (NIP-65)
@@ -842,14 +879,17 @@ module NostrService =
         /// it: its text, title, summary and picture, and the files uploaded for it (imeta)
         | ArticleEdit of original: Event * content: string * title: string * summary: string * image: string * media: Blossom.BlobDescriptor list
         /// One of the account's lists Settings changes (its follow list, kind 3; its relay list, kind
-        /// 10002; its media servers, kind 10063...): all its tags and its content, dated after the
-        /// list it replaces
+        /// 10002; its media servers, kind 10063...), or a set of its (a tag feed's, kind 30015, whose
+        /// tags have its "d"): all its tags and its content, dated after the list it replaces
         | ReplaceableList of kind: Kind * tags: Tag list * content: string * createdAt: DateTime
         /// A reaction to a note (NIP-25): "+", "-", an emoji, or a custom emoji (NIP-30): its
         /// shortcode between colons, with its picture
         | Reaction of note: Event * relayHint: string * content: string * emojiPicture: string option
         /// A deletion request (NIP-09) for events of the account's, with their kinds
         | Deletion of events: (EventId * Kind) list
+        /// A deletion request (NIP-09) for every version of addressable events of the account's, by
+        /// their addresses (its tag feeds' sets) and the ids of the versions known, dated after them
+        | AddressDeletion of addresses: string list * versions: EventId list * createdAt: DateTime
 
     /// The files of `media` the text links to, each described by an "imeta" tag (NIP-92): clients
     /// learn its type, size and, when the server said, its dimensions before they download it
@@ -893,6 +933,8 @@ module NostrService =
             { Event.create kind tags content with CreatedAt = createdAt }
         | Reaction (note, relayHint, content, emojiPicture) ->
             Nostra.Reaction.create note relayHint content emojiPicture
+        | AddressDeletion (addresses, versions, createdAt) ->
+            { Event.createAddressDeletionRequest addresses versions "" with CreatedAt = createdAt }
         | Deletion events ->
             Event.createDeletionRequest events ""
         |> withClient

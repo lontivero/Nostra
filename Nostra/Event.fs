@@ -77,6 +77,9 @@ type Kind =
     | EphemeralEnd = 30_000
     | ParameterizableReplaceableStart = 30_000
     | ParameterizableReplaceableEnd = 40_000
+    /// Hashtags ("t") under a title (NIP-51 interest set): what a feed of the notes tagged with
+    /// them shows (`InterestSet`). Addressable by its "d" tag.
+    | InterestSet = 30_015
     /// Long-form content (NIP-23): an article written in Markdown, whose tags give its title,
     /// summary and picture (`Article`). Addressable by its "d" tag.
     | Article = 30_023
@@ -334,6 +337,18 @@ module Event =
         let ids = events |> List.map (fst >> Tag.eventRefTag)
         let kinds = events |> List.map (fun (_, kind) -> string (int kind)) |> List.distinct |> List.map (fun kind -> Tag ("k", [ kind ]))
         create Kind.Delete (ids @ kinds) reason
+
+    /// A deletion request (NIP-09) for every version of replaceable or addressable events of the
+    /// author's, by their addresses (`address`), up to the request's date: "a" tags, the ids of
+    /// the versions known ("e"), for the relays that delete by id alone, and a "k" tag of each kind
+    let createAddressDeletionRequest (addresses: string list) (versions: EventId list) (reason: string) =
+        let kinds =
+            addresses
+            |> List.choose parseAddress
+            |> List.map (fun (kind, _, _) -> Tag ("k", [ string (int kind) ]))
+            |> List.distinct
+        let named = addresses |> List.map (fun address -> Tag ("a", [ address ]))
+        create Kind.Delete (named @ (versions |> List.map Tag.eventRefTag) @ kinds) reason
 
     /// A login on a relay (NIP-42), to sign and send in an AUTH message: it names the relay and
     /// answers the challenge the relay sent on this connection. It is dated now: relays take one

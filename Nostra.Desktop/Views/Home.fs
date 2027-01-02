@@ -9,10 +9,10 @@ open Nostra.Desktop.Infrastructure
 module Home =
     /// What a column of Home's shows
     type Page =
-        /// The feed of an author: the notes of the authors they follow, and their own. An
-        /// account's own feed, from the sidebar, acts as it; another author's ("Feed" on their
-        /// page) acts as the account of the column it was opened from.
-        | FeedPage of feedOf: AuthorId
+        /// A feed (`FeedOf`): of an author, the notes of the authors they follow and their own, or
+        /// one of an account's tag feeds. An account's own Home, from the sidebar, acts as it; another
+        /// author's feed ("Feed" on their page) acts as the account of the column it was opened from.
+        | FeedPage of feed: FeedOf
         /// The welcome screen, with the form to add an account: Home's column while there is no
         /// account, which turns into the account's feed once one is added (`withNewAccount`)
         | WelcomePage
@@ -93,6 +93,9 @@ module Home =
         Zap: ZapDialog.Model option
         // The id of the next zap, which its invoice's answer names
         NextZapId: int
+        // The tag feed each account's Home shows, by the hex of its key: the "d" tag of its set (see
+        // Tag feeds). An account without one shows the accounts it follows.
+        HomeFeeds: Map<string, string>
     }
 
     type Msg =
@@ -108,6 +111,10 @@ module Home =
         // A page of an account's in the sidebar is wanted: it opens where `Placement` says, or
         // its column scrolls into view when it is open. Its Home is its feed.
         | OpenPage of account: AuthorId * page: AppPage * Placement
+        // What an account's Home shows was chosen (its right click in the sidebar, or "Show" in its
+        // Settings > Feeds): the accounts it follows (None), or one of its tag feeds. Its column shows
+        // it in place of the feed it showed, or opens on it at the end.
+        | ChooseFeed of account: AuthorId * identifier: string option
         // The app's settings are wanted, as a page of the sidebar is
         | OpenAppSettings of Placement
         // The ✕ of a column
@@ -141,6 +148,8 @@ module Home =
 
         /// The account follows an author (true) or no longer: its follow list changes
         | ChangeFollow of account: AuthorId * AuthorId * follow: bool
+        /// What the account's Home shows changed (`ChooseFeed`): App saves it in settings.json
+        | HomeFeedChosen of account: AuthorId * identifier: string option
         /// The account adds a relay to its relay list (true) or takes it out
         | ChangeAccountRelay of account: AuthorId * string * add: bool
         /// The account mutes an author or a thread (true) or no longer: its mute list changes
@@ -263,6 +272,7 @@ module Home =
         Maximized = None
         Zap = None
         NextZapId = 0
+        HomeFeeds = Map.empty
     }
 
     /// The threads the columns show, each with its column's id: App keeps them up to date
@@ -289,11 +299,20 @@ module Home =
     /// The page a column shows, then the pages of its Back, the latest first
     let pagesIn (column: Column) = column.Page :: column.Back
 
+    /// The tag feed an account's Home shows, by the "d" tag of its set: None for the accounts it follows
+    let homeFeedOf (account: AuthorId) (model: Model) = model.HomeFeeds |> Map.tryFind (AuthorId.toHex account)
+
+    /// What an account's Home shows: the accounts it follows, or one of its tag feeds
+    let homeFeed (account: AuthorId) (model: Model) =
+        match homeFeedOf account model with
+        | Some identifier -> Tagged (account, identifier)
+        | None -> Follows account
+
     /// Whether a column shows an account's page of the sidebar: its own feed, acting as it, or
     /// one of its pages of the menu
     let private showsAccountPage (account: AuthorId) (page: AppPage) (column: Column) =
         match column.Page, page with
-        | FeedPage feedOf, HomePage -> AuthorId.equals feedOf account && isAccount account column
+        | FeedPage feed, HomePage -> AuthorId.equals (FeedOf.owner feed) account && isAccount account column
         | MenuPage (shown, shownPage), _ -> shownPage = page && AuthorId.equals shown account
         | _ -> false
 
@@ -315,7 +334,7 @@ module Home =
         |> List.choose (fun column ->
             match column.Page with
             | MenuPage (account, page) -> Some (AuthorId.toHex account, page)
-            | FeedPage feedOf when isAccount feedOf column -> Some (AuthorId.toHex feedOf, HomePage)
+            | FeedPage feed when isAccount (FeedOf.owner feed) column -> Some (AuthorId.toHex (FeedOf.owner feed), HomePage)
             | WelcomePage -> Some ("", HomePage)
             | _ -> None)
         |> Set.ofList
@@ -325,8 +344,8 @@ module Home =
     /// there with its notes and its subscriptions, to be shown again as it was.
     let feedsShown (model: Model) =
         model.Columns
-        |> List.collect (pagesIn >> List.choose (function FeedPage feedOf -> Some feedOf | _ -> None))
-        |> List.distinctBy AuthorId.toHex
+        |> List.collect (pagesIn >> List.choose (function FeedPage feed -> Some feed | _ -> None))
+        |> List.distinctBy FeedOf.key
 
     /// Home with the feed told which feeds are open, shown or in a column's Back: a feed closed drops its notes
     let private withFeedShown (model: Model) =
@@ -364,7 +383,7 @@ module Home =
     /// what the new page shows (`watchChanges`).
     let pageKey (page: Page) =
         match page with
-        | FeedPage feedOf -> "feed:" + AuthorId.toHex feedOf
+        | FeedPage feed -> "feed:" + FeedOf.key feed
         | WelcomePage -> "welcome"
         | ThreadPage thread -> "thread:" + EventId.toHex thread.Note.Id
         | AuthorPage page -> "author:" + AuthorId.toHex page.Author
@@ -525,7 +544,7 @@ module Home =
     let private openPage (account: AuthorId) (page: AppPage) (placement: Placement) (model: Model) =
         match columnOfPage account page model with
         | Some column -> reveal column model, []
-        | None when page = HomePage -> openColumnAs (Some account) placement (FeedPage account) model
+        | None when page = HomePage -> openColumnAs (Some account) placement (FeedPage (homeFeed account model)) model
         | None -> openColumnAs (Some account) placement (MenuPage (account, page)) model
 
     /// Home with the column of the app's settings, as `openPage` does
@@ -537,7 +556,7 @@ module Home =
     /// Home with an account added: the welcome screen (a column's Back too) becomes its feed,
     /// and the columns that act as no account, as there was none, act as it
     let withNewAccount (account: AuthorId) (model: Model) =
-        let ofAccount (page: Page) = match page with WelcomePage -> FeedPage account | page -> page
+        let ofAccount (page: Page) = match page with WelcomePage -> FeedPage (homeFeed account model) | page -> page
         let columns =
             model.Columns
             |> List.map (fun column ->
@@ -697,6 +716,24 @@ module Home =
                 | None -> AtEnd
             updateFeed placement feedMsg model
         | OpenPage (account, page, placement) -> openPage account page placement model |> batched
+        | ChooseFeed (account, identifier) ->
+            let hex = AuthorId.toHex account
+            let model =
+                { model with
+                    HomeFeeds =
+                        match identifier with
+                        | Some identifier -> model.HomeFeeds |> Map.add hex identifier
+                        | None -> model.HomeFeeds |> Map.remove hex }
+            let page = FeedPage (homeFeed account model)
+            let model, msgs =
+                match columnOfPage account HomePage model with
+                // In place of the feed it showed, which goes in no Back: the Home is what it shows
+                | Some column ->
+                    let model, watched =
+                        withColumns (model.Columns |> List.map (fun shown -> if shown.Id = column then { shown with Page = page } else shown)) model
+                    reveal column model, watched
+                | None -> openColumnAs (Some account) AtEnd page model
+            model, batchOf (msgs @ [ HomeFeedChosen (account, identifier) ])
         | OpenAppSettings placement -> openAppSettings placement model |> batched
 
         | CloseColumn column ->
@@ -717,6 +754,7 @@ module Home =
         // as the first account left that can publish, and a zap it was paying closes. Without
         // an account left, the welcome screen shows.
         | AccountRemoved (account, left) ->
+            let model = { model with HomeFeeds = model.HomeFeeds |> Map.remove (AuthorId.toHex account) }
             let isRemoved = AuthorId.equals account
             let isItsPage (page: Page) = match page with MenuPage (shown, _) -> isRemoved shown | _ -> false
             let isAppSettings (page: Page) = match page with AppSettingsPage -> true | _ -> false
@@ -816,7 +854,7 @@ module Home =
                     openColumn (placementOf column opening) (NotesPage (NoteList.init source)) model |> batched
                 // Their feed, as the column's account
                 | Author.ShowFeedOf (author, opening), _ ->
-                    openColumn (placementOf column opening) (FeedPage author) model |> batched
+                    openColumn (placementOf column opening) (FeedPage (Follows author)) model |> batched
                 | Author.FollowChanged (author, follow), Some account -> model, ChangeFollow (account, author, follow)
                 | Author.MuteChanged (author, mute), Some account -> model, ChangeMute (account, MuteList.author author, mute)
                 // The account's Messages opens from the page, on its room with them

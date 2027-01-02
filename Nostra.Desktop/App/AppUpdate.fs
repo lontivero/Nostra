@@ -192,12 +192,12 @@ module AppUpdate =
         if LanguagePrimitives.PhysicalEquality previous.Home.Columns model.Home.Columns then
             model, cmd
         else
-            let feedsBefore = Home.feedsShown previous.Home |> List.map AuthorId.toHex |> Set.ofList
+            let feedsBefore = Home.feedsShown previous.Home |> List.map FeedOf.key |> Set.ofList
             let feedsAfter = Home.feedsShown model.Home
-            let feedsOpened = feedsAfter |> List.filter (fun feedOf -> not (feedsBefore.Contains (AuthorId.toHex feedOf)))
+            let feedsOpened = feedsAfter |> List.filter (fun feed -> not (feedsBefore.Contains (FeedOf.key feed)))
             let feedsClosed =
-                let after = feedsAfter |> List.map AuthorId.toHex |> Set.ofList
-                Home.feedsShown previous.Home |> List.filter (fun feedOf -> not (after.Contains (AuthorId.toHex feedOf)))
+                let after = feedsAfter |> List.map FeedOf.key |> Set.ofList
+                Home.feedsShown previous.Home |> List.filter (fun feed -> not (after.Contains (FeedOf.key feed)))
             let model = feedsClosed |> List.fold (fun model feedOf -> stopFeed feedOf model) model
             let model, feedCmds =
                 feedsOpened

@@ -129,3 +129,86 @@ module BookmarkList =
     /// The notes the tags save, in their order, each once
     let notesOf (tags: Tag list) =
         itemsOf tags |> List.choose (function Item.Note id -> EventId.parse id |> Result.toOption | Item.Article _ -> None)
+
+/// An interest set (NIP-51, kind 30015): hashtags ("t") under a title, addressable by its "d"
+/// tag. An author may have several; a client shows the notes tagged with a set's hashtags as a feed.
+module InterestSet =
+
+    type InterestSet = {
+        /// Its "d" tag
+        Identifier: string
+        /// Its "title" tag, or the "name" of older lists; its "d" tag when it has neither
+        Title: string
+        /// Its hashtags (`hashtag`), in their order, each once
+        Hashtags: string list
+    }
+
+    /// A hashtag as a set keeps it (NIP-24): lowercase, without its "#" or the spaces around it.
+    /// None when nothing is left, or it holds a space.
+    let hashtag (text: string) =
+        let tag = text.Trim().TrimStart('#').ToLowerInvariant()
+        if tag = "" || tag |> Seq.exists Char.IsWhiteSpace then None else Some tag
+
+    /// The hashtags in a text, each once, in their order: words between spaces or commas, with
+    /// their "#" or without
+    let hashtagsIn (text: string) =
+        text.Split([| ' '; ','; '\t'; '\r'; '\n' |], StringSplitOptions.RemoveEmptyEntries)
+        |> List.ofArray
+        |> List.choose hashtag
+        |> List.distinct
+
+    let private firstValue (name: string) (tags: Tag list) =
+        tags |> List.tryPick (function Tag (tagName, value :: _) when tagName = name && value.Trim() <> "" -> Some (value.Trim()) | _ -> None)
+
+    /// The set a set's tags make, if they have a "d" tag
+    let ofTags (tags: Tag list) : InterestSet option =
+        tags
+        |> List.tryPick (function Tag ("d", identifier :: _) -> Some identifier | _ -> None)
+        |> Option.map (fun identifier ->
+            { Identifier = identifier
+              Title = firstValue "title" tags |> Option.orElse (firstValue "name" tags) |> Option.defaultValue identifier
+              Hashtags = tags |> List.choose (function Tag ("t", tag :: _) -> hashtag tag | _ -> None) |> List.distinct })
+
+    /// The set an event is, if it is one: of kind 30015, with a "d" tag
+    let ofEvent (event: Event) : InterestSet option =
+        if event.Kind <> Kind.InterestSet then None else ofTags event.Tags
+
+    let private hashtagTags (hashtags: string list) = hashtags |> List.map (fun tag -> Tag ("t", [ tag ]))
+
+    /// The tags of a new set
+    let create (identifier: string) (title: string) (hashtags: string list) : Tag list =
+        [ Tag ("d", [ identifier ]); Tag ("title", [ title ]) ] @ hashtagTags hashtags
+
+    /// A set's tags with these hashtags in place of its own, in their order: its other tags
+    /// (its "d", title, picture, description) stay as published
+    let withHashtags (hashtags: string list) (tags: Tag list) : Tag list =
+        (tags |> List.filter (function Tag ("t", _) -> false | _ -> true)) @ hashtagTags hashtags
+
+    /// A "d" tag for a new set with this title: its letters and digits, lowercase, the words
+    /// joined by "-" ("tags" when it has none), and a number after it when one of `taken` is it
+    /// already: "bitcoin-2"
+    let identifierFor (title: string) (taken: string list) =
+        let words =
+            title.ToLowerInvariant()
+            |> String.map (fun c -> if Char.IsLetterOrDigit c then c else ' ')
+            |> fun text -> text.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        let slug = if words.Length = 0 then "tags" else String.Join("-", words)
+        let taken = Set.ofList taken
+        if not (taken.Contains slug) then slug
+        else Seq.initInfinite (fun n -> $"{slug}-{n + 2}") |> Seq.find (taken.Contains >> not)
+
+    /// The address of an author's set (`Event.address`)
+    let address (author: AuthorId) (identifier: string) = Event.address Kind.InterestSet author identifier
+
+    /// The sets of its own author a deletion request (NIP-09) deletes, by their "d" tags: those
+    /// its "a" tags name. A request deletes only its author's events.
+    let deletedBy (deletion: Event) : string list =
+        if deletion.Kind <> Kind.Delete then []
+        else
+            deletion.Tags
+            |> List.choose (function
+                | Tag ("a", address :: _) ->
+                    match Event.parseAddress address with
+                    | Some (kind, author, identifier) when kind = Kind.InterestSet && AuthorId.equals author deletion.PubKey -> Some identifier
+                    | _ -> None
+                | _ -> None)

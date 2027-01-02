@@ -22,7 +22,9 @@ whole width. A picture or a video covers the columns instead.
   `Feed.Actor` it acts as. A column is drawn as a stack (`VirtualList.stack`): its page over the
   pages of its Back, which keep their controls, hidden and not drawn again while hidden, so Back
   shows them as they were, scrolled where they were (before columns, Home kept its pages so). The pages:
-  `FeedPage feedOf` (the notes of `feedOf` and whom they follow: an account's own, or any
+  `FeedPage feedOf` (a `FeedOf`: `Follows author`, the notes of the author and whom they
+  follow, or `Tagged (account, d)`, one of the account's tag feeds, which its Home shows as
+  `Home.HomeFeeds` says, see Tag feeds. `Follows` is an account's own, or any
   author's, "Feed" on their page), `WelcomePage` (the welcome screen, the column while there is no
   account), `MenuPage (account, page)` (an account's page of the sidebar other than Home, one
   column each: its model is the account's session in App, which draws it with the column's feed,

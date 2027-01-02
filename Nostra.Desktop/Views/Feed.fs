@@ -47,10 +47,15 @@ module Feed =
 
         let ofAccount (account: AuthorId option) = { Account = account; OnBehalfOf = Map.empty }
 
-    /// The notes of a feed: of the authors an account follows, and its own
+    /// The notes of a feed: of the authors an account follows, and its own; or, for a tag feed,
+    /// those tagged with its hashtags
     type FeedList = {
         // Whose notes it lists, by key bytes: the follows of whose feed it is, and that author
         Authors: Set<byte[]>
+        // The hashtags whose notes it lists, lowercase: a tag feed's (`FeedTags`)
+        Tags: Set<string>
+        // A tag feed's title, which its head shows
+        Title: string option
         Events: FeedEvent list
         // Notes that arrived while the feed was scrolled down. Adding them above the notes on
         // screen would make those jump, so they wait until the feed is back at the top.
@@ -61,8 +66,12 @@ module Feed =
     }
 
     module FeedList =
-        let empty (author: AuthorId) =
-            { Authors = Set.singleton (AuthorId.toBytes author); Events = []; HeldEvents = []; IsAtTop = true; ScrollToTopRequests = 0 }
+        let empty (feed: FeedOf) =
+            let authors =
+                match feed with
+                | Follows author -> Set.singleton (AuthorId.toBytes author)
+                | Tagged _ -> Set.empty
+            { Authors = authors; Tags = Set.empty; Title = None; Events = []; HeldEvents = []; IsAtTop = true; ScrollToTopRequests = 0 }
 
     type Model = {
         // The feeds Home's columns show, by the hex of whose feed each is (Home sets them:
@@ -122,6 +131,9 @@ module Feed =
         // The authors a feed lists, by whose feed it is: the accounts it follows, from its
         // follow list (App sets them as it starts the feed)
         | FeedAuthors of feedOf: AuthorId * AuthorId list
+        // The hashtags a tag feed lists the notes of, and its title (App sets them as it starts
+        // the feed, and again when its set changes)
+        | FeedTags of feed: FeedOf * title: string * hashtags: string list
         // What the message opens goes in a new column right of the column it came from (a
         // middle click, "Open right"), not in place of what that column shows (`Opening`).
         // Home reads it (`ColumnFeedMsg`); the feed does with it what it does with the message.
@@ -155,8 +167,8 @@ module Feed =
         // URL preview
         | UrlPreviewReceivedFull of url: string * preview: UrlPreview
         // Scrolling of a feed, by whose feed it is
-        | AtTopChanged of feedOf: AuthorId * atTop: bool
-        | ShowNewNotes of feedOf: AuthorId
+        | AtTopChanged of feed: FeedOf * atTop: bool
+        | ShowNewNotes of feed: FeedOf
         // Note actions, each with the account it is done as: the card's (`FeedRow.Acting`)
         | ReplyRequested of AuthorId * FeedEvent
         | RepostRequested of AuthorId * FeedEvent
@@ -360,33 +372,36 @@ module Feed =
             HeldEvents = [] }
 
     /// The feed with whose feed's list changed, if it is open
-    let private withList (feedOf: AuthorId) (change: FeedList -> FeedList) (model: Model) =
-        let key = AuthorId.toHex feedOf
+    let private withList (feed: FeedOf) (change: FeedList -> FeedList) (model: Model) =
+        let key = FeedOf.key feed
         match model.Lists |> Map.tryFind key with
         | Some list -> { model with Lists = model.Lists |> Map.add key (change list) }
         | None -> model
 
     /// The feeds the columns show, by whose feed each is: a feed opened starts empty (App fills
     /// it), one closed drops its notes. The same model when nothing changed.
-    let withFeeds (feeds: AuthorId list) (model: Model) =
-        let keys = feeds |> List.map AuthorId.toHex |> Set.ofList
+    let withFeeds (feeds: FeedOf list) (model: Model) =
+        let keys = feeds |> List.map FeedOf.key |> Set.ofList
         let current = model.Lists |> Map.keys |> Set.ofSeq
         if keys = current then model
         else
             let lists =
                 feeds
-                |> List.distinctBy AuthorId.toHex
-                |> List.map (fun feedOf ->
-                    let key = AuthorId.toHex feedOf
-                    key, model.Lists |> Map.tryFind key |> Option.defaultWith (fun () -> FeedList.empty feedOf))
+                |> List.distinctBy FeedOf.key
+                |> List.map (fun feed ->
+                    let key = FeedOf.key feed
+                    key, model.Lists |> Map.tryFind key |> Option.defaultWith (fun () -> FeedList.empty feed))
                 |> Map.ofList
             { model with Lists = lists }
 
     /// The notes a feed lists, newest first, and those held while it is scrolled down
-    let feedList (feedOf: AuthorId) (model: Model) = model.Lists |> Map.tryFind (AuthorId.toHex feedOf)
+    let feedList (feed: FeedOf) (model: Model) = model.Lists |> Map.tryFind (FeedOf.key feed)
 
-    /// Whether a note is one a feed lists: a note or a repost by an author it lists
-    let private listsNote (list: FeedList) (event: FeedEvent) = list.Authors.Contains (AuthorId.toBytes event.Author)
+    /// Whether a note is one a feed lists: a note or a repost by an author it lists, or a note
+    /// tagged with one of its hashtags
+    let private listsNote (list: FeedList) (event: FeedEvent) =
+        list.Authors.Contains (AuthorId.toBytes event.Author)
+        || (not list.Tags.IsEmpty && event.Hashtags |> List.exists (fun tag -> InterestSet.hashtag tag |> Option.exists list.Tags.Contains))
 
     /// Whether a feed a column shows lists an author's notes
     let listsAuthor (author: AuthorId) (model: Model) =
@@ -680,7 +695,15 @@ module Feed =
         | FeedAuthors (feedOf, authors) ->
             let listed = (feedOf :: authors) |> List.map AuthorId.toBytes |> Set.ofList
             let keep (events: FeedEvent list) = events |> List.filter (fun event -> listed.Contains (AuthorId.toBytes event.Author))
-            withList feedOf (fun list -> { list with Authors = listed; Events = keep list.Events; HeldEvents = keep list.HeldEvents }) model, NoOp
+            withList (Follows feedOf) (fun list -> { list with Authors = listed; Events = keep list.Events; HeldEvents = keep list.HeldEvents }) model, NoOp
+
+        // A tag feed's notes of hashtags it no longer lists go; those of its hashtags now come
+        // as App sends them
+        | FeedTags (feed, title, hashtags) ->
+            withList feed (fun list ->
+                let list = { list with Tags = Set.ofList hashtags; Title = Some title }
+                let keep (events: FeedEvent list) = events |> List.filter (listsNote list)
+                { list with Events = keep list.Events; HeldEvents = keep list.HeldEvents }) model, NoOp
 
         // A note's info stays: it is a column of its own, beside the thread
         | ViewThread event ->
@@ -765,15 +788,15 @@ module Feed =
             let updatedCache = model.UrlPreviewCache |> Map.add url preview
             { model with UrlPreviewCache = updatedCache }, NoOp
 
-        | AtTopChanged (feedOf, true) ->
-            withList feedOf (fun list -> showHeldNotes { list with IsAtTop = true }) model, NoOp
+        | AtTopChanged (feed, true) ->
+            withList feed (fun list -> showHeldNotes { list with IsAtTop = true }) model, NoOp
 
-        | AtTopChanged (feedOf, false) ->
-            withList feedOf (fun list -> { list with IsAtTop = false }) model, NoOp
+        | AtTopChanged (feed, false) ->
+            withList feed (fun list -> { list with IsAtTop = false }) model, NoOp
 
-        | ShowNewNotes feedOf ->
+        | ShowNewNotes feed ->
             // Shown at once; the scroll to the top that comes with them keeps them in view
-            withList feedOf (fun list -> showHeldNotes { list with IsAtTop = true; ScrollToTopRequests = list.ScrollToTopRequests + 1 }) model, NoOp
+            withList feed (fun list -> showHeldNotes { list with IsAtTop = true; ScrollToTopRequests = list.ScrollToTopRequests + 1 }) model, NoOp
 
         // Replies, reposts and quotes are signed with the account's secret key: their buttons
         // are disabled without it

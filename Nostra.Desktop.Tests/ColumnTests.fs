@@ -13,7 +13,8 @@ let private nameOf (key: AuthorId) =
 
 let private pageName (page: Home.Page) =
     match page with
-    | Home.FeedPage feedOf -> $"feed {nameOf feedOf}"
+    | Home.FeedPage (Follows feedOf) -> $"feed {nameOf feedOf}"
+    | Home.FeedPage (Tagged (account, identifier)) -> $"tag feed {identifier} of {nameOf account}"
     | Home.ThreadPage thread -> $"thread {thread.Note.Content}"
     | Home.WelcomePage -> "welcome"
     | Home.MenuPage (account, page) -> $"{page} {nameOf account}"

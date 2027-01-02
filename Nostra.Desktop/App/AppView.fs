@@ -92,14 +92,14 @@ module AppView =
 
         | SettingsPage ->
             let followed = Feed.accountView account model.Home.Feed |> Option.map _.Followed |> Option.defaultValue Set.empty
-            Settings.view Settings.AccountSettings session.Settings (accountOf account model) model.AccountsFile model.Store feed followed (relayStatusOf model) frame
+            Settings.view Settings.AccountSettings session.Settings (accountOf account model) model.AccountsFile model.Store feed followed (Home.homeFeedOf account model.Home) (relayStatusOf model) frame
                 (fun msg -> dispatch (SettingsMsg (account, msg)))
 
         | HomePage -> TextBlock.create [] :> Avalonia.FuncUI.Types.IView
 
     /// The app's settings, in their column of Home's: the same for every account
     let private appSettingsView (model: Model) dispatch (frame: Common.ColumnFrame) : Avalonia.FuncUI.Types.IView =
-        Settings.view Settings.AppSettings model.AppSettings None model.AccountsFile model.Store model.Home.Feed Set.empty (relayStatusOf model) frame (AppSettingsMsg >> dispatch)
+        Settings.view Settings.AppSettings model.AppSettings None model.AccountsFile model.Store model.Home.Feed Set.empty None (relayStatusOf model) frame (AppSettingsMsg >> dispatch)
 
     /// What an author's or a relay's page acting as an account shows of its lists, and whether
     /// they can change
@@ -135,9 +135,16 @@ module AppView =
                         (if Home.showsPage account NotificationsPage model.Home then 0 else Notifications.unread mutes session.Notifications),
                         Messages.unread (follows model account) session.Messages
                     | None -> 0, 0
+                // What its right click chooses its Home to show: its tag feeds, by title
+                let feedsOf (account: AuthorId) : Navigation.AccountFeeds =
+                    { Tagged =
+                        sessionOf account model
+                        |> Option.map (fun session -> TagFeeds.sets session.Settings.TagFeeds |> List.map (fun set -> set.Identifier, set.Title))
+                        |> Option.defaultValue []
+                      Shown = Home.homeFeedOf account model.Home }
                 // Its icons alone while Home shows more columns than two, which take the room
                 let compact = Home.wantsRoom model.Home
-                Navigation.view model.Navigation model.Stats (model.AppSettings.Pictures.ProfilePictures <> DoNotDisplay) unreadOf model.Traffic.Open
+                Navigation.view model.Navigation model.Stats (model.AppSettings.Pictures.ProfilePictures <> DoNotDisplay) unreadOf feedsOf model.Traffic.Open
                     (fun account page -> Home.showsPage account page model.Home) (Home.columnOfAppSettings model.Home).IsSome compact (NavigationMsg >> dispatch)
 
                 // Main content area, under the prompt that unlocks the locked accounts and over

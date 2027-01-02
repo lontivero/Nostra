@@ -21,6 +21,7 @@ module Settings =
         | MutesTab
         | SpamTab
         | MediaTab
+        | FeedsTab
         | PublishingTab
         | ContentTab
         | ZapsTab
@@ -33,7 +34,7 @@ module Settings =
 
     module Scope =
         let tabs = function
-            | AccountSettings -> [ AccountTab, "Account"; RelaysTab, "Relays"; FollowsTab, "Follows"; MutesTab, "Muted"; MediaTab, "Media"; PublishingTab, "Publishing" ]
+            | AccountSettings -> [ AccountTab, "Account"; RelaysTab, "Relays"; FollowsTab, "Follows"; FeedsTab, "Feeds"; MutesTab, "Muted"; MediaTab, "Media"; PublishingTab, "Publishing" ]
             | AppSettings -> [ RelaysTab, "Relays"; SpamTab, "Spam"; ContentTab, "Content"; ZapsTab, "Zaps"; AppearanceTab, "Appearance" ]
 
     type Model = {
@@ -48,6 +49,8 @@ module Settings =
         SearchRelays: RelayTagList.Model
         // The account's Blossom servers, published as its kind 10063 event
         MediaServers: MediaServers.Model
+        // The account's tag feeds, each published as its kind 30015 event (NIP-51 interest sets)
+        TagFeeds: TagFeeds.Model
         // The accounts the account follows, published as its kind 3 event
         Follows: Follows.Model
         // What the account does not want to see, published as its kind 10000 event, partly private
@@ -102,6 +105,7 @@ module Settings =
         | MessageRelaysMsg of RelayTagList.Msg
         | SearchRelaysMsg of RelayTagList.Msg
         | MediaServersMsg of MediaServers.Msg
+        | TagFeedsMsg of TagFeeds.Msg
         | FollowsMsg of Follows.Msg
         | MutesMsg of MuteEditor.Msg
         | ProfileEditorMsg of ProfileEditor.Msg
@@ -173,6 +177,12 @@ module Settings =
         | ZapAmountsChanged of int64 list
         // The account's media servers changed: App publishes the list
         | MediaServersChanged of tags: Tag list * content: string * publishedAt: System.DateTime
+        // One of the account's tag feeds was created or changed: App publishes its set
+        | TagFeedChanged of tags: Tag list * publishedAt: System.DateTime
+        // One was deleted: App publishes a deletion request of its set, and Home stops showing it
+        | TagFeedDeleted of identifier: string * versions: EventId list * deletedAt: System.DateTime
+        // The account's Home is to show one of its tag feeds ("Show")
+        | TagFeedChosen of identifier: string
         // The account's follow list changed: App publishes it
         | FollowListChanged of Tag list * content: string * publishedAt: System.DateTime
         // App sends the account's follow list again, as published
@@ -212,6 +222,7 @@ module Settings =
         MessageRelays = RelayTagList.init ()
         SearchRelays = RelayTagList.init ()
         MediaServers = MediaServers.init ()
+        TagFeeds = TagFeeds.init ()
         Follows = Follows.init ()
         Mutes = MuteEditor.init ()
         ProfileEditor = ProfileEditor.init ()
@@ -246,6 +257,7 @@ module Settings =
             ShowSecretKey = false
             ConfirmingRemoval = false
             MediaServers = MediaServers.init ()
+            TagFeeds = TagFeeds.init ()
             Follows = Follows.init ()
             Mutes = MuteEditor.init ()
             ProfileEditor = ProfileEditor.init ()
@@ -262,7 +274,7 @@ module Settings =
         | SwitchTab tab ->
             { model with
                 CurrentTab = tab; ShowSecretKey = false; KeyPassword = ""; KeyPasswordAgain = ""; SettingPassword = false
-                ConfirmingRemoval = false }, NoOp
+                ConfirmingRemoval = false; TagFeeds = { model.TagFeeds with Confirming = None } }, NoOp
 
         | ToggleRemoval ->
             { model with ConfirmingRemoval = not model.ConfirmingRemoval }, NoOp
@@ -389,6 +401,15 @@ module Settings =
                 | Relays.OpenRelay (url, opening) -> OpenRelay (url, opening)
             { model with Relays = newRelays }, externalMsg
 
+        | TagFeedsMsg subMsg ->
+            let feeds, extMsg = TagFeeds.update subMsg model.TagFeeds
+            let externalMsg =
+                match extMsg with
+                | TagFeeds.NoOp -> NoOp
+                | TagFeeds.SetChanged (tags, publishedAt) -> TagFeedChanged (tags, publishedAt)
+                | TagFeeds.SetDeleted (identifier, versions, deletedAt) -> TagFeedDeleted (identifier, versions, deletedAt)
+                | TagFeeds.FeedChosen identifier -> TagFeedChosen identifier
+            { model with TagFeeds = feeds }, externalMsg
         | MediaServersMsg subMsg ->
             let servers, extMsg = MediaServers.update subMsg model.MediaServers
             let externalMsg =
@@ -999,10 +1020,11 @@ module Settings =
 
     /// The settings `scope` says: an account's (`account`), or the app's. `accountsFile` is
     /// where accounts are saved, `store` and `feed` what the app knows of relays and authors,
-    /// `followed` the accounts the account follows, by public key bytes, and `relayStatusOf`
+    /// `followed` the accounts the account follows, by public key bytes, `homeFeed` the tag feed
+    /// its Home shows (the "d" tag of its set; None for whom it follows), and `relayStatusOf`
     /// how Ndk gets on with a relay. The tab shown is one of the scope's: the first while the
     /// model's is another's.
-    let view (scope: Scope) (model: Model) (account: Account option) (accountsFile: string) (store: Store.DomainStore) (feed: Feed.Model) (followed: Set<byte[]>) (relayStatusOf: string -> RelayStatus) (frame: Common.ColumnFrame) dispatch =
+    let view (scope: Scope) (model: Model) (account: Account option) (accountsFile: string) (store: Store.DomainStore) (feed: Feed.Model) (followed: Set<byte[]>) (homeFeed: string option) (relayStatusOf: string -> RelayStatus) (frame: Common.ColumnFrame) dispatch =
         let relayDocumentOf relay = Store.DomainStore.relayDocument relay store
         let profileOf = Feed.profileOf store feed
         let tabs = Scope.tabs scope
@@ -1077,6 +1099,10 @@ module Settings =
                         | MediaTab ->
                             let signing = account |> Option.map Account.signing |> Option.defaultValue Signing.NoKey
                             MediaServers.view model.MediaServers signing (MediaServersMsg >> dispatch)
+
+                        | FeedsTab ->
+                            let signing = account |> Option.map Account.signing |> Option.defaultValue Signing.NoKey
+                            TagFeeds.view model.TagFeeds signing homeFeed (TagFeedsMsg >> dispatch)
 
                         | PublishingTab ->
                             publishingTabView model account dispatch

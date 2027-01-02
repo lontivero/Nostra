@@ -683,6 +683,13 @@ module Common =
         ]
     ]
 
+    /// A menu item checked or not, as a radio button: the account a card acts as, the feed an
+    /// account's Home shows
+    let menuChecked (isChecked: bool) : IAttr<MenuItem> list = [
+        Builder.AttrBuilder<MenuItem>.CreateProperty<MenuItemToggleType>(MenuItem.ToggleTypeProperty, MenuItemToggleType.Radio, ValueNone)
+        Builder.AttrBuilder<MenuItem>.CreateProperty<bool>(MenuItem.IsCheckedProperty, isChecked, ValueNone)
+    ]
+
     /// The menu of what opens a page: "Open here" and "Open right" (`openingItems`)
     let openingMenu (key: string) (opens: Opening -> unit) : IView<ContextMenu> =
         ContextMenu.create [ ContextMenu.viewItems (openingItems key opens) ]

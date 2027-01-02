@@ -53,6 +53,9 @@ module AppPublishing =
                     Cmd.ofMsg (HomeMsg (Home.ArticleEdited article))
                     for session in model.Sessions.Values do
                         Cmd.ofMsg (ArticlesMsg (session.Account, NoteList.ArticleEdited article))
+                // A tag feed's set learns the id it was signed with, which its deletion names
+                if event.Kind = Kind.InterestSet then
+                    Cmd.ofMsg (SettingsMsg (event.PubKey, Settings.TagFeedsMsg (TagFeeds.SetSigned event)))
                 // A reaction and a deletion count at once too: Ndk does not pass on what is
                 // published from here
                 match classifyEvent "" event with
@@ -152,6 +155,13 @@ module AppPublishing =
     /// relays did with them.
     let bookmarksWhat = "The bookmarks"
 
+    /// What a delivery of one of the account's tag feeds is called, changed or deleted. Settings >
+    /// Feeds shows what the relays did with it.
+    let tagFeedWhat = "The tag feed"
+
+    let toTagFeeds (account: AuthorId) (msg: TagFeeds.Msg) =
+        SettingsMsg (account, Settings.TagFeedsMsg msg)
+
     /// The private items of one of the account's lists (NIP-51), read with its secret key: none
     /// for an empty content, sealed without the key
     let privateItemsOf (secret: SecretKey option) (event: Event) =
@@ -191,6 +201,7 @@ module AppPublishing =
             Cmd.ofMsg (toSearchRelays account RelayTagList.SearchEnded)
             Cmd.ofMsg (toMutes account MuteEditor.SearchEnded)
             Cmd.ofMsg (BookmarksMsg (account, Bookmarks.SearchEnded))
+            Cmd.ofMsg (toTagFeeds account TagFeeds.SearchEnded)
             Cmd.ofMsg (toProfileEditor account ProfileEditor.SearchEnded)
             Cmd.ofMsg (SettingsMsg (account, Settings.ProfileMsg (Author.SearchEnded account))) ]
 
@@ -215,6 +226,8 @@ module AppPublishing =
             Cmd.ofMsg (toMutes account (MuteEditor.DeliveryChanged status))
         elif delivery.What = bookmarksWhat then
             Cmd.ofMsg (BookmarksMsg (account, Bookmarks.DeliveryChanged status))
+        elif delivery.What = tagFeedWhat then
+            Cmd.ofMsg (toTagFeeds account (TagFeeds.DeliveryChanged status))
         else
             Cmd.none
 
@@ -283,6 +296,8 @@ module AppPublishing =
                     model, Cmd.ofMsg (toMessageRelays (RelayTagList.DeliveryChanged "Not published: its proof of work was canceled. Your relays still have the list before this change."))
                 elif what = searchRelaysWhat then
                     model, Cmd.ofMsg (toSearchRelays (RelayTagList.DeliveryChanged "Not published: its proof of work was canceled. Your relays still have the list before this change."))
+                elif what = tagFeedWhat then
+                    model, Cmd.ofMsg (SettingsMsg (account, Settings.TagFeedsMsg (TagFeeds.DeliveryChanged "Not published: its proof of work was canceled. Your relays still have your tag feeds before this change.")))
                 elif what = profileWhat then
                     model, Cmd.ofMsg (toProfileEditor (ProfileEditor.DeliveryChanged "Not published: its proof of work was canceled. Your relays still have your profile before this change."))
                 else
