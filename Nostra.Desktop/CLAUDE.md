@@ -45,8 +45,8 @@ names the doc of X.
   placements, maximize, dragging, the strip, the subscriptions each column keeps.
 - `note-cards.md`: a note card's header, reposts, content (Markdown, NIP-19 links), Lightning
   invoices and offers, custom emoji, quoted notes and naddr quotes.
-- `articles.md`: NIP-23 articles in cards and threads, and the Articles page.
-- `compose.md`: the compose box: preview, proof of work, uploads, mentions, quotes, its height.
+- `articles.md`: NIP-23 articles in cards and threads, editing the account's own, and the Articles page.
+- `compose.md`: the compose box: preview, proof of work, uploads, mentions, quotes, an article's edit, its height.
 - `threads.md`: a note shown alone: replies, comments (NIP-22), zaps, reposts, reactions, relays.
 - `reactions.md`: the react button and its picker, publishing and deleting reactions, custom emoji.
 - `zaps.md`: zapping notes and profiles, publicly or privately, the amounts (App settings > Zaps),

@@ -60,8 +60,9 @@ module NoteActions =
     // Content's applications, by the code they know it by (`NostrService.codeOf`). `acting`: the
     // account its actions are done as; `bookmarked`: it bookmarked it; `muteBlocked` and
     // `bookmarksBlocked`: why its lists cannot change now, if they cannot; `own`: it is the
-    // account's; `signing`: whether the account can sign here, which a reply, a repost and
-    // a quote need. The items are always there, enabled or not: FuncUI matches them by position.
+    // account's; `signing`: whether the account can sign here, which a reply, a repost, a quote and
+    // an edit (of an article of its own) need. The items are always there, enabled or not: FuncUI
+    // matches them by position.
     // Disabled, an item says why, as the note's buttons do.
     let eventContextMenu (apps: ExternalApp list) (accounts: AccountChoice list) (column: AuthorId option) (acting: AuthorId option) (bookmarked: bool) (muteBlocked: string option) (bookmarksBlocked: string option) (own: bool) (signing: Signing) (event: FeedEvent) dispatch =
         // An action needs an account: without one, the items are disabled
@@ -88,6 +89,9 @@ module NoteActions =
                         (fun account -> RepostRequested (account, event)) id
                     actionItem "Quote" "Write a note that quotes it." (Common.needsSecretKey signing "quote") (acceptsReposts event)
                         (fun account -> QuoteRequested (account, event)) id
+                    // An article of the account's takes a new version (NIP-23)
+                    actionItem "Edit" "Write a new version of it, which replaces it." (Common.needsSecretKey signing "edit") (own && event.Article.IsSome)
+                        (fun account -> EditRequested (account, event)) (box $"{id}:{own}")
                 MenuItem.create [
                     MenuItem.header "View Author"
                     MenuItem.onClick (fun _ -> dispatch (ViewAuthor event.Author))
@@ -116,6 +120,8 @@ module NoteActions =
     let repostIcon = lazy (Geometry.Parse "M 2.5,7.5 V 6 A 2,2 0 0 1 4.5,4 H 13 M 10.5,1.5 L 13,4 L 10.5,6.5 M 13.5,8.5 V 10 A 2,2 0 0 1 11.5,12 H 3 M 5.5,9.5 L 3,12 L 5.5,14.5")
     // Two opening quotation marks, drawn filled: a dot and a tail each
     let quoteIcon = lazy (Geometry.Parse "M 6.5,3 Q 2.5,4.5 2.5,9.5 M 4.5,8.5 A 2,2 0 1 1 4.5,12.5 A 2,2 0 1 1 4.5,8.5 M 13.5,3 Q 9.5,4.5 9.5,9.5 M 11.5,8.5 A 2,2 0 1 1 11.5,12.5 A 2,2 0 1 1 11.5,8.5")
+    // A pencil
+    let editIcon = lazy (Geometry.Parse "M 10.5,2.5 L 13.5,5.5 L 5.5,13.5 H 2.5 V 10.5 Z M 8.5,4.5 L 11.5,7.5")
 
     /// The green reposts are marked in, as most clients mark them: "reposted" in a card's header,
     /// and a repost's notification
@@ -447,12 +453,12 @@ module NoteActions =
         ])
 
     /// The buttons under a note, with what was done with it beside them (`FeedRow.Counts`): its
-    /// replies, reposts, reactions and the sats it was zapped. Reply, Repost, Quote, React and Zap
-    /// need the account's secret key: without it they are disabled, with the reason, as their menu
-    /// items are. The note is watched while they are drawn (`WatchedNotes`): the app asks for its
-    /// counts then.
-    // A comment or an article takes a reply (a comment) and a reaction: its other buttons are
-    // hidden, which keeps every button in its place
+    /// replies, reposts, reactions and the sats it was zapped. Reply, Repost, Quote, React, Zap and
+    /// Edit need the account's secret key: without it they are disabled, with the reason, as their
+    /// menu items are. The note is watched while they are drawn (`WatchedNotes`): the app asks for
+    /// its counts then.
+    // A comment takes a reply and a reaction: its other buttons are hidden, which keeps every
+    // button in its place. Edit, last, shows on an article of the account's the card acts as.
     let noteActions (row: FeedRow) (event: FeedEvent) dispatch =
         let action (geometry: Lazy<Geometry>) (filled: bool) (visible: bool) (count: int) (tip: string) (action: string) (msg: AuthorId -> Msg) =
             let blocked = Common.needsSecretKey row.Signing action
@@ -497,8 +503,8 @@ module NoteActions =
                         if reposts then
                             action repostIcon false true counts.Reposts "Repost" "repost" (fun account -> RepostRequested (account, event))
                         else
-                            // An article is reposted by other clients (a generic repost): its count
-                            // shows, as in its thread, without the button
+                            // What takes no repost here (a comment) may be reposted by other
+                            // clients (a generic repost): its count shows, as in its thread, without the button
                             StackPanel.create [
                                 StackPanel.orientation Orientation.Horizontal
                                 StackPanel.spacing 5.0
@@ -514,6 +520,8 @@ module NoteActions =
                         countText (string counts.Reactions) (counts.Reactions > 0)
                         zapButton row.Acting event (authorOf row event) row.ZapAmounts row.Signing dispatch
                         countText $"{counts.Sats:N0}" (counts.Sats > 0L)
+                        // Last, so the others keep their places: an article of the account's
+                        action editIcon false (row.Acting |> Option.exists (fun account -> acceptsEdit account event)) 0 "Edit" "edit" (fun account -> EditRequested (account, event))
                     ]
                 ]
             ]

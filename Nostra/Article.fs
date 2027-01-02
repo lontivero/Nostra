@@ -92,3 +92,43 @@ module Article =
         match blocks, article.Title with
         | Markdown.Heading (_, inlines) :: rest, Some title when words (headingText inlines) = words title -> rest
         | _ -> blocks
+
+    /// A new version of an article (NIP-23), which replaces it: the same "d" tag, with `content`
+    /// as its text and this title, summary and picture (a blank one is left out). It keeps the
+    /// original's other tags: its topics ("t"), when it was first published ("published_at", the
+    /// original's date when it had none)... The tags its old text gave (its mentions, quotes and
+    /// hashtags: `Markdown.referenceTags`) give way to those of the new text, an "imeta" stays
+    /// while the text links to its file, and the original's proof of work ("nonce") is not the
+    /// new version's. Dated after the original, as the newest version is the one shown.
+    let newVersion (original: Event) (content: string) (title: string) (summary: string) (image: string) : Event.UnsignedEvent =
+        let oldReferences = Markdown.referenceTags original.Content
+        let linked (entries: string list) =
+            entries |> List.exists (fun entry -> entry.StartsWith "url " && content.Contains (entry.Substring(4).Trim()))
+        let kept =
+            original.Tags
+            |> List.filter (function
+                | Tag ("nonce", _) -> false
+                | Tag ("imeta", entries) -> linked entries
+                | tag -> not (List.contains tag oldReferences))
+        // The first tag of the name takes the value, where it was; a blank value takes it away
+        let withValue (name: string) (value: string) (tags: Tag list) =
+            let value = value.Trim()
+            let named = function Tag (key, _) -> key = name
+            match List.tryFindIndex named tags with
+            | _ when value = "" -> tags |> List.filter (named >> not)
+            | Some index ->
+                tags
+                |> List.indexed
+                |> List.choose (fun (at, tag) -> if at = index then Some (Tag (name, [ value ])) elif named tag then None else Some tag)
+            | None -> tags @ [ Tag (name, [ value ]) ]
+        let firstPublished (tags: Tag list) =
+            if tags |> List.exists (function Tag ("published_at", _ :: _) -> true | _ -> false) then tags
+            else tags @ [ Tag ("published_at", [ string (Utils.toUnixTime original.CreatedAt) ]) ]
+        let tags =
+            kept
+            |> withValue "title" title
+            |> withValue "summary" summary
+            |> withValue "image" image
+            |> firstPublished
+        { Event.create Kind.Article (tags @ Markdown.referenceTags content |> List.distinct) content with
+            CreatedAt = max DateTime.UtcNow (original.CreatedAt.AddSeconds 1.0) }

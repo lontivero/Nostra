@@ -44,6 +44,15 @@ module AppPublishing =
                 // the feeds that list their author; reposts are not
                 if event.Kind = Kind.Text || event.Kind = Kind.Comment then
                     Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.EventReceived (toFeedEvent [] event))))
+                // An article's new version takes the old one's place at once: in the feed's
+                // cache (and its quotes by naddr), its threads and the lists that show it. The
+                // relays send it to no list that loaded already.
+                if event.Kind = Kind.Article then
+                    let article = toFeedEvent [] event
+                    Cmd.ofMsg (HomeMsg (Home.FeedMsg (Feed.ThreadNotesReceived [ article ])))
+                    Cmd.ofMsg (HomeMsg (Home.ArticleEdited article))
+                    for session in model.Sessions.Values do
+                        Cmd.ofMsg (ArticlesMsg (session.Account, NoteList.ArticleEdited article))
                 // A reaction and a deletion count at once too: Ndk does not pass on what is
                 // published from here
                 match classifyEvent "" event with

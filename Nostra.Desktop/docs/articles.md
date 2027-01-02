@@ -32,6 +32,27 @@
   reactions name its address ("a") besides the version's id, and count for every version (see
   Threads). Event Info draws them as a note.
 
+## Editing an article
+
+An article of the account's takes Edit (a menu item, and a pencil after its card's other buttons
+and in its thread's row, where the card acts as its author: `Feed.acceptsEdit`; needs the
+secret key, as Reply does). Notes are not edited: a note cannot change once published, and kind
+1010 edits are Amethyst's alone, in no NIP.
+- `Feed.EditRequested` asks App (`Home.EditArticle`), which reads the article as published from Ndk,
+  in its newest version (`NdkClient.tryLatest`; the card may show an older one, and it keeps the
+  HTML the card leaves out), for the compose box (`Compose.EditArticle`; see The compose box).
+- Publishing (`Publication.ArticleEdit`) makes its new version with `Article.newVersion`: the
+  same "d" tag, the text, title, summary and picture of the compose box, the original's other
+  tags (its topics, `published_at`: the original's date when it had none), the reference tags of
+  the new text in place of the old text's, the "imeta"s of the files the text still links to,
+  without the original's "nonce"; dated after the original, so it is the newest version.
+- `publishEvent` puts it in the feed's cache at once (which keeps it under its address, for quotes
+  by naddr), and hands it to Home (`Home.ArticleEdited`: its threads show it, re-watched as a new
+  note, and the lists of every column and their Back, `NoteList.ArticleEdited`) and to each
+  account's Articles page: it takes the old version's place in a list that shows it, and goes in
+  no other. Relays send it to no list that loaded already. Ndk stores what the app publishes, so
+  editing again starts from it.
+
 ## Articles page (`ArticlesPage`, "Articles" in the sidebar, after Home; `NoteList.articlesView`)
 
 The articles (NIP-23) the authors the account follows published, and those they reposted, newest

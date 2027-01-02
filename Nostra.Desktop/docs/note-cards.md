@@ -3,7 +3,8 @@
 ## Header and reposts
 
 - A note card's header has its author and its age. Its proof of work shows on its Event Info page
-  (see Event Info). Reply, Repost, Quote and React are icons, drawn as paths (React shows the
+  (see Event Info). Reply, Repost, Quote, React and Edit (a pencil, last, on an article of the
+  account's: see Editing an article) are icons, drawn as paths (React shows the
 account's emoji once it reacted, see Reactions), with what was done with the note beside them (see
 Counts), and so is the bookmark at its bottom right
 (`NoteActions.bookmarkButton`, filled once bookmarked; also on the right of a thread's counts row; see

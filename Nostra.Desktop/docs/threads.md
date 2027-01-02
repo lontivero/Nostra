@@ -31,7 +31,8 @@ Each zap, repost and reaction has an Info button (`Feed.InspectEvent`, see Event
   article keeps its comments. Its replies tab is "Comments".
 - Comment cards have Reply and React; Repost and Quote are hidden (`Feed.acceptsActions`,
   `acceptsReposts`), and so is their bookmark (`acceptsBookmark`). Article cards have all of them,
-  Reply called Comment (see Articles). An article's thread asks for generic reposts (kind 16) too,
+  Reply called Comment (see Articles), and Edit after them on the account's own (see Editing an
+  article). An article's thread asks for generic reposts (kind 16) too,
   by its address (`threadFilters`). Replying to anything but a text
   note publishes a comment (`Publication.Reply`, `Event.createComment`), named so in the compose
   box ("Commenting on X's article", "Send comment"). `publishEvent` hands it to the feed at once,

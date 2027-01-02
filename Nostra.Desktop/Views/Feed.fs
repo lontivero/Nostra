@@ -161,6 +161,8 @@ module Feed =
         | ReplyRequested of AuthorId * FeedEvent
         | RepostRequested of AuthorId * FeedEvent
         | QuoteRequested of AuthorId * FeedEvent
+        // An article of the account's: the compose box opens to edit it
+        | EditRequested of AuthorId * FeedEvent
         // A link to what a NIP-19 code names (`Markdown.NostrLink`): the pointer came over it, so
         // what it names is asked for; or it was clicked, so it opens
         | LinkHovered of Content.ContentPart
@@ -217,6 +219,8 @@ module Feed =
         // A reply is to be written as the account: the compose box opens for it
         | StartReply of AuthorId * FeedEvent
         | RequestRepost of AuthorId * FeedEvent
+        // An article of the account's is to be edited: App reads it as published, for the compose box
+        | RequestEdit of AuthorId * FeedEvent
         // A note is to be quoted in a new note of the account: the compose box opens with it
         | StartQuote of AuthorId * FeedEvent
         // A note was clicked: it is shown alone, with its replies
@@ -328,6 +332,11 @@ module Feed =
     /// Whether an account has its secret key here
     let canPublishAs (account: AuthorId) (model: Model) =
         signingAs account model |> Signing.isReady
+
+    /// Whether an account can edit it: it is an article of its own (NIP-23), which a new version
+    /// replaces. A note cannot be changed once published.
+    let acceptsEdit (account: AuthorId) (event: FeedEvent) =
+        event.Article.IsSome && AuthorId.equals event.Author account
 
     /// The feed with what the account the cards act as mutes, but an author: their own list of
     /// notes shows their notes
@@ -800,6 +809,9 @@ module Feed =
 
         | QuoteRequested (account, event) ->
             if canPublishAs account model then model, StartQuote (account, event) else model, NoOp
+
+        | EditRequested (account, event) ->
+            if acceptsEdit account event && canPublishAs account model then model, RequestEdit (account, event) else model, NoOp
 
         | RepostRequested (account, event) ->
             if canPublishAs account model then model, RequestRepost (account, event) else model, NoOp

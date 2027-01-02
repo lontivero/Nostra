@@ -116,6 +116,20 @@ module AppHome =
             | None ->
                 let what = (Feed.replyName parent).ToLowerInvariant()
                 Cmd.batch [ restoreDraft; Cmd.ofMsg (SetStatusMessage $"Cannot {what}: the note is not available anymore") ]
+        // The compose box edits the article as published, in its newest version: the card may show
+        // an older one, and Ndk holds the HTML its text had, which the card leaves out
+        | Home.EditArticle (account, note) ->
+            let published =
+                note.Article
+                |> Option.bind (fun article -> NdkClient.tryLatest Kind.Article note.Author article.Identifier model.Ndk)
+                |> Option.orElse (NdkClient.tryEvent note.Id model.Ndk)
+            match published with
+            | Some article -> Cmd.ofMsg (HomeMsg (Home.ComposeMsg (Compose.EditArticle (account, article))))
+            | None -> Cmd.ofMsg (SetStatusMessage "Cannot edit: the article is not available anymore")
+        | Home.PublishArticleEdit (account, edit, content, media, proofOfWork) ->
+            let restoreEdit = Cmd.ofMsg (HomeMsg (Home.ComposeMsg (Compose.RestoreEdit (account, edit, content, media, proofOfWork))))
+            let bits = proofOfWork |> Option.defaultValue (accountProofOfWork account model)
+            publish model account "Article" (ArticleEdit (edit.Original, content, edit.Title, edit.Summary, edit.Image, media)) bits [] restoreEdit
         | Home.UploadMedia (account, id, media) ->
             uploadToMediaServers model account media (fun result -> HomeMsg (Home.ComposeMsg (Compose.MediaUploaded (id, result))))
         | Home.React (account, note, content, emojiPicture, replacing) ->

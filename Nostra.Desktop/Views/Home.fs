@@ -128,6 +128,9 @@ module Home =
         | ProfileUpdated of byte[] * UserProfile
         | ComposeMsg of Compose.Msg
         | ZapMsg of ZapDialog.Msg
+        // A new version of an article was published from here: the threads of the article and the
+        // lists that show it, in every column and in their Back, show it in its place. App caches it.
+        | ArticleEdited of FeedEvent
 
     type ExternalMsg =
         | NoOp
@@ -149,11 +152,16 @@ module Home =
         // With the proof of work the compose box gave it, if it changed it
         | PublishNote of account: AuthorId * string * media: Blossom.BlobDescriptor list * proofOfWork: int option
         | PublishReply of account: AuthorId * parent: FeedEvent * content: string * media: Blossom.BlobDescriptor list * proofOfWork: int option
+        // The new version of an article the compose box edits
+        | PublishArticleEdit of account: AuthorId * Compose.ArticleEdit * content: string * media: Blossom.BlobDescriptor list * proofOfWork: int option
         // Stops computing the proof of work of an event (see `Mining`)
         | StopMining of id: int
         // A file pasted in the compose box is to be uploaded to the account's media servers
         | UploadMedia of account: AuthorId * id: int * ClipboardMedia.Media
         | Repost of account: AuthorId * FeedEvent
+        // An article of the account's is to be edited: App reads it as published (its newest
+        // version) and gives it to the compose box (`Compose.EditArticle`)
+        | EditArticle of account: AuthorId * FeedEvent
         // A reaction to a note is to be published (NIP-25), once the account's earlier ones to it
         // are deleted (NIP-09)
         | React of account: AuthorId * FeedEvent * content: string * emojiPicture: string option * replacing: Reaction list
@@ -226,6 +234,7 @@ module Home =
         | Feed.RequestUrlPreview url -> RequestUrlPreview url
         | Feed.StartReply (account, parent) -> PrepareReply (account, parent)
         | Feed.RequestRepost (account, note) -> Repost (account, note)
+        | Feed.RequestEdit (account, note) -> EditArticle (account, note)
         | Feed.React (account, note, content, picture, replacing) -> React (account, note, content, picture, replacing)
         | Feed.Unreact (account, reactions) -> Unreact (account, reactions)
         | Feed.BookmarkChanged (account, note, bookmarked) -> ChangeBookmark (account, note, bookmarked)
@@ -658,6 +667,7 @@ module Home =
         | Compose.NoOp -> model, NoOp
         | Compose.PublishNote (account, text, media, proofOfWork) -> model, PublishNote (account, text, media, proofOfWork)
         | Compose.PublishReply (account, parent, text, media, proofOfWork) -> model, PublishReply (account, parent, text, media, proofOfWork)
+        | Compose.PublishArticleEdit (account, edit, text, media, proofOfWork) -> model, PublishArticleEdit (account, edit, text, media, proofOfWork)
         | Compose.StopMining id -> model, StopMining id
         | Compose.UploadMedia (account, id, media) -> model, UploadMedia (account, id, media)
         | Compose.QuotesWanted quotes ->
@@ -697,6 +707,26 @@ module Home =
                 // The column shown alone closed: the others show again
                 { closed with Maximized = maximized closed }, batchOf (msgs @ [ infoMsg ])
             | None -> model, NoOp
+
+        | ArticleEdited article ->
+            let key = FeedEvent.listKey article
+            let edited (page: Page) =
+                match page with
+                // Its thread shows the new version, which App then watches in place of the old one
+                | ThreadPage thread when thread.Note.Article.IsSome && FeedEvent.listKey thread.Note = key ->
+                    ThreadPage { thread with Note = article; SeenOn = [] }
+                | NotesPage list ->
+                    let updated, _ = NoteList.update (NoteList.ArticleEdited article) list
+                    if obj.ReferenceEquals(updated, list) then page else NotesPage updated
+                | page -> page
+            // A column that shows it nowhere stays as it is, and is not drawn again
+            let columns =
+                model.Columns
+                |> List.map (fun column ->
+                    let page, back = edited column.Page, List.map edited column.Back
+                    if obj.ReferenceEquals(page, column.Page) && List.forall2 (fun a b -> obj.ReferenceEquals(a, b)) back column.Back then column
+                    else { column with Page = page; Back = back })
+            withColumns columns model |> batched
 
         | GoBack column ->
             match model.Columns |> List.tryFind (fun shown -> shown.Id = column) with

@@ -838,6 +838,9 @@ module NostrService =
         | Reply of parent: Event * relayHint: string * content: string * media: Blossom.BlobDescriptor list
         /// A repost (NIP-18): of a text note, a kind 6; of an article, a generic repost (kind 16)
         | Repost of note: Event * relayHint: string
+        /// A new version of an article of the account's (NIP-23, `Article.newVersion`), which replaces
+        /// it: its text, title, summary and picture, and the files uploaded for it (imeta)
+        | ArticleEdit of original: Event * content: string * title: string * summary: string * image: string * media: Blossom.BlobDescriptor list
         /// One of the account's lists Settings changes (its follow list, kind 3; its relay list, kind
         /// 10002; its media servers, kind 10063...): all its tags and its content, dated after the
         /// list it replaces
@@ -884,6 +887,8 @@ module NostrService =
             Event.createComment parent relayHint content |> Markdown.withReferenceTags |> withMedia content media
         | Repost (note, relayHint) ->
             Nostra.Repost.create note relayHint
+        | ArticleEdit (original, content, title, summary, image, media) ->
+            Article.newVersion original content title summary image |> withMedia content media
         | ReplaceableList (kind, tags, content, createdAt) ->
             { Event.create kind tags content with CreatedAt = createdAt }
         | Reaction (note, relayHint, content, emojiPicture) ->
