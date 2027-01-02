@@ -27,6 +27,49 @@ module ComposeBox =
     let private answerName (parent: FeedEvent option) =
         parent |> Option.map (Feed.replyName >> _.ToLowerInvariant()) |> Option.defaultValue "note"
 
+    /// What the compose box writes: a note, a reply or a comment, or an article's new version
+    let private writtenName (model: Model) =
+        if model.Editing.IsSome then "article" else answerName model.ReplyingTo
+
+    /// Above the text while it edits an article: what it edits, and the article's title, summary
+    /// and picture. Always there, hidden unless it edits one: the text box after it keeps its place.
+    let private articleFields (edit: ArticleEdit option) dispatch =
+        let field (label: string) (value: string) (hint: string) (multiline: bool) (msg: string -> Msg) =
+            DockPanel.create [
+                DockPanel.children [
+                    TextBlock.create (Attrs.caption @ [
+                        TextBlock.dock Dock.Left
+                        TextBlock.width 70.0
+                        TextBlock.verticalAlignment VerticalAlignment.Center
+                        TextBlock.text label
+                    ])
+                    TextBox.create [
+                        TextBox.placeHolderText hint
+                        TextBox.text value
+                        if multiline then
+                            TextBox.acceptsReturn true
+                            TextBox.textWrapping TextWrapping.Wrap
+                            TextBox.maxHeight 80.0
+                        TextBox.onTextChanged (msg >> dispatch)
+                    ]
+                ]
+            ]
+        let valueOf (read: ArticleEdit -> string) = edit |> Option.map read |> Option.defaultValue ""
+        StackPanel.create [
+            StackPanel.dock Dock.Top
+            StackPanel.margin (Spacing.bottom 8.0)
+            StackPanel.spacing 6.0
+            StackPanel.isVisible edit.IsSome
+            StackPanel.children [
+                TextBlock.create (Attrs.caption @ [
+                    TextBlock.text "✎ Editing your article: publishing it makes a new version, which replaces it"
+                ])
+                field "Title" (valueOf _.Title) "Its title" false UpdateArticleTitle
+                field "Summary" (valueOf _.Summary) "A sentence or two on what it is about" true UpdateArticleSummary
+                field "Picture" (valueOf _.Image) "The address of the picture at its top (https://...)" false UpdateArticleImage
+            ]
+        ]
+
     /// Above the compose box while it writes a reply: the note it answers, or the article's title
     let private replyBanner (parent: FeedEvent) dispatch =
         let name =
@@ -276,6 +319,14 @@ module ComposeBox =
     let private composePreview (store: DomainStore) (feed: Feed.Model) (feedDispatch: Feed.Msg -> unit) (model: Model) (account: AuthorId option) : IView =
         // Sent trimmed
         let text = model.Text.Trim()
+        // An article edited is drawn as its new version will be: its title, summary and picture
+        // over its text, without HTML
+        let article =
+            model.Editing
+            |> Option.map (fun edit ->
+                Article.ofTags (
+                    (edit.Original.Tags |> List.filter (function Tag (("d" | "published_at"), _) -> true | _ -> false))
+                    @ [ Tag ("title", [ edit.Title ]); Tag ("summary", [ edit.Summary ]); Tag ("image", [ edit.Image ]) ]))
         let card : IView option =
             match account with
             | Some author when model.Preview && text <> "" ->
@@ -283,9 +334,9 @@ module ComposeBox =
                     Id = EventId (Array.zeroCreate 32)
                     Author = author
                     AuthorName = None
-                    Content = text
+                    Content = (if article.IsSome then Article.text text else text)
                     CreatedAt = System.DateTime.UtcNow
-                    Kind = Kind.Text
+                    Kind = (if article.IsSome then Kind.Article else Kind.Text)
                     ReplyTo = model.ReplyingTo |> Option.map _.Id
                     Relays = []
                     RawJson = ""
@@ -296,7 +347,7 @@ module ComposeBox =
                     Emoji = Map.empty
                     Hashtags = []
                     Root = None
-                    Article = None
+                    Article = article
                     ReplyToAddress = None
                     RootAddress = None
                     RepostedAddress = None }
@@ -313,7 +364,7 @@ module ComposeBox =
                 // In place of the note's buttons
                 let bar =
                     TextBlock.create (Attrs.tinyText @ [
-                        TextBlock.text $"Preview of your {answerName model.ReplyingTo}"
+                        TextBlock.text $"Preview of your {writtenName model}"
                     ])
                 Some (NoteCard.noteCard feedDispatch { row with Profiles = profiles } 0 row.Author (Some bar) draft)
             | _ -> None
@@ -474,7 +525,8 @@ module ComposeBox =
         // A component keeps what it was made with: the accounts and the one chosen are its key
         let key =
             let named = accounts |> List.map (fun account -> $"{AuthorId.toHex account.Key}:{account.Name}:{account.Picture}:{account.Signing}")
-            "compose-as:" + String.concat "," (Option.toList (current |> Option.map (_.Key >> AuthorId.toHex)) @ named)
+            let editing = if model.Editing.IsSome then "editing:" else ""
+            "compose-as:" + editing + String.concat "," (Option.toList (current |> Option.map (_.Key >> AuthorId.toHex)) @ named)
         Avalonia.FuncUI.Component.create (key, fun context ->
             let isOpen = context.useState false
             let label (account: Feed.AccountView) =
@@ -504,8 +556,9 @@ module ComposeBox =
                         Panel.children [
                             Button.create [
                                 Button.padding (Thickness(6.0, 3.0))
-                                Button.isEnabled (accounts.Length > 1)
-                                ToolTip.tip "The account the note is published as. A click chooses another."
+                                // An article is published again as its author
+                                Button.isEnabled (accounts.Length > 1 && model.Editing.IsNone)
+                                ToolTip.tip (if model.Editing.IsSome then "The article is published again as its author." else "The account the note is published as. A click chooses another.")
                                 Button.onClick (fun _ -> isOpen.Set true)
                                 Button.content (
                                     StackPanel.create [
@@ -517,7 +570,7 @@ module ComposeBox =
                                             | None -> TextBlock.create [ TextBlock.text "No account" ]
                                             TextBlock.create (Attrs.caption @ [
                                                 TextBlock.verticalAlignment VerticalAlignment.Center
-                                                TextBlock.isVisible (accounts.Length > 1)
+                                                TextBlock.isVisible (accounts.Length > 1 && model.Editing.IsNone)
                                                 TextBlock.text "▾"
                                             ])
                                         ]
@@ -615,11 +668,11 @@ module ComposeBox =
                                                     Button.onClick (fun _ -> dispatch CancelCompose)
                                                 ]
                                                 Button.create (Attrs.primaryButton @ [
-                                                    Button.content $"Send {answer}"
+                                                    Button.content (if model.Editing.IsSome then "Publish edit" else $"Send {answer}")
                                                     // A file still uploading would be missing from the note
                                                     yield! Common.blockedUntil (Common.needsSecretKey signing "publish notes")
                                                         (model.Text.Trim().Length > 0 && not (isUploading model))
-                                                        "Sign it and publish it on your relays"
+                                                        (if model.Editing.IsSome then "Sign its new version and publish it on your relays: it replaces the article" else "Sign it and publish it on your relays")
                                                     Button.onClick (fun _ -> dispatch SendNote)
                                                 ])
                                             ]
@@ -647,6 +700,7 @@ module ComposeBox =
                                     StackPanel.isVisible (not model.Uploads.IsEmpty)
                                     StackPanel.children [ for upload in model.Uploads -> uploadLine upload dispatch ]
                                 ]
+                                articleFields model.Editing dispatch
                                 match model.ReplyingTo with
                                 | Some parent -> replyBanner parent dispatch
                                 | None -> ()
@@ -663,7 +717,7 @@ module ComposeBox =
                                                     TextBox.acceptsReturn true
                                                     TextBox.textWrapping TextWrapping.Wrap
                                                     TextBox.verticalContentAlignment VerticalAlignment.Top
-                                                    TextBox.placeHolderText (if model.ReplyingTo.IsSome then $"Write your {answer}..." else "Type your message here...")
+                                                    TextBox.placeHolderText (if model.Editing.IsSome then "Write your article, in Markdown..." elif model.ReplyingTo.IsSome then $"Write your {answer}..." else "Type your message here...")
                                                     TextBox.text model.Text
                                                     TextBox.onTextChanged (UpdateComposeText >> dispatch)
                                                     // What the keys act on while the list is shown

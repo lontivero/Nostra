@@ -14,6 +14,8 @@ once built); the pre-commit hook runs them with the others.
 - `FeedLoadTests.fs`: `App.FeedLoad.notesSince`: which authors a feed asks the notes of, since when.
 - `ZapTests.fs`: through `Home.update`, a zap of a note or a profile, public or private, from the
   amount chosen or typed to the invoice, paid (by the payee's server alone), failed or expired; App settings > Zaps (`Settings.update`) and its amounts in settings.json.
+- `ArticleEditTests.fs`: editing an article: `Compose.update` (the edit, what it sets aside), the
+  feed's Edit through `Home.update`, and the new version in `NoteList` and Home's threads and Back.
 - `NotificationTests.fs`: `NostrService.notificationOf`: what an event tells the account it tags
   (quotes by nevent or naddr, mentions, generic reposts of its article).
 - Prefer a test here to an `.fsx` check (see `Nostra.Desktop/docs/scripted-checks.md`) when what

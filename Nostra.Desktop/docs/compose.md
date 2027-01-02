@@ -9,8 +9,16 @@ feed for what its text quotes and links to (`Compose.QuotesWanted`, `PreviewsWan
   sits above the columns. It writes as `Compose.Model.Account` (see Acting as an account), its
   border in that account's color while there are several. When no account has its secret key
   the button is disabled, and so are Attach and Send.
-- It opens by itself for a reply, a quote or a failed publish (`RestoreDraft`), and closes on send
-  or cancel. What is sent is trimmed.
+- It opens by itself for a reply, a quote, an article's edit or a failed publish (`RestoreDraft`,
+  `RestoreEdit`), and closes on send or cancel. What is sent is trimmed.
+- Editing an article of the account's (see Editing an article): `Compose.Model.Editing`
+  (`ArticleEdit`) holds the version published and its title, summary and picture, in boxes above
+  the text (`articleFields`, always there and hidden otherwise, so the text box keeps its place),
+  and the text is its Markdown. It writes as the article's author: the account picker, "+",
+  `ComposeAs` and a quote keep it, and a reply does not start. "Publish edit" sends
+  `PublishArticleEdit`; the preview draws the article as its new version will show. What the box
+  held, a note being written, waits (`SetAside`) and comes back once the edit is published or
+  cancelled, as a failed note that comes back meanwhile does.
 - A picture or video pasted in it, dropped on it or chosen with "Attach" is uploaded to the
   media servers of the account it writes as (see Media servers).
 - "PoW", right of "Preview", is the note's proof of work in bits: the account's (see Proof of

@@ -263,6 +263,20 @@ module Thread =
                 SubPatchOptions.OnChangeOf (acting |> Option.map AuthorId.toHex |> Option.defaultValue ""))
         ]
 
+    // An article of the account's takes a new version (NIP-23), as the card's pencil gives it
+    let private editButton (acting: AuthorId option) (signing: Signing) (note: FeedEvent) feedDispatch =
+        let blocked = Common.needsSecretKey signing "edit"
+        Button.create [
+            Button.content (NoteActions.icon NoteActions.editIcon Colors.muted 16.0 false)
+            Button.padding (Thickness(8.0, 4.0))
+            Button.verticalAlignment VerticalAlignment.Center
+            yield! Common.iconButton blocked
+            yield! Common.blockedBy blocked "Edit"
+            Button.onClick (
+                (fun _ -> acting |> Option.iter (fun account -> feedDispatch (Feed.EditRequested (account, note)))),
+                SubPatchOptions.OnChangeOf (acting |> Option.map AuthorId.toHex |> Option.defaultValue ""))
+        ]
+
     // The same count, for a note that takes no reply or repost here
     let private countLabel (geometry: Lazy<Geometry>) (count: int) =
         Border.create [
@@ -344,6 +358,8 @@ module Thread =
                                     TextBlock.margin (Thickness((if canAct then 0.0 else 8.0), 0.0, 8.0, 0.0))
                                     TextBlock.text (if canAct then sats focus.Sats else $"⚡ {sats focus.Sats}")
                                 ])
+                                if focus.Card.Acting |> Option.exists (fun account -> Feed.acceptsEdit account note) then
+                                    editButton focus.Card.Acting focus.Card.Signing note feedDispatch
                                 if not focus.Reactions.IsEmpty then
                                     Border.create [
                                         Border.width 1.0

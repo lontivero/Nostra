@@ -40,6 +40,9 @@ module NoteList =
         /// Every relay asked answered, or some took too long
         | LoadEnded of NoteSource
         | LoadOlder
+        /// A new version of an article, published from here: it takes the place of the article where
+        /// the list shows it (relays send it to no list that loaded already). It goes in no other list.
+        | ArticleEdited of FeedEvent
 
     type ExternalMsg =
         | NoOp
@@ -92,6 +95,13 @@ module NoteList =
                 // by its address too: it shows once, as the newest of them.
                 let notes = model.Notes @ added |> List.sortByDescending _.CreatedAt |> List.distinctBy FeedEvent.listKey
                 { model with Notes = notes }, NoOp
+        | ArticleEdited article ->
+            let key = FeedEvent.listKey article
+            if model.Notes |> List.exists (fun note -> FeedEvent.listKey note = key) then
+                // As the newest of its versions and its reposts, as the relays would give it
+                { model with Notes = article :: model.Notes |> List.sortByDescending _.CreatedAt |> List.distinctBy FeedEvent.listKey }, NoOp
+            else
+                model, NoOp
         | LoadEnded source when isShowing source model ->
             // Fewer notes than a page until the time asked: no relay had a page to give
             let received = model.Notes |> List.filter (askedFor model) |> List.length

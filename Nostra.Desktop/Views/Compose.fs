@@ -3,9 +3,9 @@ namespace Nostra.Desktop
 open Nostra
 open Nostra.Desktop.Infrastructure
 
-/// The compose box's state: the account it writes as, its text, the note it answers, its
-/// uploads, the "@name" being typed, its preview and its proof of work; its messages and
-/// `update`. Home holds it (`Home.Model.Compose`), `ComposeBox` draws it.
+/// The compose box's state: the account it writes as, its text, the note it answers or the
+/// article it edits, its uploads, the "@name" being typed, its preview and its proof of work; its
+/// messages and `update`. Home holds it (`Home.Model.Compose`), `ComposeBox` draws it.
 module Compose =
     /// A picture or video pasted in the compose box, dropped on it or chosen, on its way to the
     /// account's media servers
@@ -15,6 +15,31 @@ module Compose =
         Label: string
         /// Why it was not uploaded; None while it is uploading
         Failure: string option
+    }
+
+    /// What the compose box held when an article's edit started, which comes back once the edit
+    /// is published or cancelled: a note being written is not lost
+    type SetAside = {
+        Account: AuthorId option
+        Text: string
+        ReplyingTo: FeedEvent option
+        Uploaded: Blossom.BlobDescriptor list
+        ProofOfWork: int option
+    }
+
+    /// An article of the account's being edited (NIP-23): the version it was opened on, and the
+    /// fields the compose box shows above its text, which holds the article's Markdown.
+    /// Publishing it makes a new version, which replaces it (`Article.newVersion`).
+    type ArticleEdit = {
+        /// The version edited, as published (its HTML too, which the cards leave out): the new one
+        /// keeps its "d" tag and its other tags
+        Original: Event
+        Title: string
+        Summary: string
+        /// The address of its picture
+        Image: string
+        /// What the compose box held before
+        SetAside: SetAside option
     }
 
     type Model = {
@@ -44,6 +69,8 @@ module Compose =
         // The bits of proof of work (NIP-13) of the note being written, when they were changed in
         // the compose box. None: the account's, from Settings > Content.
         ProofOfWork: int option
+        // The article it edits, if it edits one: its text is the article's, written as its author
+        Editing: ArticleEdit option
     }
 
     type Msg =
@@ -85,6 +112,15 @@ module Compose =
         | SetComposerProofOfWork of bits: int
         // Stops computing the proof of work of an event, which is then not published
         | CancelMining of id: int
+        // An article of the account's is to be edited: the compose box opens with its text and
+        // its fields, writing as its author. What the box held waits until the edit ends.
+        | EditArticle of AuthorId * Event
+        | UpdateArticleTitle of string
+        | UpdateArticleSummary of string
+        | UpdateArticleImage of string
+        // An article's new version that could not be published goes back into the compose box,
+        // as RestoreDraft does a note
+        | RestoreEdit of AuthorId * ArticleEdit * string * Blossom.BlobDescriptor list * proofOfWork: int option
 
     /// What Home and App do for the compose box
     type ExternalMsg =
@@ -92,6 +128,8 @@ module Compose =
         // With the proof of work the compose box gave it, if it changed it
         | PublishNote of account: AuthorId * string * media: Blossom.BlobDescriptor list * proofOfWork: int option
         | PublishReply of account: AuthorId * parent: FeedEvent * content: string * media: Blossom.BlobDescriptor list * proofOfWork: int option
+        // The new version of the article edited, with its text
+        | PublishArticleEdit of account: AuthorId * ArticleEdit * content: string * media: Blossom.BlobDescriptor list * proofOfWork: int option
         // Stops computing the proof of work of an event (see `Mining`)
         | StopMining of id: int
         // A file pasted in the compose box is to be uploaded to the account's media servers
@@ -115,6 +153,7 @@ module Compose =
         Mention = None
         Preview = false
         ProofOfWork = None
+        Editing = None
     }
 
     /// The account the compose box writes as when it opens without a reply or a quote: the one
@@ -161,16 +200,51 @@ module Compose =
             | [ part ] when key.IsSome && NoteContent.quoteKey part = key -> ""
             | _ -> reference.Value)
 
-    /// The compose box opens to write a reply, as the account the card acts as
+    /// Whether the compose box edits this article, in any of its versions
+    let edits (article: Event) (model: Model) =
+        model.Editing |> Option.exists (fun edit -> Event.addressOf edit.Original = Event.addressOf article)
+
+    // What the compose box holds, set aside while an article is edited: a note being written. An
+    // edit that replaces another keeps what that one set aside.
+    let private setAside (model: Model) : SetAside option =
+        match model.Editing with
+        | Some edit -> edit.SetAside
+        | None when model.Text.Trim() <> "" ->
+            Some ({ Account = model.Account; Text = model.Text; ReplyingTo = model.ReplyingTo; Uploaded = model.Uploaded; ProofOfWork = model.ProofOfWork } : SetAside)
+        | None -> None
+
+    // The compose box once what it wrote is sent or dropped: empty and closed, or open with the
+    // note an article's edit set aside
+    let private cleared (model: Model) =
+        let empty =
+            { model with
+                Text = ""; ReplyingTo = None; Open = false; Uploads = []; Uploaded = []; Mention = None
+                ProofOfWork = None; Editing = None }
+        match model.Editing |> Option.bind _.SetAside with
+        | Some aside ->
+            { empty with
+                Account = aside.Account; Text = aside.Text; ReplyingTo = aside.ReplyingTo; Uploaded = aside.Uploaded
+                ProofOfWork = aside.ProofOfWork; Open = true }
+        | None -> empty
+
+    // The first value of an article's tag, as the compose box shows it to be edited
+    let private tagValue (name: string) (article: Event) =
+        article.Tags |> List.tryPick (function Tag (key, value :: _) when key = name -> Some value | _ -> None) |> Option.defaultValue ""
+
+    /// The compose box opens to write a reply, as the account the card acts as. While it edits an
+    /// article, it opens on the edit: the reply would be lost in it.
     let startReply (account: AuthorId) (parent: FeedEvent) (model: Model) =
-        { model with ReplyingTo = Some parent; Open = true; Account = Some account }
+        if model.Editing.IsSome then { model with Open = true }
+        else { model with ReplyingTo = Some parent; Open = true; Account = Some account }
 
     /// The compose box opens to quote a note or an article, as the account the card acts as: its
     /// reference (`Feed.quoteReference`) is added under what was written, unless quoted already,
     /// with an empty line above it to write in: the caret starts there
+    /// An article being edited quotes it too, and stays written as its author.
     let startQuote (account: AuthorId) (reference: string) (model: Model) =
-        if quotesAlready reference model.Text then { model with Open = true; Account = Some account }
-        else { model with Text = model.Text.TrimEnd() + "\n\n" + reference; Open = true; Account = Some account }
+        let account = if model.Editing.IsSome then model.Account else Some account
+        if quotesAlready reference model.Text then { model with Open = true; Account = account }
+        else { model with Text = model.Text.TrimEnd() + "\n\n" + reference; Open = true; Account = account }
 
     /// The compose box's message. `canPublishAs` says whether an account has its secret key
     /// here, which signs the note.
@@ -178,9 +252,13 @@ module Compose =
         match msg with
         // A note is signed with the account's secret key: the button is disabled without it
         | OpenComposer account when not (canPublishAs account) -> model, NoOp
+        // It shows the article it edits, written as its author
+        | OpenComposer _ when model.Editing.IsSome -> { model with Open = true }, NoOp
         | OpenComposer account ->
             { model with Open = true; Account = Some account }, NoOp
 
+        // An article is published again as its author
+        | ComposeAs _ when model.Editing.IsSome -> model, NoOp
         | ComposeAs account -> { model with Account = Some account }, NoOp
 
         | ResizeComposer height ->
@@ -208,29 +286,58 @@ module Compose =
             | Some account when text.Length > 0 && not (isUploading model) && canPublishAs account ->
                 let media = model.Uploaded |> List.filter (fun file -> text.Contains file.Url)
                 let publication =
-                    match model.ReplyingTo with
-                    | Some parent -> PublishReply (account, parent, text, media, model.ProofOfWork)
-                    | None -> PublishNote (account, text, media, model.ProofOfWork)
-                { model with
-                    Text = ""; ReplyingTo = None; Open = false; Uploads = []; Uploaded = []; Mention = None
-                    ProofOfWork = None },
-                publication
+                    match model.Editing, model.ReplyingTo with
+                    | Some edit, _ -> PublishArticleEdit (account, edit, text, media, model.ProofOfWork)
+                    | None, Some parent -> PublishReply (account, parent, text, media, model.ProofOfWork)
+                    | None, None -> PublishNote (account, text, media, model.ProofOfWork)
+                cleared model, publication
             | _ -> model, NoOp
 
         | CancelCompose ->
             // An upload still going on is forgotten: its answer finds no upload to finish
-            { model with
-                Text = ""; ReplyingTo = None; Open = false; Uploads = []; Uploaded = []; Mention = None
-                ProofOfWork = None },
-            NoOp
+            cleared model, NoOp
 
         | CancelReply ->
             { model with ReplyingTo = None }, NoOp
 
+        // While an article is edited, the note waits with what the edit set aside
+        | RestoreDraft (account, text, replyingTo, media, proofOfWork) when model.Editing.IsSome ->
+            let draft : SetAside = { Account = Some account; Text = text; ReplyingTo = replyingTo; Uploaded = media; ProofOfWork = proofOfWork }
+            { model with Editing = model.Editing |> Option.map (fun edit -> { edit with SetAside = Some draft }) }, NoOp
         | RestoreDraft (account, text, replyingTo, media, proofOfWork) ->
             { model with
                 Text = text; ReplyingTo = replyingTo; Open = true; Uploaded = media
                 ProofOfWork = proofOfWork; Account = Some account },
+            NoOp
+
+        // Only the author edits an article, with its secret key
+        | EditArticle (account, article) when article.Kind <> Kind.Article || not (AuthorId.equals article.PubKey account) || not (canPublishAs account) ->
+            model, NoOp
+        // Being edited already: the box shows it as it was left
+        | EditArticle (_, article) when edits article model ->
+            { model with Open = true }, NoOp
+        | EditArticle (account, article) ->
+            let edit =
+                { Original = article; Title = tagValue "title" article; Summary = tagValue "summary" article
+                  Image = tagValue "image" article; SetAside = setAside model }
+            // An upload still going on for the note set aside is forgotten
+            { model with
+                Text = article.Content; ReplyingTo = None; Open = true; Uploads = []; Uploaded = []; Mention = None
+                ProofOfWork = None; Account = Some account; Editing = Some edit },
+            QuotesWanted (quotedIn article.Content)
+
+        | UpdateArticleTitle title ->
+            { model with Editing = model.Editing |> Option.map (fun edit -> { edit with Title = title }) }, NoOp
+        | UpdateArticleSummary summary ->
+            { model with Editing = model.Editing |> Option.map (fun edit -> { edit with Summary = summary }) }, NoOp
+        | UpdateArticleImage image ->
+            { model with Editing = model.Editing |> Option.map (fun edit -> { edit with Image = image }) }, NoOp
+
+        // What the box holds now waits again, as it did when the edit started
+        | RestoreEdit (account, edit, text, media, proofOfWork) ->
+            { model with
+                Text = text; ReplyingTo = None; Open = true; Uploaded = media; Mention = None
+                ProofOfWork = proofOfWork; Account = Some account; Editing = Some { edit with SetAside = setAside model } },
             NoOp
 
         | SetComposerProofOfWork bits ->

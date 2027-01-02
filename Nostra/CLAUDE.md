@@ -34,7 +34,7 @@ No dependencies. What it holds:
   with the spec's example.
 - private messages (see below)
 - note content (`Content`, `Markdown`; `Markdown.withoutHtml`; `Markdown.referenceTags` the tags a note needs for what its Markdown shows)
-- NIP-23 articles (`Article`, kind 30023 `Kind.Article`: `ofTags` its "d" (`Identifier`), title, summary, picture and first publication, `text` its Markdown without HTML, `body` its blocks without the title heading and picture its head shows)
+- NIP-23 articles (`Article`, kind 30023 `Kind.Article`: `ofTags` its "d" (`Identifier`), title, summary, picture and first publication, `text` its Markdown without HTML, `body` its blocks without the title heading and picture its head shows, `newVersion` the new version of an edit: the same "d" tag, its other tags kept, those of its text made again)
 - relay client (it sends a User-Agent, `Client.userAgent`: nostr.wine refused a websocket without one, with 403)
 - Blossom media servers (`Blossom`, see below)
 - Lightning invoices and offers (`Bolt11`, `Bolt12`, see below)
