@@ -905,6 +905,41 @@ type ``Subscriptions routed by the outbox model``() =
         answered.Subscriptions.ContainsKey Subscriptions.relayListsSubscription |> should equal false
 
     [<Fact>]
+    let ``It is not answered while the relay lists it lacks are asked for, and then waits for the relays they name`` () =
+        let _, _, _, _, state = world ()
+        let z = SecretKey.createNewRandom ()
+        let writesZ = Uri "wss://writes-z.example.com"
+        let noteZ = noteBy z "by z"
+        let byId = [ Nostra.Client.Request.Filter.all |> Nostra.Client.Request.Filter.ids [ noteZ.Id ] |> Nostra.Client.Request.Filter.authors [ SecretKey.getPubKey z ] ]
+        let answered effects = effects |> List.exists (function AllEoseReceived "fetch" -> true | _ -> false)
+        let eose relay subId = RelayMessageReceived (relay, Nostra.Client.Response.RMEOSE subId)
+
+        let routed, _ = update (SubscribeWith (Application, "fetch", outbox, byId, Map.empty)) state
+        let chosenAnswered, chosenEffects = update (eose chosen "fetch") routed
+        let listed, _ = update (EventReceived (chosen, Subscriptions.relayListsSubscription, relayListOf z [ writesZ, "write" ])) chosenAnswered
+        let connectedState, _ = connected [ writesZ ] listed
+        let listsClosed, listsEffects = update (eose chosen Subscriptions.relayListsSubscription) connectedState
+        let _, writesZEffects = update (eose writesZ "fetch") listsClosed
+
+        answered chosenEffects |> should equal false
+        answered listsEffects |> should equal false
+        answered writesZEffects |> should equal true
+
+    [<Fact>]
+    let ``It is answered once the relay lists it lacks are, when none came`` () =
+        let _, _, _, _, state = world ()
+        let z = SecretKey.createNewRandom ()
+        let byAuthor = [ Nostra.Client.Request.Filter.all |> Nostra.Client.Request.Filter.authors [ SecretKey.getPubKey z ] ]
+        let answered effects = effects |> List.exists (function AllEoseReceived "fetch" -> true | _ -> false)
+
+        let routed, _ = update (SubscribeWith (Application, "fetch", outbox, byAuthor, Map.empty)) state
+        let chosenAnswered, chosenEffects = update (RelayMessageReceived (chosen, Nostra.Client.Response.RMEOSE "fetch")) routed
+        let _, listsEffects = update (RelayMessageReceived (chosen, Nostra.Client.Response.RMEOSE Subscriptions.relayListsSubscription)) chosenAnswered
+
+        answered chosenEffects |> should equal false
+        answered listsEffects |> should equal true
+
+    [<Fact>]
     let ``A routed relay whose part changes gets it again`` () =
         let _, y, noteX, noteY, state = world ()
         let routed, _ = update (SubscribeWith (Application, "counts", outbox, interactions [ noteX; noteY ], Map.empty)) state

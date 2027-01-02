@@ -127,6 +127,10 @@ module State =
         /// whose events are there: connected for it while it is open, as the ones it names. Made
         /// again as relay lists, and the events it names, arrive.
         Routes: Map<string, Route>
+        /// The users, by their key's bytes, whose relay lists its routes need and Ndk did not
+        /// hold when they were made (`ReadRoutes.Unknown`): it is not answered while the request
+        /// for relay lists asks for one of them (`allRelaysReceivedEose`)
+        LacksRelayLists: Set<byte[]>
         /// Whether the events it brings first are written to the store (`SubscriptionOptions.Stored`)
         Stored: bool
     }
@@ -134,7 +138,7 @@ module State =
     module Subscription =
         /// A subscription that goes where its owner's go, and to these relays
         let create (owner: SubscriptionOwner) (relays: Uri list) (filters: SubscriptionFilter list) =
-            { Owner = owner; Filters = filters; Relays = relays; Outbox = None; Routes = Map.empty; Stored = true }
+            { Owner = owner; Filters = filters; Relays = relays; Outbox = None; Routes = Map.empty; LacksRelayLists = Set.empty; Stored = true }
 
         /// Whether it names this relay (`Relays`), and gets it whole there
         let names (uri: Uri) (subscription: Subscription) =
@@ -422,11 +426,29 @@ module State =
         |> Seq.map (fun key -> Uri key)
         |> Seq.fold (add Publishing) named
 
+    /// The id of the subscription Ndk asks the application's relays with for the relay lists
+    /// (NIP-65) the outbox model needs
+    let relayListsSubscription : SubscriptionId = "ndk-relay-lists"
+
+    // Whether the request for relay lists, still open, asks for one that the subscription's
+    // routes lack: where the outbox model sends it is not known yet
+    let private awaitsRelayLists (subscription: Subscription) (state: LibraryState) =
+        not subscription.LacksRelayLists.IsEmpty
+        && (match state.Subscriptions |> Map.tryFind relayListsSubscription with
+            | Some lists ->
+                lists.Filters
+                |> List.exists (fun filter -> filter.Authors |> List.exists (fun author -> subscription.LacksRelayLists.Contains (AuthorId.toBytes author)))
+            | None -> false)
+
     /// Check if all connected relays that got a subscription have sent EOSE for it. The relays it
     /// names are waited for while they connect too: they get it once connected. A relay connecting
-    /// again after it failed is not: it stopped being waited for when it failed.
+    /// again after it failed is not: it stopped being waited for when it failed. One routed by the
+    /// outbox model is not answered while the relay lists it lacks are asked for: the relays
+    /// they name get it as they arrive (a one-shot fetch closed at the first EOSEs never reached
+    /// the relays of an author whose list Ndk lacked).
     let allRelaysReceivedEose (subId: SubscriptionId) (state: LibraryState) =
         match state.Subscriptions |> Map.tryFind subId with
+        | Some subscription when awaitsRelayLists subscription state -> false
         | Some subscription ->
             let targetUris =
                 state.RelayPool.Relays.Values

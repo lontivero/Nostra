@@ -183,8 +183,9 @@ module App =
         Feeds: Map<string, FeedLoad>
         // Published events still waiting for answers, by event id (hex)
         Deliveries: Map<string, Delivery>
-        // Notes to fetch together in one subscription, once the requests made close in time are in
-        NotesToFetch: EventId list
+        // Notes to fetch together in one subscription, once the requests made close in time are in,
+        // each with the relays and the author its code names (`Home.RequestEvents`)
+        NotesToFetch: (EventId * string list * AuthorId option) list
         // The notes notifications are about, to fetch together the same way: for the feed's cache,
         // not for the feed
         NotifiedNotesToFetch: EventId list
@@ -284,7 +285,7 @@ module App =
         | RelayLogged of relay: string * RelayLogEntry
         // Events from NostrService
         | NostrEventReceived of owner: AuthorId option * FeedEvent
-        | QueueNoteFetches of EventId list
+        | QueueNoteFetches of (EventId * string list * AuthorId option) list
         | FetchQueuedNotes
         | QueueProfileFetches of AuthorId list
         | FetchQueuedProfiles

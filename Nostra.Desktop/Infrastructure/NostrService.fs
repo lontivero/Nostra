@@ -595,12 +595,36 @@ module NostrService =
 
             NdkClient.subscribe account (newSubscriptionId "profile") [metadataFilter] ndk
 
-    let fetchEvents (ndk: NdkClient.NdkClient) (account: AuthorId option) (eventIds: EventId list) =
-        if not eventIds.IsEmpty then
-            // Ids name one event each, so no kind is asked for: a note can quote any kind
-            let eventsFilter = { Filter.all with Ids = eventIds }
-
-            NdkClient.subscribe account (newSubscriptionId "fetch") [eventsFilter] ndk
+    /// Asks once for notes by their id, each with the relays and the author its code names (an
+    /// nevent's): on the app's relays, on those named, and by the outbox model on where the author
+    /// writes. A quoted note may be on those only: one quoted from a relay the app does not use
+    /// never came. A note named more than once is asked once, with every relay named with it.
+    let fetchEvents (ndk: NdkClient.NdkClient) (account: AuthorId option) (notes: (EventId * string list * AuthorId option) list) =
+        let merged =
+            notes
+            |> List.groupBy (fun (eventId, _, _) -> EventId.toHex eventId)
+            |> List.map (fun (_, named) ->
+                let eventId, _, _ = named.Head
+                eventId,
+                named |> List.collect (fun (_, relays, _) -> relays) |> List.distinct,
+                named |> List.tryPick (fun (_, _, author) -> author))
+        // Ids name one event each, so no kind is asked for: a note can quote any kind. One filter
+        // for each author's notes, which the outbox model routes to their write relays (Ndk asks
+        // for the relay lists it lacks), and one for the notes of no known author.
+        let filters =
+            merged
+            |> List.groupBy (fun (_, _, author) -> author |> Option.map AuthorId.toHex)
+            |> List.map (fun (_, ofAuthor) ->
+                let _, _, author = ofAuthor.Head
+                let byId = Filter.all |> Filter.ids (ofAuthor |> List.map (fun (eventId, _, _) -> eventId))
+                (match author with
+                 | Some author -> byId |> Filter.authors [ author ]
+                 | None -> byId),
+                ofAuthor |> List.collect (fun (_, relays, _) -> relays))
+        // 10 filters in a subscription, as relays limit them
+        for chunk in List.chunkBySize 10 filters do
+            let relays = chunk |> List.collect snd |> List.distinct
+            NdkClient.subscribeByOutbox account (newSubscriptionId "fetch") relays (chunk |> List.map fst) ndk
 
     /// The subscription of an account's profile, contacts, relay list and media servers
     let isAccountMetadataSubscription (subscriptionId: SubscriptionId) =
@@ -872,8 +896,23 @@ module NostrService =
             return Error ("no media server took it: " + String.concat "; " answers)
     }
 
-    // One client for every picture, so their connections are reused
-    let private pictureClient = lazy (new HttpClient(Timeout = TimeSpan.FromSeconds 30.0))
+    /// The client of every picture the app downloads (the feed's, through `ScaledImageLoader`, and
+    /// the image viewer's), so their connections are reused. It names the app, as Ndk does for
+    /// profile pictures: some hosts refuse a request without a User-Agent (403) or drop it, and the
+    /// pictures library sent none. HTTP/2 where the host has it, so a host's pictures share a
+    /// connection. A host that does not take the connection is given up on after 10 s, a download
+    /// after 30 s: the library waited 100 s, the picture's place empty.
+    let pictureClient =
+        lazy (
+            let handler = new SocketsHttpHandler(ConnectTimeout = TimeSpan.FromSeconds 10.0, MaxConnectionsPerServer = 6)
+            let client =
+                new HttpClient(
+                    handler,
+                    Timeout = TimeSpan.FromSeconds 30.0,
+                    DefaultRequestVersion = System.Net.HttpVersion.Version20,
+                    DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower)
+            client.DefaultRequestHeaders.UserAgent.ParseAdd "Mozilla/5.0 (compatible; Nostra/1.0)"
+            client)
 
     /// The largest picture downloaded whole, for the image viewer
     let maxPictureBytes = 50L * 1024L * 1024L

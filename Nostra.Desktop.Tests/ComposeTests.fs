@@ -105,15 +105,20 @@ let ``Typing asks for the quoted notes, and for the preview's links only while i
     |> should equal [ "quotes"; "previews [https://example.com/page]" ]
 
 [<Fact>]
-let ``Through Home, a note the text quotes is asked of App, and a mining stopped is too`` () =
+let ``Through Home, a note the text quotes is asked of App with the relay and author its code names, and a mining stopped is too`` () =
     let rec askedOfApp (msg: Home.ExternalMsg) =
         match msg with
         | Home.Batch msgs -> List.collect askedOfApp msgs
         | Home.NoOp -> []
         | msg -> [ msg ]
     let quoted = note bob 1.0 "quoted"
-    let reference = "nostr:" + Shareable.encodeNevent (quoted.Id, [], Some quoted.Author, Some quoted.Kind)
+    let relay = "wss://quoted.example.com"
+    let reference = "nostr:" + Shareable.encodeNevent (quoted.Id, [ relay ], Some quoted.Author, Some quoted.Kind)
     let home, msg = Home.update (Home.ComposeMsg (Compose.UpdateComposeText reference)) (Home.init ())
+    // AuthorId compares by reference
+    let named (eventId, relays, author) = EventId.toHex eventId, relays, author |> Option.map AuthorId.toHex
     home.Compose.Text |> should equal reference
-    askedOfApp msg |> List.exists (function Home.RequestEvents ids -> ids = [ quoted.Id ] | _ -> false) |> should equal true
+    askedOfApp msg
+    |> List.choose (function Home.RequestEvents notes -> Some (List.map named notes) | _ -> None)
+    |> should equal [ [ EventId.toHex quoted.Id, [ relay ], Some (AuthorId.toHex quoted.Author) ] ]
     Home.update (Home.ComposeMsg (Compose.CancelMining 3)) home |> snd |> should equal (Home.StopMining 3)

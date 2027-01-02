@@ -69,6 +69,10 @@ Concepts:
     (the most values not yet covered first) up to `maxRoutedRelays` (20).
   - Ndk asks the application's relays for the relay lists it lacks (`Subscriptions.relayListsSubscription`,
     "ndk-relay-lists", each author once per run: `State.RelayListsAsked`), closed once all answered.
+    A subscription whose routes lack some (`Subscription.LacksRelayLists`) is not answered
+    (`allRelaysReceivedEose`) while that request asks for them, and is once it closes
+    (`closeAnsweredRelayLists`) if the relays the lists named have answered too: the app closes a
+    one-shot subscription at its all-EOSE, before the lists came.
   - A relay list that is kept, or an event a subscription names by id, routes it again (`reroute`):
     a relay whose part changed gets the new part, and a relay dropped gets a CLOSE and is
     disconnected when nothing else needs it. `RelaySubscription.Filters` is what a relay got.
